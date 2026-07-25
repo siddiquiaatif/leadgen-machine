@@ -29,7 +29,16 @@ function OutreachEditor({ msg, onInvalidate }: { msg: OutreachMessage; onInvalid
     onError: e => toast.error(e.message),
   });
   const sentMutation = trpc.leadgen.outreach.markSent.useMutation({
-    onSuccess: () => { onInvalidate(); toast.success("Marked as sent"); },
+    onSuccess: (r: { ok: boolean; delivery?: string }) => {
+      onInvalidate();
+      if (r?.delivery === "resend") {
+        toast.success("Email delivered via Resend");
+      } else if (msg.channel === "email") {
+        toast.success("Marked as sent (not emailed — sender not configured or lead has no email address)");
+      } else {
+        toast.success("Marked as sent");
+      }
+    },
     onError: e => toast.error(e.message),
   });
   const repliedMutation = trpc.leadgen.outreach.markReplied.useMutation({

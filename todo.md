@@ -72,3 +72,31 @@
 - [x] Leads table shows VERIFIED source badge for Places leads
 - [x] Vitest coverage for places discovery procedure (23 tests passing)
 - [x] E2E test with LoadGo query in a real city (scripts/e2e-places.ts — 5 real Mumbai businesses with phones, dedupe verified)
+
+## Feature 14: Verified Lead Enrichment
+- [x] AI research prompt handles Places leads without contact names: infer likely decision-maker title + pain points from business type/website/rating
+- [x] Auto-run research on newly added verified leads after discoverVerified
+- [x] Inferred contact title saved to lead (jobTitle) when missing
+
+## Feature 15: Real Email Sending (Resend)
+- [x] Request RESEND_API_KEY + from-address secret
+- [x] Server email module using Resend API (no SDK dependency bloat — plain fetch)
+- [x] Send outreach email for a lead (requires lead email) with sent status + activity log
+- [x] Follow-up cron sends real emails for email-channel steps when lead has email
+- [x] Graceful fallback: without API key or lead email, keep mark-as-sent behavior with clear UI hint
+- [x] Vitest coverage for email sending logic (mocked)
+
+## Feature 16: Lead CSV Export
+- [x] Export procedure/client generation of CSV with contact fields, score, stage, research summary, source detail
+- [x] One-click Export button on Leads page (exports all leads for the active product)
+
+## Feature 17: Lead List Filtering & Sorting
+- [x] Source filter (Verified/AI/CSV/Manual)
+- [x] Rating filter (3.0+ / 3.5+ / 4.0+ / 4.5+ stars)
+- [x] Sort by Google rating, score, company name, newest
+- [x] Rating column visible for verified leads
+
+## Gap fixes (post-review)
+- [x] Export respects current filters/sort: export the filtered client-side dataset instead of all leads
+- [x] UI hint when email delivery falls back to manual marking (email not configured or lead has no email)
+- [x] Domain verification note: Resend test keys only deliver to owner address until a domain is verified — surfaced in friendly error; live delivery proven to owner address (scripts/test-live-email.ts, id ab143222)

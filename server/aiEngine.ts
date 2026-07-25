@@ -113,6 +113,7 @@ export interface ResearchResult {
   scoreLabel: "hot" | "warm" | "cold";
   scoreValue: number;
   scoreReasoning: string;
+  inferredJobTitle: string;
 }
 
 export async function researchAndScoreLead(product: Product, lead: Lead): Promise<ResearchResult> {
@@ -126,7 +127,8 @@ export async function researchAndScoreLead(product: Product, lead: Lead): Promis
 3. icpRelevance — how well this lead matches the ICP (industry, size, titles, geography), 1-2 sentences.
 4. scoreLabel — exactly one of "hot", "warm", "cold" based on ICP fit, buying intent likelihood, budget plausibility, and decision-maker access.
 5. scoreValue — integer 0-100 (hot: 70-100, warm: 40-69, cold: 0-39). Keep consistent with the label.
-6. scoreReasoning — 1-2 sentence reasoning summary for the score.`,
+6. scoreReasoning — 1-2 sentence reasoning summary for the score.
+7. inferredJobTitle — if the lead has no known contact person or job title, infer the single most likely decision-maker title to target at this specific type and size of business (e.g. "Owner", "Operations Manager", "Head of Logistics", "Procurement Head"). If a job title is already known, return it unchanged.`,
       },
       {
         role: "user",
@@ -147,8 +149,9 @@ export async function researchAndScoreLead(product: Product, lead: Lead): Promis
             scoreLabel: { type: "string", enum: ["hot", "warm", "cold"] },
             scoreValue: { type: "integer", minimum: 0, maximum: 100 },
             scoreReasoning: { type: "string" },
+            inferredJobTitle: { type: "string" },
           },
-          required: ["companyBackground", "painPoints", "icpRelevance", "scoreLabel", "scoreValue", "scoreReasoning"],
+          required: ["companyBackground", "painPoints", "icpRelevance", "scoreLabel", "scoreValue", "scoreReasoning", "inferredJobTitle"],
           additionalProperties: false,
         },
       },

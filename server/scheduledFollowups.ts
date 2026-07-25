@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import * as db from "./db";
 import { notifyOwner } from "./_core/notification";
 import { sdk } from "./_core/sdk";
+import { isEmailConfigured, sendEmail } from "./emailSender";
 
 /**
  * Cron callback — POST /api/scheduled/followups
@@ -28,14 +29,25 @@ export async function handleScheduledFollowups(req: Request, res: Response) {
     const due = await db.listDueSequenceSteps(now);
     for (const step of due) {
       try {
-        await db.updateSequenceStep(step.id, step.userId, { status: "sent", sentAt: now });
         const lead = await db.getLead(step.leadId, step.userId);
+        // Really deliver the follow-up by email when configured and the lead has an address.
+        let deliveredVia = "";
+        if (lead?.email && isEmailConfigured() && step.body) {
+          const result = await sendEmail({
+            to: lead.email,
+            subject: step.subject || `Following up — ${lead.companyName}`,
+            text: step.body,
+          });
+          if (result.ok) deliveredVia = ` (delivered by email to ${lead.email})`;
+          else deliveredVia = ` (email delivery failed: ${result.reason}; marked sent)`;
+        }
+        await db.updateSequenceStep(step.id, step.userId, { status: "sent", sentAt: now });
         if (lead) {
           await db.logActivity({
             userId: step.userId,
             leadId: step.leadId,
             type: "followup_auto_sent",
-            detail: `${step.dayLabel} follow-up automatically sent to ${lead.companyName}`,
+            detail: `${step.dayLabel} follow-up automatically sent to ${lead.companyName}${deliveredVia}`,
           });
         }
         processed++;

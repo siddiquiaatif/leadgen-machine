@@ -23,7 +23,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Plus, Search, Sparkles, Upload, Wand2 } from "lucide-react";
+import { Download, Plus, Search, Sparkles, Star, Upload, Wand2 } from "lucide-react";
+
+/** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
+export function extractRating(sourceDetail: string | null | undefined): number | null {
+  if (!sourceDetail) return null;
+  const m = sourceDetail.match(/rating\s+(\d+(?:\.\d+)?)/i);
+  return m ? parseFloat(m[1]) : null;
+}
 
 function parseCsv(text: string) {
   const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
@@ -79,6 +86,9 @@ export default function LeadsPage() {
 
   const [search, setSearch] = useState("");
   const [scoreFilter, setScoreFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [ratingFilter, setRatingFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<string>("newest");
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [discoverQuery, setDiscoverQuery] = useState("");
@@ -100,7 +110,7 @@ export default function LeadsPage() {
   const discoverVerifiedMutation = trpc.leadgen.leads.discoverVerified.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
-      toast.success(`${r.count} verified businesses added${r.skipped > 0 ? ` (${r.skipped} duplicates skipped)` : ""}`);
+      toast.success(`${r.count} verified businesses added${r.enriched > 0 ? `, ${r.enriched} auto-researched & scored` : ""}${r.skipped > 0 ? ` (${r.skipped} duplicates skipped)` : ""}`);
       setDiscoverOpen(false);
       setDiscoverQuery("");
     },
@@ -138,6 +148,16 @@ export default function LeadsPage() {
         ? list.filter(l => !l.scoreLabel)
         : list.filter(l => l.scoreLabel === scoreFilter);
     }
+    if (sourceFilter !== "all") {
+      list = list.filter(l => l.source === sourceFilter);
+    }
+    if (ratingFilter !== "all") {
+      const min = parseFloat(ratingFilter);
+      list = list.filter(l => {
+        const r = extractRating(l.sourceDetail);
+        return r !== null && r >= min;
+      });
+    }
     if (search.trim()) {
       const q = search.toLowerCase();
       list = list.filter(l =>
@@ -147,10 +167,60 @@ export default function LeadsPage() {
         (l.location ?? "").toLowerCase().includes(q),
       );
     }
-    return list;
-  }, [leads, search, scoreFilter]);
+    const sorted = [...list];
+    switch (sortBy) {
+      case "rating":
+        sorted.sort((a, b) => (extractRating(b.sourceDetail) ?? -1) - (extractRating(a.sourceDetail) ?? -1));
+        break;
+      case "score":
+        sorted.sort((a, b) => (b.scoreValue ?? -1) - (a.scoreValue ?? -1));
+        break;
+      case "company":
+        sorted.sort((a, b) => a.companyName.localeCompare(b.companyName));
+        break;
+      default: // newest
+        sorted.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+    return sorted;
+  }, [leads, search, scoreFilter, sourceFilter, ratingFilter, sortBy]);
 
   const unresearchedCount = (leads ?? []).filter(l => l.researchStatus === "pending" || l.researchStatus === "failed").length;
+
+  const [exporting, setExporting] = useState(false);
+  const handleExport = () => {
+    if (filtered.length === 0) {
+      toast.error("No leads match the current filters — nothing to export");
+      return;
+    }
+    setExporting(true);
+    try {
+      const esc = (v: unknown): string => {
+        const s = v == null ? "" : String(v);
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header = [
+        "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
+        "Industry", "Company Size", "Location", "Google Rating", "Source", "Source Detail",
+        "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
+      ];
+      const rows = filtered.map(l => [
+        l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
+        l.industry, l.companySize, l.location, extractRating(l.sourceDetail) ?? "", l.source, l.sourceDetail,
+        l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
+      ].map(esc).join(","));
+      const csv = [header.map(esc).join(","), ...rows].join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `leads-export-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`${filtered.length} lead${filtered.length === 1 ? "" : "s"} exported (respects current filters)`);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleCsvFile = (file: File) => {
     if (!activeProductId) return;
@@ -191,6 +261,9 @@ export default function LeadsPage() {
         actions={
           <>
             <ProductSelector />
+            <Button variant="outline" className="font-mono-label text-xs" onClick={handleExport} disabled={exporting || (leads ?? []).length === 0}>
+              <Download className="h-4 w-4 mr-1" /> Export
+            </Button>
             <Button variant="outline" className="font-mono-label text-xs" onClick={() => fileRef.current?.click()} disabled={importMutation.isPending}>
               <Upload className="h-4 w-4 mr-1" /> {importMutation.isPending ? "Importing…" : "CSV"}
             </Button>
@@ -233,6 +306,41 @@ export default function LeadsPage() {
             <SelectItem value="unscored" className="font-mono-label text-xs">Unscored</SelectItem>
           </SelectContent>
         </Select>
+        <Select value={sourceFilter} onValueChange={setSourceFilter}>
+          <SelectTrigger className="w-[150px] font-mono-label text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className="font-mono-label text-xs">All sources</SelectItem>
+            <SelectItem value="places" className="font-mono-label text-xs">Verified (Places)</SelectItem>
+            <SelectItem value="web_search" className="font-mono-label text-xs">AI Discovery</SelectItem>
+            <SelectItem value="csv_import" className="font-mono-label text-xs">CSV Import</SelectItem>
+            <SelectItem value="manual" className="font-mono-label text-xs">Manual</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={ratingFilter} onValueChange={setRatingFilter}>
+          <SelectTrigger className="w-[140px] font-mono-label text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className="font-mono-label text-xs">Any rating</SelectItem>
+            <SelectItem value="4.5" className="font-mono-label text-xs">4.5+ stars</SelectItem>
+            <SelectItem value="4" className="font-mono-label text-xs">4.0+ stars</SelectItem>
+            <SelectItem value="3.5" className="font-mono-label text-xs">3.5+ stars</SelectItem>
+            <SelectItem value="3" className="font-mono-label text-xs">3.0+ stars</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={sortBy} onValueChange={setSortBy}>
+          <SelectTrigger className="w-[150px] font-mono-label text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="newest" className="font-mono-label text-xs">Newest first</SelectItem>
+            <SelectItem value="score" className="font-mono-label text-xs">Score high→low</SelectItem>
+            <SelectItem value="rating" className="font-mono-label text-xs">Rating high→low</SelectItem>
+            <SelectItem value="company" className="font-mono-label text-xs">Company A→Z</SelectItem>
+          </SelectContent>
+        </Select>
         {unresearchedCount > 0 && (
           <Button
             variant="outline"
@@ -271,6 +379,7 @@ export default function LeadsPage() {
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Contact</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Industry</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Location</th>
+                <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Rating</th>
                 <th className="font-mono-label text-[9px] text-left p-3">Score</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden sm:table-cell">Stage</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Source</th>
@@ -290,6 +399,16 @@ export default function LeadsPage() {
                   </td>
                   <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.industry || "—"}</td>
                   <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.location || "—"}</td>
+                  <td className="p-3 hidden lg:table-cell">
+                    {(() => {
+                      const r = extractRating(l.sourceDetail);
+                      return r !== null ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium">
+                          <Star className="h-3 w-3 fill-amber-400 text-amber-400" /> {r.toFixed(1)}
+                        </span>
+                      ) : <span className="text-muted-foreground">—</span>;
+                    })()}
+                  </td>
                   <td className="p-3"><ScoreBadge score={l.scoreLabel} /></td>
                   <td className="p-3 hidden sm:table-cell"><StageBadge stage={l.stage} /></td>
                   <td className="p-3 hidden md:table-cell"><SourceTag source={l.source} /></td>

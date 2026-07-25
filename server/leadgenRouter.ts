@@ -37,6 +37,7 @@ async function runResearchAndScore(userId: number, leadId: number) {
       scoreLabel: r.scoreLabel,
       scoreValue: r.scoreValue,
       scoreReasoning: r.scoreReasoning,
+      jobTitle: lead.jobTitle || r.inferredJobTitle || undefined,
       stage: lead.stage === "new" ? "researched" : lead.stage,
     });
     await db.logActivity({ userId, leadId, type: "research_done", detail: `Researched & scored ${lead.companyName}: ${r.scoreLabel.toUpperCase()} (${r.scoreValue})` });
@@ -195,7 +196,21 @@ export const leadgenRouter = router({
         type: "leads_discovered",
         detail: `${fresh.length} verified leads found via Google Places for "${input.query}" in ${input.location}${businesses.length - fresh.length > 0 ? ` (${businesses.length - fresh.length} duplicates skipped)` : ""}`,
       });
-      return { count: fresh.length, skipped: businesses.length - fresh.length };
+      // Feature 14: auto-enrich — run AI research on the newly inserted verified leads.
+      // Places gives no contact person, so research infers the likely decision-maker title.
+      let enriched = 0;
+      if (fresh.length > 0) {
+        const after = await db.listLeads(ctx.user.id, input.productId);
+        const freshNames = new Set(fresh.map(b => b.companyName.trim().toLowerCase()));
+        const newLeads = after.filter(l => l.source === "places" && l.researchStatus === "pending" && freshNames.has(l.companyName.trim().toLowerCase()));
+        for (const l of newLeads) {
+          try {
+            await runResearchAndScore(ctx.user.id, l.id);
+            enriched++;
+          } catch { /* individual enrichment failures shouldn't fail discovery */ }
+        }
+      }
+      return { count: fresh.length, skipped: businesses.length - fresh.length, enriched };
     }),
     importCsv: protectedProcedure.input(z.object({
       productId: z.number(),
@@ -228,6 +243,27 @@ export const leadgenRouter = router({
       await requireLead(input.id, ctx.user.id);
       await db.updateLead(input.id, ctx.user.id, { stage: input.stage });
       return { ok: true };
+    }),
+    /* ---------- Feature 16: CSV export ---------- */
+    exportCsv: protectedProcedure.input(z.object({ productId: z.number().optional() })).query(async ({ ctx, input }) => {
+      const leads = await db.listLeads(ctx.user.id, input.productId);
+      const esc = (v: unknown): string => {
+        const s = v == null ? "" : String(v);
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header = [
+        "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
+        "Industry", "Company Size", "Location", "Source", "Source Detail",
+        "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
+      ];
+      const rows = leads.map(l => [
+        l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
+        l.industry, l.companySize, l.location, l.source, l.sourceDetail,
+        l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
+      ].map(esc).join(","));
+      const csv = [header.map(esc).join(","), ...rows].join("\r\n");
+      await db.logActivity({ userId: ctx.user.id, type: "leads_exported", detail: `${leads.length} leads exported to CSV` });
+      return { csv, count: leads.length };
     }),
   }),
 
@@ -276,13 +312,30 @@ export const leadgenRouter = router({
     markSent: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
       const msg = await db.getOutreachMessage(input.id, ctx.user.id);
       if (!msg) throw new TRPCError({ code: "NOT_FOUND" });
-      await db.updateOutreachMessage(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
       const lead = await requireLead(msg.leadId, ctx.user.id);
+      // Feature 15: really deliver email-channel outreach via Resend when configured and lead has an email.
+      let delivery: "resend" | "manual" = "manual";
+      if (msg.channel === "email" && lead.email) {
+        const { sendEmail, isEmailConfigured, splitSubject } = await import("./emailSender");
+        if (isEmailConfigured()) {
+          const [fallbackSubject, body] = splitSubject(msg.body, msg.subject || `Quick question for ${lead.companyName}`);
+          const result = await sendEmail({ to: lead.email, subject: msg.subject || fallbackSubject, text: body });
+          if (!result.ok) {
+            const reason = result.reason ?? "unknown error";
+            const friendly = /only send testing emails|verify a domain/i.test(reason)
+              ? "Email delivery blocked: your Resend account can currently only send to your own address. Verify a sending domain at resend.com/domains and set EMAIL_FROM to that domain to email leads."
+              : `Email delivery failed: ${reason}`;
+            throw new TRPCError({ code: "BAD_REQUEST", message: friendly });
+          }
+          delivery = "resend";
+        }
+      }
+      await db.updateOutreachMessage(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
       if (lead.stage === "new" || lead.stage === "researched") {
         await db.updateLead(lead.id, ctx.user.id, { stage: "outreach_sent" });
       }
-      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "outreach_sent", detail: `${msg.channel} outreach sent to ${lead.companyName}` });
-      return { ok: true };
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "outreach_sent", detail: `${msg.channel} outreach ${delivery === "resend" ? `delivered by email to ${lead.email}` : "sent"} — ${lead.companyName}` });
+      return { ok: true, delivery };
     }),
     markReplied: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
       const msg = await db.getOutreachMessage(input.id, ctx.user.id);

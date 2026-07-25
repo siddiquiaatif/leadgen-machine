@@ -49,7 +49,11 @@ vi.mock("./aiEngine", () => ({
 vi.mock("./_core/notification", () => ({
   notifyOwner: vi.fn().mockResolvedValue(true),
 }));
-
+vi.mock("./emailSender", () => ({
+  isEmailConfigured: vi.fn().mockReturnValue(false),
+  sendEmail: vi.fn().mockResolvedValue({ ok: true, id: "mock" }),
+  splitSubject: vi.fn((msg: string, fallback: string) => [fallback, msg]),
+}));
 import * as db from "./db";
 import * as ai from "./aiEngine";
 import { notifyOwner } from "./_core/notification";
