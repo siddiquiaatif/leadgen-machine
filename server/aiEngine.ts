@@ -1,0 +1,294 @@
+import { invokeLLM } from "./_core/llm";
+import type { Lead, Product } from "../drizzle/schema";
+
+function textContent(raw: unknown): string {
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw)) {
+    return raw
+      .map(p => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p ? (p as { text: string }).text : ""))
+      .join("");
+  }
+  return "";
+}
+
+function icpSummary(product: Product): string {
+  return [
+    `Product: ${product.name}`,
+    product.description ? `Description: ${product.description}` : "",
+    product.valueProposition ? `Value proposition: ${product.valueProposition}` : "",
+    `Ideal Customer Profile:`,
+    product.icpIndustry ? `- Industry: ${product.icpIndustry}` : "",
+    product.icpCompanySize ? `- Company size: ${product.icpCompanySize}` : "",
+    product.icpJobTitles ? `- Job titles: ${product.icpJobTitles}` : "",
+    product.icpGeography ? `- Geography: ${product.icpGeography}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function leadSummary(lead: Lead): string {
+  return [
+    `Company: ${lead.companyName}`,
+    lead.contactName ? `Contact: ${lead.contactName}` : "",
+    lead.jobTitle ? `Job title: ${lead.jobTitle}` : "",
+    lead.industry ? `Industry: ${lead.industry}` : "",
+    lead.companySize ? `Company size: ${lead.companySize}` : "",
+    lead.location ? `Location: ${lead.location}` : "",
+    lead.website ? `Website: ${lead.website}` : "",
+    lead.email ? `Email: ${lead.email}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+/* ---------- Lead Discovery ---------- */
+export interface DiscoveredLead {
+  companyName: string;
+  contactName: string;
+  jobTitle: string;
+  email: string;
+  phone: string;
+  linkedinUrl: string;
+  website: string;
+  industry: string;
+  companySize: string;
+  location: string;
+  sourceDetail: string;
+}
+
+export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You are a B2B lead discovery engine. Based on the product's ideal customer profile and the user's search query, generate a list of realistic prospective companies that plausibly exist in the specified market and match the ICP. Draw on your knowledge of real business directories, industry associations, and market landscapes. For each lead include the most likely type of decision-maker contact. Where exact contact details are not verifiable, construct plausible professional email patterns (e.g. info@company domain) and clearly plausible websites. Mark sourceDetail with the type of public source such a lead would be found in (e.g. "Industry directory", "Company website", "Trade association listing").`,
+      },
+      {
+        role: "user",
+        content: `${icpSummary(product)}\n\nSearch query: ${query}\nNumber of leads requested: ${count}`,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "discovered_leads",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            leads: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  companyName: { type: "string" },
+                  contactName: { type: "string" },
+                  jobTitle: { type: "string" },
+                  email: { type: "string" },
+                  phone: { type: "string" },
+                  linkedinUrl: { type: "string" },
+                  website: { type: "string" },
+                  industry: { type: "string" },
+                  companySize: { type: "string" },
+                  location: { type: "string" },
+                  sourceDetail: { type: "string" },
+                },
+                required: ["companyName", "contactName", "jobTitle", "email", "phone", "linkedinUrl", "website", "industry", "companySize", "location", "sourceDetail"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["leads"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+
+  const parsed = JSON.parse(textContent(response.choices[0]?.message?.content)) as { leads: DiscoveredLead[] };
+  return parsed.leads.slice(0, count);
+}
+
+/* ---------- Research + Scoring (single pass) ---------- */
+export interface ResearchResult {
+  companyBackground: string;
+  painPoints: string;
+  icpRelevance: string;
+  scoreLabel: "hot" | "warm" | "cold";
+  scoreValue: number;
+  scoreReasoning: string;
+}
+
+export async function researchAndScoreLead(product: Product, lead: Lead): Promise<ResearchResult> {
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You are an AI lead research and scoring engine. Analyze the lead against the product's ideal customer profile. Produce:
+1. companyBackground — a concise 2-3 sentence company background based on available info and reasonable inference.
+2. painPoints — 2-4 likely business pain points this company faces that the product could solve, as a short paragraph.
+3. icpRelevance — how well this lead matches the ICP (industry, size, titles, geography), 1-2 sentences.
+4. scoreLabel — exactly one of "hot", "warm", "cold" based on ICP fit, buying intent likelihood, budget plausibility, and decision-maker access.
+5. scoreValue — integer 0-100 (hot: 70-100, warm: 40-69, cold: 0-39). Keep consistent with the label.
+6. scoreReasoning — 1-2 sentence reasoning summary for the score.`,
+      },
+      {
+        role: "user",
+        content: `${icpSummary(product)}\n\nLEAD TO ANALYZE:\n${leadSummary(lead)}`,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "research_result",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            companyBackground: { type: "string" },
+            painPoints: { type: "string" },
+            icpRelevance: { type: "string" },
+            scoreLabel: { type: "string", enum: ["hot", "warm", "cold"] },
+            scoreValue: { type: "integer", minimum: 0, maximum: 100 },
+            scoreReasoning: { type: "string" },
+          },
+          required: ["companyBackground", "painPoints", "icpRelevance", "scoreLabel", "scoreValue", "scoreReasoning"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+
+  return JSON.parse(textContent(response.choices[0]?.message?.content)) as ResearchResult;
+}
+
+/* ---------- Outreach generation ---------- */
+export interface OutreachResult {
+  email: { subject: string; body: string };
+  linkedin: { body: string };
+  sms: { body: string };
+}
+
+export async function generateOutreach(product: Product, lead: Lead): Promise<OutreachResult> {
+  const research = [
+    lead.companyBackground ? `Company background: ${lead.companyBackground}` : "",
+    lead.painPoints ? `Pain points: ${lead.painPoints}` : "",
+    lead.icpRelevance ? `ICP relevance: ${lead.icpRelevance}` : "",
+  ].filter(Boolean).join("\n");
+
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You are an AI outreach copywriter. Write personalized cold outreach for the lead below, grounded in their research data and the product's value proposition. Rules:
+- email: subject line under 60 chars; body 90-140 words, personalized opener referencing the company's situation, one clear pain point, one value statement, single soft CTA. Plain text, no placeholders like [Name] — use the actual contact name or a natural greeting.
+- linkedin: connection message under 280 characters, casual but professional.
+- sms: under 300 characters, direct and friendly with a soft CTA.
+Never invent statistics. Sign off as the team behind the product.`,
+      },
+      {
+        role: "user",
+        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${research || "(not yet researched)"}`,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "outreach_result",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            email: {
+              type: "object",
+              properties: { subject: { type: "string" }, body: { type: "string" } },
+              required: ["subject", "body"],
+              additionalProperties: false,
+            },
+            linkedin: {
+              type: "object",
+              properties: { body: { type: "string" } },
+              required: ["body"],
+              additionalProperties: false,
+            },
+            sms: {
+              type: "object",
+              properties: { body: { type: "string" } },
+              required: ["body"],
+              additionalProperties: false,
+            },
+          },
+          required: ["email", "linkedin", "sms"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+
+  return JSON.parse(textContent(response.choices[0]?.message?.content)) as OutreachResult;
+}
+
+/* ---------- Follow-up generation ---------- */
+export interface FollowUpResult {
+  steps: { dayLabel: string; subject: string; body: string }[];
+}
+
+export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You are an AI follow-up sequence writer. Given the first outreach message, write two follow-up emails:
+- "Day 3": a short, polite bump (40-70 words) referencing the first message, adding one new angle.
+- "Day 7": a value-add follow-up (60-100 words) sharing a helpful insight or resource idea relevant to their pain points, with a final soft CTA.
+Return exactly two steps with dayLabel "Day 3" and "Day 7". Subjects under 60 chars.`,
+      },
+      {
+        role: "user",
+        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nFIRST TOUCH MESSAGE (Day 1):\n${firstTouch}`,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "followup_result",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            steps: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  dayLabel: { type: "string", enum: ["Day 3", "Day 7"] },
+                  subject: { type: "string" },
+                  body: { type: "string" },
+                },
+                required: ["dayLabel", "subject", "body"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["steps"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+
+  return JSON.parse(textContent(response.choices[0]?.message?.content)) as FollowUpResult;
+}
+
+/* ---------- Meeting request generation ---------- */
+export async function generateMeetingRequest(product: Product, lead: Lead): Promise<string> {
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `Write a short, warm meeting request message (60-100 words) for a qualified B2B lead. Propose a brief 20-minute call, offer flexibility on timing, and reference their specific situation. Plain text.`,
+      },
+      {
+        role: "user",
+        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${lead.painPoints ?? ""}`,
+      },
+    ],
+  });
+  return textContent(response.choices[0]?.message?.content);
+}

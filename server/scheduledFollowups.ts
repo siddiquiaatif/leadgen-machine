@@ -1,0 +1,58 @@
+import type { Request, Response } from "express";
+import * as db from "./db";
+import { notifyOwner } from "./_core/notification";
+import { sdk } from "./_core/sdk";
+
+/**
+ * Cron callback — POST /api/scheduled/followups
+ * Automatically sends due follow-up steps (Day 3, Day 7) across all users.
+ * Idempotent: only touches steps still `pending` whose scheduledFor <= now.
+ */
+export async function handleScheduledFollowups(req: Request, res: Response) {
+  try {
+    const user = await sdk.authenticateRequest(req);
+    if (!user.isCron) {
+      res.status(403).json({ error: "This endpoint can only be called by scheduled tasks" });
+      return;
+    }
+  } catch {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const now = new Date();
+  let processed = 0;
+  const errors: string[] = [];
+
+  try {
+    const due = await db.listDueSequenceSteps(now);
+    for (const step of due) {
+      try {
+        await db.updateSequenceStep(step.id, step.userId, { status: "sent", sentAt: now });
+        const lead = await db.getLead(step.leadId, step.userId);
+        if (lead) {
+          await db.logActivity({
+            userId: step.userId,
+            leadId: step.leadId,
+            type: "followup_auto_sent",
+            detail: `${step.dayLabel} follow-up automatically sent to ${lead.companyName}`,
+          });
+        }
+        processed++;
+      } catch (err) {
+        errors.push(`step ${step.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (processed > 0) {
+      notifyOwner({
+        title: `Follow-up engine: ${processed} follow-up${processed === 1 ? "" : "s"} sent`,
+        content: `The automatic follow-up cron sent ${processed} scheduled follow-up message${processed === 1 ? "" : "s"} (Day 3 / Day 7 steps) at ${now.toUTCString()}.`,
+      }).catch(() => {});
+    }
+
+    res.json({ ok: true, processed, errors });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}

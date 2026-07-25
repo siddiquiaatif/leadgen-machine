@@ -2,19 +2,35 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch } from "wouter";
+import DashboardLayout from "./components/DashboardLayout";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
+import { ProductProvider } from "./contexts/ProductContext";
 import Home from "./pages/Home";
+import ProductsPage from "./pages/ProductsPage";
+import LeadsPage from "./pages/LeadsPage";
+import LeadDetailPage from "./pages/LeadDetailPage";
+import PipelinePage from "./pages/PipelinePage";
+import AnalyticsPage from "./pages/AnalyticsPage";
+import ActivityPage from "./pages/ActivityPage";
 
 function Router() {
-  // make sure to consider if you need authentication for certain routes
   return (
-    <Switch>
-      <Route path={"/"} component={Home} />
-      <Route path={"/404"} component={NotFound} />
-      {/* Final fallback route */}
-      <Route component={NotFound} />
-    </Switch>
+    <DashboardLayout>
+      <ProductProvider>
+        <Switch>
+          <Route path={"/"} component={Home} />
+          <Route path={"/products"} component={ProductsPage} />
+          <Route path={"/leads"} component={LeadsPage} />
+          <Route path={"/leads/:id"} component={LeadDetailPage} />
+          <Route path={"/pipeline"} component={PipelinePage} />
+          <Route path={"/analytics"} component={AnalyticsPage} />
+          <Route path={"/activity"} component={ActivityPage} />
+          <Route path={"/404"} component={NotFound} />
+          <Route component={NotFound} />
+        </Switch>
+      </ProductProvider>
+    </DashboardLayout>
   );
 }
 

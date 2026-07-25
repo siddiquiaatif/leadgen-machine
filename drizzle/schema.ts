@@ -25,4 +25,124 @@ export const users = mysqlTable("users", {
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// TODO: Add your tables here
+/** Products with ICP definition — the lead engine configuration */
+export const products = mysqlTable("products", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  description: text("description"),
+  valueProposition: text("valueProposition"),
+  icpIndustry: varchar("icpIndustry", { length: 255 }),
+  icpCompanySize: varchar("icpCompanySize", { length: 100 }),
+  icpJobTitles: text("icpJobTitles"),
+  icpGeography: varchar("icpGeography", { length: 255 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Product = typeof products.$inferSelect;
+export type InsertProduct = typeof products.$inferInsert;
+
+/** Leads discovered/imported for a product */
+export const leads = mysqlTable("leads", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  productId: int("productId").notNull(),
+  companyName: varchar("companyName", { length: 255 }).notNull(),
+  contactName: varchar("contactName", { length: 255 }),
+  jobTitle: varchar("jobTitle", { length: 255 }),
+  email: varchar("email", { length: 320 }),
+  phone: varchar("phone", { length: 50 }),
+  linkedinUrl: varchar("linkedinUrl", { length: 500 }),
+  website: varchar("website", { length: 500 }),
+  industry: varchar("industry", { length: 255 }),
+  companySize: varchar("companySize", { length: 100 }),
+  location: varchar("location", { length: 255 }),
+  source: mysqlEnum("source", ["web_search", "csv_import", "manual"]).default("manual").notNull(),
+  sourceDetail: varchar("sourceDetail", { length: 500 }),
+  // Pipeline stage — labels exactly: New, Researched, Outreach Sent, Follow-Up, Meeting Booked, Closed
+  stage: mysqlEnum("stage", ["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]).default("new").notNull(),
+  // AI research
+  researchStatus: mysqlEnum("researchStatus", ["pending", "researching", "done", "failed"]).default("pending").notNull(),
+  companyBackground: text("companyBackground"),
+  painPoints: text("painPoints"),
+  icpRelevance: text("icpRelevance"),
+  // AI scoring — labels exactly: Hot, Warm, Cold
+  scoreLabel: mysqlEnum("scoreLabel", ["hot", "warm", "cold"]),
+  scoreValue: int("scoreValue"),
+  scoreReasoning: text("scoreReasoning"),
+  // Meeting booking — labels exactly: Requested, Confirmed, Completed
+  meetingStatus: mysqlEnum("meetingStatus", ["none", "requested", "confirmed", "completed"]).default("none").notNull(),
+  meetingMessage: text("meetingMessage"),
+  meetingDate: timestamp("meetingDate"),
+  hotAlertSent: int("hotAlertSent").default(0).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Lead = typeof leads.$inferSelect;
+export type InsertLead = typeof leads.$inferInsert;
+
+/** Generated outreach messages per lead per channel */
+export const outreachMessages = mysqlTable("outreach_messages", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  leadId: int("leadId").notNull(),
+  channel: mysqlEnum("channel", ["email", "linkedin", "sms"]).notNull(),
+  subject: varchar("subject", { length: 500 }),
+  body: text("body").notNull(),
+  status: mysqlEnum("status", ["draft", "sent", "replied"]).default("draft").notNull(),
+  sentAt: timestamp("sentAt"),
+  repliedAt: timestamp("repliedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type OutreachMessage = typeof outreachMessages.$inferSelect;
+export type InsertOutreachMessage = typeof outreachMessages.$inferInsert;
+
+/** Follow-up sequence steps — Day 1, Day 3, Day 7 */
+export const sequenceSteps = mysqlTable("sequence_steps", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  leadId: int("leadId").notNull(),
+  stepNumber: int("stepNumber").notNull(),
+  dayLabel: varchar("dayLabel", { length: 20 }).notNull(), // "Day 1", "Day 3", "Day 7"
+  dayOffset: int("dayOffset").notNull(), // 0, 2, 6 days after sequence start
+  channel: mysqlEnum("channel", ["email", "linkedin", "sms"]).default("email").notNull(),
+  subject: varchar("subject", { length: 500 }),
+  body: text("body"),
+  status: mysqlEnum("status", ["pending", "sent", "replied", "skipped"]).default("pending").notNull(),
+  scheduledFor: timestamp("scheduledFor"),
+  sentAt: timestamp("sentAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type SequenceStep = typeof sequenceSteps.$inferSelect;
+export type InsertSequenceStep = typeof sequenceSteps.$inferInsert;
+
+/** Activity log / alert history */
+export const activities = mysqlTable("activities", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  leadId: int("leadId"),
+  type: varchar("type", { length: 100 }).notNull(), // e.g. lead_created, research_done, scored, outreach_sent, reply_received, meeting_confirmed, hot_lead_alert, followup_auto_sent
+  detail: text("detail"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type Activity = typeof activities.$inferSelect;
+export type InsertActivity = typeof activities.$inferInsert;
+
+/** App-level settings, e.g. cron task uid */
+export const appSettings = mysqlTable("app_settings", {
+  id: int("id").autoincrement().primaryKey(),
+  settingKey: varchar("settingKey", { length: 100 }).notNull().unique(),
+  settingValue: text("settingValue"),
+  scheduleCronTaskUid: varchar("schedule_cron_task_uid", { length: 65 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type AppSetting = typeof appSettings.$inferSelect;

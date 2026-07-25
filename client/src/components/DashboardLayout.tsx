@@ -21,15 +21,28 @@ import {
 } from "@/components/ui/sidebar";
 import { startLogin } from "@/const";
 import { useIsMobile } from "@/hooks/useMobile";
-import { LayoutDashboard, LogOut, PanelLeft, Users } from "lucide-react";
+import {
+  Activity as ActivityIcon,
+  BarChart3,
+  Columns3,
+  LayoutDashboard,
+  LogOut,
+  Package,
+  PanelLeft,
+  Users,
+} from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
 import { Button } from "./ui/button";
 
 const menuItems = [
-  { icon: LayoutDashboard, label: "Page 1", path: "/" },
-  { icon: Users, label: "Page 2", path: "/some-path" },
+  { icon: LayoutDashboard, label: "Dashboard", path: "/" },
+  { icon: Package, label: "Products", path: "/products" },
+  { icon: Users, label: "Leads", path: "/leads" },
+  { icon: Columns3, label: "Pipeline", path: "/pipeline" },
+  { icon: BarChart3, label: "Analytics", path: "/analytics" },
+  { icon: ActivityIcon, label: "Activity", path: "/activity" },
 ];
 
 const SIDEBAR_WIDTH_KEY = "sidebar-width";
@@ -58,24 +71,47 @@ export default function DashboardLayout({
 
   if (!user) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="flex flex-col items-center gap-8 p-8 max-w-md w-full">
-          <div className="flex flex-col items-center gap-6">
-            <h1 className="text-2xl font-semibold tracking-tight text-center">
-              Sign in to continue
-            </h1>
-            <p className="text-sm text-muted-foreground text-center max-w-sm">
-              Access to this dashboard requires authentication. Continue to launch the login flow.
-            </p>
+      <div className="min-h-screen bg-background swiss-grid-bg flex flex-col">
+        <header className="border-b border-border">
+          <div className="container flex items-center gap-3 h-16">
+            <span className="swiss-square" />
+            <span className="swiss-heading text-lg">Leadline</span>
+            <span className="font-mono-label text-[10px] text-muted-foreground ml-auto">
+              AI Lead Generation Machine
+            </span>
           </div>
-          <Button
-            onClick={() => startLogin()}
-            size="lg"
-            className="w-full shadow-lg hover:shadow-xl transition-all"
-          >
-            Sign in
-          </Button>
+        </header>
+        <div className="flex-1 flex items-center py-16">
+          <div className="container">
+            <div className="max-w-2xl">
+              <div className="flex items-start gap-4 mb-8">
+                <span className="swiss-square mt-3" style={{ width: "1.5rem", height: "1.5rem" }} />
+                <h1 className="swiss-heading text-5xl md:text-7xl">
+                  Find. Score.<br />Reach. Close.
+                </h1>
+              </div>
+              <p className="text-muted-foreground max-w-md mb-10 leading-relaxed">
+                Define your product and ideal customer profile once. Leadline discovers leads,
+                researches and scores them, writes personalized outreach, runs follow-up
+                sequences, and books meetings — automatically.
+              </p>
+              <Button
+                onClick={() => startLogin()}
+                size="lg"
+                className="font-mono-label text-xs h-12 px-10"
+              >
+                Sign in to start
+              </Button>
+            </div>
+          </div>
         </div>
+        <footer className="border-t border-border">
+          <div className="container h-12 flex items-center">
+            <span className="font-mono-label text-[10px] text-muted-foreground">
+              Leads → Research → Score → Outreach → Follow-Up → Meeting → Pipeline → Analytics
+            </span>
+          </div>
+        </footer>
       </div>
     );
   }
@@ -168,8 +204,9 @@ function DashboardLayoutContent({
               </button>
               {!isCollapsed ? (
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-semibold tracking-tight truncate">
-                    Navigation
+                  <span className="swiss-square" />
+                  <span className="swiss-heading text-base truncate">
+                    Leadline
                   </span>
                 </div>
               ) : null}
@@ -186,7 +223,7 @@ function DashboardLayoutContent({
                       isActive={isActive}
                       onClick={() => setLocation(item.path)}
                       tooltip={item.label}
-                      className={`h-10 transition-all font-normal`}
+                      className={`h-10 transition-all font-mono-label text-xs ${isActive ? "border-l-2 border-primary" : ""}`}
                     >
                       <item.icon
                         className={`h-4 w-4 ${isActive ? "text-primary" : ""}`}

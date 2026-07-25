@@ -1,0 +1,428 @@
+import { useState } from "react";
+import { Link, useLocation, useRoute } from "wouter";
+import { toast } from "sonner";
+import { trpc } from "@/lib/trpc";
+import { PageHeader, ScoreBadge, StageBadge, MeetingBadge, SourceTag } from "@/components/leadline/SwissBits";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ArrowLeft, Calendar, Mail, MessageSquare, Send, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
+import type { OutreachMessage } from "../../../drizzle/schema";
+
+function OutreachEditor({ msg, onInvalidate }: { msg: OutreachMessage; onInvalidate: () => void }) {
+  const [subject, setSubject] = useState(msg.subject ?? "");
+  const [body, setBody] = useState(msg.body);
+  const [dirty, setDirty] = useState(false);
+
+  const updateMutation = trpc.leadgen.outreach.updateMessage.useMutation({
+    onSuccess: () => { onInvalidate(); setDirty(false); toast.success("Message saved"); },
+    onError: e => toast.error(e.message),
+  });
+  const sentMutation = trpc.leadgen.outreach.markSent.useMutation({
+    onSuccess: () => { onInvalidate(); toast.success("Marked as sent"); },
+    onError: e => toast.error(e.message),
+  });
+  const repliedMutation = trpc.leadgen.outreach.markReplied.useMutation({
+    onSuccess: () => { onInvalidate(); toast.success("Reply recorded — follow-ups stopped"); },
+    onError: e => toast.error(e.message),
+  });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <span className={`font-mono-label text-[10px] px-2 py-0.5 ${
+          msg.status === "replied" ? "bg-primary text-primary-foreground"
+          : msg.status === "sent" ? "bg-foreground text-background"
+          : "border border-border text-muted-foreground"
+        }`}>
+          {msg.status === "replied" ? "Replied" : msg.status === "sent" ? "Sent" : "Draft"}
+        </span>
+        {msg.sentAt && (
+          <span className="font-mono-label text-[9px] text-muted-foreground">
+            Sent {new Date(msg.sentAt).toLocaleString()}
+          </span>
+        )}
+      </div>
+      {msg.channel === "email" && (
+        <Input
+          value={subject}
+          onChange={e => { setSubject(e.target.value); setDirty(true); }}
+          placeholder="Subject"
+          className="font-medium"
+        />
+      )}
+      <Textarea
+        rows={msg.channel === "email" ? 9 : 5}
+        value={body}
+        onChange={e => { setBody(e.target.value); setDirty(true); }}
+      />
+      <div className="flex flex-wrap gap-2">
+        {dirty && (
+          <Button
+            size="sm" variant="outline" className="font-mono-label text-[10px]"
+            disabled={updateMutation.isPending}
+            onClick={() => updateMutation.mutate({ id: msg.id, subject: msg.channel === "email" ? subject : undefined, body })}
+          >
+            {updateMutation.isPending ? "Saving…" : "Save edits"}
+          </Button>
+        )}
+        {msg.status === "draft" && (
+          <Button
+            size="sm" className="font-mono-label text-[10px]"
+            disabled={sentMutation.isPending}
+            onClick={() => sentMutation.mutate({ id: msg.id })}
+          >
+            <Send className="h-3 w-3 mr-1" /> Mark sent
+          </Button>
+        )}
+        {msg.status === "sent" && (
+          <Button
+            size="sm" variant="outline" className="font-mono-label text-[10px] border-primary text-primary"
+            disabled={repliedMutation.isPending}
+            onClick={() => repliedMutation.mutate({ id: msg.id })}
+          >
+            <MessageSquare className="h-3 w-3 mr-1" /> Mark replied
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function LeadDetailPage() {
+  const [, params] = useRoute("/leads/:id");
+  const [, setLocation] = useLocation();
+  const leadId = Number(params?.id);
+  const utils = trpc.useUtils();
+
+  const { data: lead, isLoading } = trpc.leadgen.leads.get.useQuery({ id: leadId }, { enabled: !!leadId });
+  const { data: messages } = trpc.leadgen.outreach.list.useQuery({ leadId }, { enabled: !!leadId });
+  const { data: steps } = trpc.leadgen.sequences.list.useQuery({ leadId }, { enabled: !!leadId });
+
+  const invalidateAll = () => {
+    utils.leadgen.leads.get.invalidate({ id: leadId });
+    utils.leadgen.leads.list.invalidate();
+    utils.leadgen.outreach.list.invalidate({ leadId });
+    utils.leadgen.sequences.list.invalidate({ leadId });
+    utils.leadgen.analytics.overview.invalidate();
+    utils.leadgen.analytics.activities.invalidate();
+  };
+
+  const researchMutation = trpc.leadgen.research.run.useMutation({
+    onSuccess: r => { invalidateAll(); toast.success(`Research complete — scored ${r.score.toUpperCase()} (${r.value})`); },
+    onError: e => toast.error(e.message),
+  });
+  const outreachMutation = trpc.leadgen.outreach.generate.useMutation({
+    onSuccess: () => { invalidateAll(); toast.success("Outreach generated for email, LinkedIn & SMS"); },
+    onError: e => toast.error(e.message),
+  });
+  const sequenceMutation = trpc.leadgen.sequences.start.useMutation({
+    onSuccess: () => { invalidateAll(); toast.success("Sequence started — Day 1 sent, Day 3 & Day 7 scheduled"); },
+    onError: e => toast.error(e.message),
+  });
+  const stepRepliedMutation = trpc.leadgen.sequences.markStepReplied.useMutation({
+    onSuccess: () => { invalidateAll(); toast.success("Reply recorded — remaining steps stopped"); },
+    onError: e => toast.error(e.message),
+  });
+  const stageMutation = trpc.leadgen.leads.setStage.useMutation({
+    onSuccess: () => { invalidateAll(); toast.success("Stage updated"); },
+    onError: e => toast.error(e.message),
+  });
+  const meetingGenMutation = trpc.leadgen.meetings.generateRequest.useMutation({
+    onSuccess: () => { invalidateAll(); toast.success("Meeting request generated"); },
+    onError: e => toast.error(e.message),
+  });
+  const meetingStatusMutation = trpc.leadgen.meetings.setStatus.useMutation({
+    onSuccess: () => { invalidateAll(); toast.success("Meeting status updated"); },
+    onError: e => toast.error(e.message),
+  });
+  const deleteMutation = trpc.leadgen.leads.remove.useMutation({
+    onSuccess: () => { utils.leadgen.leads.list.invalidate(); toast.success("Lead deleted"); setLocation("/leads"); },
+    onError: e => toast.error(e.message),
+  });
+
+  if (isLoading) {
+    return (
+      <div className="container py-6 space-y-4">
+        <Skeleton className="h-16" />
+        <Skeleton className="h-64" />
+      </div>
+    );
+  }
+
+  if (!lead) {
+    return (
+      <div className="container py-6">
+        <p className="text-muted-foreground">Lead not found.</p>
+        <Link href="/leads"><Button variant="outline" className="mt-4 font-mono-label text-xs">Back to leads</Button></Link>
+      </div>
+    );
+  }
+
+  const researched = lead.researchStatus === "done";
+
+  return (
+    <div className="container py-6">
+      <div className="mb-4">
+        <Link href="/leads">
+          <Button variant="ghost" size="sm" className="font-mono-label text-[10px] -ml-2">
+            <ArrowLeft className="h-3 w-3 mr-1" /> Leads
+          </Button>
+        </Link>
+      </div>
+
+      <PageHeader
+        title={lead.companyName}
+        subtitle={[lead.contactName, lead.jobTitle].filter(Boolean).join(" — ") || "No contact on record"}
+        actions={
+          <div className="flex items-center gap-2 flex-wrap">
+            <ScoreBadge score={lead.scoreLabel} />
+            <MeetingBadge status={lead.meetingStatus} />
+            <SourceTag source={lead.source} />
+            <Select
+              value={lead.stage}
+              onValueChange={v => stageMutation.mutate({ id: lead.id, stage: v as StageKey })}
+            >
+              <SelectTrigger className="w-[170px] font-mono-label text-xs h-9"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {PIPELINE_STAGES.map(s => (
+                  <SelectItem key={s.key} value={s.key} className="font-mono-label text-xs">{s.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              variant="ghost" size="icon" aria-label="Delete lead"
+              onClick={() => { if (confirm(`Delete lead "${lead.companyName}"?`)) deleteMutation.mutate({ id: lead.id }); }}
+            >
+              <Trash2 className="h-4 w-4 text-primary" />
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="grid lg:grid-cols-3 gap-6">
+        {/* Left column — contact + research */}
+        <div className="space-y-6">
+          <div className="border border-border p-4">
+            <p className="font-mono-label text-[10px] text-muted-foreground mb-3">Contact details</p>
+            <dl className="space-y-2 text-sm">
+              {[
+                ["Email", lead.email],
+                ["Phone", lead.phone],
+                ["LinkedIn", lead.linkedinUrl],
+                ["Website", lead.website],
+                ["Industry", lead.industry],
+                ["Size", lead.companySize],
+                ["Location", lead.location],
+              ].map(([k, v]) => (
+                <div key={k} className="flex gap-2">
+                  <dt className="font-mono-label text-[9px] text-muted-foreground w-20 shrink-0 pt-0.5">{k}</dt>
+                  <dd className="break-all">{v || "—"}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+
+          <div className="border border-border p-4">
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono-label text-[10px] text-muted-foreground">AI research & score</p>
+              <Button
+                size="sm" variant={researched ? "outline" : "default"} className="font-mono-label text-[10px]"
+                disabled={researchMutation.isPending || lead.researchStatus === "researching"}
+                onClick={() => researchMutation.mutate({ leadId: lead.id })}
+              >
+                <Wand2 className="h-3 w-3 mr-1" />
+                {researchMutation.isPending ? "Researching…" : researched ? "Re-run" : "Research"}
+              </Button>
+            </div>
+            {researched ? (
+              <div className="space-y-4 text-sm">
+                <div className="flex items-center gap-3">
+                  <span className="swiss-heading text-4xl text-primary">{lead.scoreValue}</span>
+                  <div>
+                    <ScoreBadge score={lead.scoreLabel} />
+                    <p className="text-xs text-muted-foreground mt-1">{lead.scoreReasoning}</p>
+                  </div>
+                </div>
+                <div className="swiss-rule" />
+                <div>
+                  <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Background</p>
+                  <p className="leading-relaxed">{lead.companyBackground}</p>
+                </div>
+                <div>
+                  <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Pain points</p>
+                  <p className="leading-relaxed">{lead.painPoints}</p>
+                </div>
+                <div>
+                  <p className="font-mono-label text-[9px] text-muted-foreground mb-1">ICP relevance</p>
+                  <p className="leading-relaxed">{lead.icpRelevance}</p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {lead.researchStatus === "failed"
+                  ? "Research failed — try again."
+                  : "Run AI research to get company background, pain points, and a Hot/Warm/Cold score."}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Middle column — outreach */}
+        <div className="space-y-6">
+          <div className="border border-border p-4">
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono-label text-[10px] text-muted-foreground">Personalized outreach</p>
+              <Button
+                size="sm" className="font-mono-label text-[10px]"
+                disabled={outreachMutation.isPending}
+                onClick={() => outreachMutation.mutate({ leadId: lead.id })}
+              >
+                <Sparkles className="h-3 w-3 mr-1" />
+                {outreachMutation.isPending ? "Writing…" : (messages ?? []).length > 0 ? "Regenerate" : "Generate"}
+              </Button>
+            </div>
+            {(messages ?? []).length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Generate personalized email, LinkedIn, and SMS messages grounded in the research data.
+              </p>
+            ) : (
+              <Tabs defaultValue="email">
+                <TabsList className="w-full grid grid-cols-3">
+                  <TabsTrigger value="email" className="font-mono-label text-[10px]">Email</TabsTrigger>
+                  <TabsTrigger value="linkedin" className="font-mono-label text-[10px]">LinkedIn</TabsTrigger>
+                  <TabsTrigger value="sms" className="font-mono-label text-[10px]">SMS</TabsTrigger>
+                </TabsList>
+                {(["email", "linkedin", "sms"] as const).map(ch => {
+                  const msg = (messages ?? []).find(m => m.channel === ch);
+                  return (
+                    <TabsContent key={ch} value={ch} className="mt-3">
+                      {msg ? (
+                        <OutreachEditor msg={msg} onInvalidate={invalidateAll} />
+                      ) : (
+                        <p className="text-sm text-muted-foreground">Not generated yet.</p>
+                      )}
+                    </TabsContent>
+                  );
+                })}
+              </Tabs>
+            )}
+          </div>
+
+          {/* Meeting */}
+          <div className="border border-border p-4">
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono-label text-[10px] text-muted-foreground">Meeting</p>
+              <Button
+                size="sm" variant="outline" className="font-mono-label text-[10px]"
+                disabled={meetingGenMutation.isPending}
+                onClick={() => meetingGenMutation.mutate({ leadId: lead.id })}
+              >
+                <Calendar className="h-3 w-3 mr-1" />
+                {meetingGenMutation.isPending ? "Writing…" : lead.meetingMessage ? "Regenerate request" : "Generate request"}
+              </Button>
+            </div>
+            {lead.meetingMessage ? (
+              <p className="text-sm leading-relaxed whitespace-pre-wrap mb-4 border border-border p-3 bg-secondary/40">
+                {lead.meetingMessage}
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground mb-4">
+                Generate a personalized meeting request message, then track its status here.
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <span className="font-mono-label text-[9px] text-muted-foreground">Status</span>
+              <Select
+                value={lead.meetingStatus}
+                onValueChange={v => meetingStatusMutation.mutate({ leadId: lead.id, status: v as MeetingStatusKey })}
+              >
+                <SelectTrigger className="w-[150px] font-mono-label text-xs h-8"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(MEETING_STATUS_LABELS) as MeetingStatusKey[]).map(k => (
+                    <SelectItem key={k} value={k} className="font-mono-label text-xs">
+                      {k === "none" ? "None" : MEETING_STATUS_LABELS[k]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+
+        {/* Right column — sequence */}
+        <div className="space-y-6">
+          <div className="border border-border p-4">
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono-label text-[10px] text-muted-foreground">Follow-up sequence</p>
+              {(steps ?? []).length === 0 && (
+                <Button
+                  size="sm" className="font-mono-label text-[10px]"
+                  disabled={sequenceMutation.isPending}
+                  onClick={() => sequenceMutation.mutate({ leadId: lead.id })}
+                >
+                  <Mail className="h-3 w-3 mr-1" />
+                  {sequenceMutation.isPending ? "Building…" : "Start sequence"}
+                </Button>
+              )}
+            </div>
+            {(steps ?? []).length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Start the Day 1 / Day 3 / Day 7 sequence. Day 1 goes out immediately; Day 3 and Day 7 are sent automatically by the follow-up engine.
+              </p>
+            ) : (
+              <div className="space-y-0 divide-y divide-border border border-border">
+                {(steps ?? []).map(s => (
+                  <div key={s.id} className="p-3">
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        <span className={`swiss-square ${s.status === "sent" || s.status === "replied" ? "" : "opacity-30"}`} />
+                        <span className="font-mono-label text-[11px] font-semibold">{s.dayLabel}</span>
+                      </div>
+                      <span className={`font-mono-label text-[9px] px-1.5 py-0.5 ${
+                        s.status === "replied" ? "bg-primary text-primary-foreground"
+                        : s.status === "sent" ? "bg-foreground text-background"
+                        : s.status === "skipped" ? "border border-border text-muted-foreground line-through"
+                        : "border border-border text-muted-foreground"
+                      }`}>
+                        {s.status === "pending" ? "Scheduled" : s.status.charAt(0).toUpperCase() + s.status.slice(1)}
+                      </span>
+                    </div>
+                    {s.subject && <p className="text-xs font-medium mb-1">{s.subject}</p>}
+                    <p className="text-xs text-muted-foreground line-clamp-3 whitespace-pre-wrap">{s.body}</p>
+                    <div className="flex items-center justify-between mt-2">
+                      <span className="font-mono-label text-[8px] text-muted-foreground">
+                        {s.status === "pending" && s.scheduledFor
+                          ? `Auto-sends ${new Date(s.scheduledFor).toLocaleDateString()}`
+                          : s.sentAt ? `Sent ${new Date(s.sentAt).toLocaleDateString()}` : ""}
+                      </span>
+                      {s.status === "sent" && (
+                        <Button
+                          size="sm" variant="ghost" className="font-mono-label text-[9px] h-6 text-primary"
+                          disabled={stepRepliedMutation.isPending}
+                          onClick={() => stepRepliedMutation.mutate({ id: s.id })}
+                        >
+                          Mark replied
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

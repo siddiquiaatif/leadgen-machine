@@ -1,6 +1,14 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users } from "../drizzle/schema";
+import {
+  InsertUser, users,
+  InsertProduct, products,
+  InsertLead, leads,
+  InsertOutreachMessage, outreachMessages,
+  InsertSequenceStep, sequenceSteps,
+  InsertActivity, activities,
+  appSettings,
+} from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -89,4 +97,243 @@ export async function getUserByOpenId(openId: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+async function requireDb() {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  return db;
+}
+
+/* ---------- Products ---------- */
+export async function createProduct(data: InsertProduct) {
+  const db = await requireDb();
+  const [res] = await db.insert(products).values(data);
+  return res.insertId;
+}
+
+export async function updateProduct(id: number, userId: number, data: Partial<InsertProduct>) {
+  const db = await requireDb();
+  await db.update(products).set(data).where(and(eq(products.id, id), eq(products.userId, userId)));
+}
+
+export async function listProducts(userId: number) {
+  const db = await requireDb();
+  return db.select().from(products).where(eq(products.userId, userId)).orderBy(desc(products.createdAt));
+}
+
+export async function getProduct(id: number, userId: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(products).where(and(eq(products.id, id), eq(products.userId, userId))).limit(1);
+  return rows[0];
+}
+
+export async function deleteProduct(id: number, userId: number) {
+  const db = await requireDb();
+  await db.delete(products).where(and(eq(products.id, id), eq(products.userId, userId)));
+}
+
+/* ---------- Leads ---------- */
+export async function createLead(data: InsertLead) {
+  const db = await requireDb();
+  const [res] = await db.insert(leads).values(data);
+  return res.insertId;
+}
+
+export async function createLeadsBulk(rows: InsertLead[]) {
+  if (rows.length === 0) return;
+  const db = await requireDb();
+  await db.insert(leads).values(rows);
+}
+
+export async function updateLead(id: number, userId: number, data: Partial<InsertLead>) {
+  const db = await requireDb();
+  await db.update(leads).set(data).where(and(eq(leads.id, id), eq(leads.userId, userId)));
+}
+
+export async function listLeads(userId: number, productId?: number) {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(leads.userId, userId), eq(leads.productId, productId))
+    : eq(leads.userId, userId);
+  return db.select().from(leads).where(cond).orderBy(desc(leads.createdAt));
+}
+
+export async function getLead(id: number, userId: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(leads).where(and(eq(leads.id, id), eq(leads.userId, userId))).limit(1);
+  return rows[0];
+}
+
+export async function deleteLead(id: number, userId: number) {
+  const db = await requireDb();
+  await db.delete(leads).where(and(eq(leads.id, id), eq(leads.userId, userId)));
+  await db.delete(outreachMessages).where(and(eq(outreachMessages.leadId, id), eq(outreachMessages.userId, userId)));
+  await db.delete(sequenceSteps).where(and(eq(sequenceSteps.leadId, id), eq(sequenceSteps.userId, userId)));
+}
+
+export async function listUnresearchedLeads(userId: number, productId: number) {
+  const db = await requireDb();
+  return db.select().from(leads).where(and(
+    eq(leads.userId, userId),
+    eq(leads.productId, productId),
+    inArray(leads.researchStatus, ["pending", "failed"]),
+  ));
+}
+
+/* ---------- Outreach messages ---------- */
+export async function upsertOutreachMessage(data: InsertOutreachMessage) {
+  const db = await requireDb();
+  const existing = await db.select().from(outreachMessages).where(and(
+    eq(outreachMessages.leadId, data.leadId),
+    eq(outreachMessages.userId, data.userId),
+    eq(outreachMessages.channel, data.channel),
+  )).limit(1);
+  if (existing.length > 0) {
+    await db.update(outreachMessages)
+      .set({ subject: data.subject, body: data.body })
+      .where(eq(outreachMessages.id, existing[0].id));
+    return existing[0].id;
+  }
+  const [res] = await db.insert(outreachMessages).values(data);
+  return res.insertId;
+}
+
+export async function listOutreachMessages(userId: number, leadId: number) {
+  const db = await requireDb();
+  return db.select().from(outreachMessages).where(and(
+    eq(outreachMessages.userId, userId),
+    eq(outreachMessages.leadId, leadId),
+  ));
+}
+
+export async function getOutreachMessage(id: number, userId: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(outreachMessages).where(and(eq(outreachMessages.id, id), eq(outreachMessages.userId, userId))).limit(1);
+  return rows[0];
+}
+
+export async function updateOutreachMessage(id: number, userId: number, data: Partial<InsertOutreachMessage>) {
+  const db = await requireDb();
+  await db.update(outreachMessages).set(data).where(and(eq(outreachMessages.id, id), eq(outreachMessages.userId, userId)));
+}
+
+export async function countMessagesByStatus(userId: number, productId?: number) {
+  const db = await requireDb();
+  const rows = await db.select({
+    status: outreachMessages.status,
+    count: sql<number>`count(*)`,
+  }).from(outreachMessages)
+    .innerJoin(leads, eq(outreachMessages.leadId, leads.id))
+    .where(productId
+      ? and(eq(outreachMessages.userId, userId), eq(leads.productId, productId))
+      : eq(outreachMessages.userId, userId))
+    .groupBy(outreachMessages.status);
+  return rows;
+}
+
+/* ---------- Sequence steps ---------- */
+export async function createSequenceSteps(rows: InsertSequenceStep[]) {
+  if (rows.length === 0) return;
+  const db = await requireDb();
+  await db.insert(sequenceSteps).values(rows);
+}
+
+export async function listSequenceSteps(userId: number, leadId: number) {
+  const db = await requireDb();
+  return db.select().from(sequenceSteps).where(and(
+    eq(sequenceSteps.userId, userId),
+    eq(sequenceSteps.leadId, leadId),
+  )).orderBy(sequenceSteps.stepNumber);
+}
+
+export async function getSequenceStep(id: number, userId: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(sequenceSteps).where(and(eq(sequenceSteps.id, id), eq(sequenceSteps.userId, userId))).limit(1);
+  return rows[0];
+}
+
+export async function updateSequenceStep(id: number, userId: number, data: Partial<InsertSequenceStep>) {
+  const db = await requireDb();
+  await db.update(sequenceSteps).set(data).where(and(eq(sequenceSteps.id, id), eq(sequenceSteps.userId, userId)));
+}
+
+export async function hasSequence(userId: number, leadId: number) {
+  const db = await requireDb();
+  const rows = await db.select({ id: sequenceSteps.id }).from(sequenceSteps).where(and(
+    eq(sequenceSteps.userId, userId),
+    eq(sequenceSteps.leadId, leadId),
+  )).limit(1);
+  return rows.length > 0;
+}
+
+/** All pending steps whose scheduled time has arrived — for the cron job (all users). */
+export async function listDueSequenceSteps(now: Date) {
+  const db = await requireDb();
+  return db.select().from(sequenceSteps).where(and(
+    eq(sequenceSteps.status, "pending"),
+    lte(sequenceSteps.scheduledFor, now),
+  ));
+}
+
+export async function skipRemainingSteps(userId: number, leadId: number) {
+  const db = await requireDb();
+  await db.update(sequenceSteps).set({ status: "skipped" }).where(and(
+    eq(sequenceSteps.userId, userId),
+    eq(sequenceSteps.leadId, leadId),
+    eq(sequenceSteps.status, "pending"),
+  ));
+}
+
+/* ---------- Activities ---------- */
+export async function logActivity(data: InsertActivity) {
+  const db = await requireDb();
+  await db.insert(activities).values(data);
+}
+
+export async function listActivities(userId: number, limit = 30) {
+  const db = await requireDb();
+  return db.select().from(activities).where(eq(activities.userId, userId)).orderBy(desc(activities.createdAt)).limit(limit);
+}
+
+/* ---------- App settings ---------- */
+export async function getSetting(key: string) {
+  const db = await requireDb();
+  const rows = await db.select().from(appSettings).where(eq(appSettings.settingKey, key)).limit(1);
+  return rows[0];
+}
+
+export async function setSetting(key: string, value: string | null, cronTaskUid?: string | null) {
+  const db = await requireDb();
+  const existing = await getSetting(key);
+  if (existing) {
+    await db.update(appSettings).set({
+      settingValue: value,
+      ...(cronTaskUid !== undefined ? { scheduleCronTaskUid: cronTaskUid } : {}),
+    }).where(eq(appSettings.settingKey, key));
+  } else {
+    await db.insert(appSettings).values({
+      settingKey: key,
+      settingValue: value,
+      scheduleCronTaskUid: cronTaskUid ?? null,
+    });
+  }
+}
+
+/* ---------- Analytics ---------- */
+export async function getAnalytics(userId: number, productId?: number) {
+  const db = await requireDb();
+  const leadCond = productId
+    ? and(eq(leads.userId, userId), eq(leads.productId, productId))
+    : eq(leads.userId, userId);
+
+  const allLeads = await db.select({
+    id: leads.id,
+    stage: leads.stage,
+    scoreLabel: leads.scoreLabel,
+    meetingStatus: leads.meetingStatus,
+    createdAt: leads.createdAt,
+  }).from(leads).where(leadCond);
+
+  const msgCounts = await countMessagesByStatus(userId, productId);
+
+  return { allLeads, msgCounts };
+}

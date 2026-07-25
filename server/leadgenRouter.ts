@@ -1,0 +1,393 @@
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import * as db from "./db";
+import * as ai from "./aiEngine";
+import { notifyOwner } from "./_core/notification";
+import { protectedProcedure, router } from "./_core/trpc";
+import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
+
+const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
+const channelEnum = z.enum(["email", "linkedin", "sms"]);
+const meetingEnum = z.enum(["none", "requested", "confirmed", "completed"]);
+
+async function requireLead(leadId: number, userId: number) {
+  const lead = await db.getLead(leadId, userId);
+  if (!lead) throw new TRPCError({ code: "NOT_FOUND", message: "Lead not found" });
+  return lead;
+}
+
+async function requireProduct(productId: number, userId: number) {
+  const product = await db.getProduct(productId, userId);
+  if (!product) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
+  return product;
+}
+
+/** Research + score a single lead, update stage, fire Hot alert. Shared by single & bulk actions. */
+async function runResearchAndScore(userId: number, leadId: number) {
+  const lead = await requireLead(leadId, userId);
+  const product = await requireProduct(lead.productId, userId);
+  await db.updateLead(leadId, userId, { researchStatus: "researching" });
+  try {
+    const r = await ai.researchAndScoreLead(product, lead);
+    await db.updateLead(leadId, userId, {
+      researchStatus: "done",
+      companyBackground: r.companyBackground,
+      painPoints: r.painPoints,
+      icpRelevance: r.icpRelevance,
+      scoreLabel: r.scoreLabel,
+      scoreValue: r.scoreValue,
+      scoreReasoning: r.scoreReasoning,
+      stage: lead.stage === "new" ? "researched" : lead.stage,
+    });
+    await db.logActivity({ userId, leadId, type: "research_done", detail: `Researched & scored ${lead.companyName}: ${r.scoreLabel.toUpperCase()} (${r.scoreValue})` });
+    // Alert trigger: Hot lead discovered (once per lead)
+    if (r.scoreLabel === "hot" && lead.hotAlertSent === 0) {
+      await db.updateLead(leadId, userId, { hotAlertSent: 1 });
+      await db.logActivity({ userId, leadId, type: "hot_lead_alert", detail: `Hot lead discovered: ${lead.companyName} (score ${r.scoreValue})` });
+      notifyOwner({
+        title: `Hot lead discovered: ${lead.companyName}`,
+        content: `${lead.companyName} scored ${r.scoreValue}/100 (Hot). ${r.scoreReasoning}`,
+      }).catch(() => {});
+    }
+    return { ok: true as const, leadId, score: r.scoreLabel, value: r.scoreValue };
+  } catch (err) {
+    await db.updateLead(leadId, userId, { researchStatus: "failed" });
+    throw err;
+  }
+}
+
+export const leadgenRouter = router({
+  /* ---------- Feature 1: Product & ICP setup ---------- */
+  products: router({
+    list: protectedProcedure.query(({ ctx }) => db.listProducts(ctx.user.id)),
+    get: protectedProcedure.input(z.object({ id: z.number() })).query(({ ctx, input }) => db.getProduct(input.id, ctx.user.id)),
+    create: protectedProcedure.input(z.object({
+      name: z.string().min(1).max(255),
+      description: z.string().optional(),
+      valueProposition: z.string().optional(),
+      icpIndustry: z.string().optional(),
+      icpCompanySize: z.string().optional(),
+      icpJobTitles: z.string().optional(),
+      icpGeography: z.string().optional(),
+    })).mutation(async ({ ctx, input }) => {
+      const id = await db.createProduct({ ...input, userId: ctx.user.id });
+      await db.logActivity({ userId: ctx.user.id, type: "product_created", detail: `Product created: ${input.name}` });
+      return { id };
+    }),
+    update: protectedProcedure.input(z.object({
+      id: z.number(),
+      name: z.string().min(1).max(255).optional(),
+      description: z.string().optional(),
+      valueProposition: z.string().optional(),
+      icpIndustry: z.string().optional(),
+      icpCompanySize: z.string().optional(),
+      icpJobTitles: z.string().optional(),
+      icpGeography: z.string().optional(),
+    })).mutation(async ({ ctx, input }) => {
+      const { id, ...data } = input;
+      await db.updateProduct(id, ctx.user.id, data);
+      return { ok: true };
+    }),
+    remove: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
+      await db.deleteProduct(input.id, ctx.user.id);
+      return { ok: true };
+    }),
+  }),
+
+  /* ---------- Feature 2: Lead discovery ---------- */
+  leads: router({
+    list: protectedProcedure.input(z.object({ productId: z.number().optional() })).query(({ ctx, input }) => db.listLeads(ctx.user.id, input.productId)),
+    get: protectedProcedure.input(z.object({ id: z.number() })).query(({ ctx, input }) => db.getLead(input.id, ctx.user.id)),
+    create: protectedProcedure.input(z.object({
+      productId: z.number(),
+      companyName: z.string().min(1).max(255),
+      contactName: z.string().optional(),
+      jobTitle: z.string().optional(),
+      email: z.string().optional(),
+      phone: z.string().optional(),
+      linkedinUrl: z.string().optional(),
+      website: z.string().optional(),
+      industry: z.string().optional(),
+      companySize: z.string().optional(),
+      location: z.string().optional(),
+    })).mutation(async ({ ctx, input }) => {
+      await requireProduct(input.productId, ctx.user.id);
+      const id = await db.createLead({ ...input, userId: ctx.user.id, source: "manual" });
+      await db.logActivity({ userId: ctx.user.id, leadId: id, type: "lead_created", detail: `Lead added manually: ${input.companyName}` });
+      return { id };
+    }),
+    update: protectedProcedure.input(z.object({
+      id: z.number(),
+      companyName: z.string().min(1).max(255).optional(),
+      contactName: z.string().optional(),
+      jobTitle: z.string().optional(),
+      email: z.string().optional(),
+      phone: z.string().optional(),
+      linkedinUrl: z.string().optional(),
+      website: z.string().optional(),
+      industry: z.string().optional(),
+      companySize: z.string().optional(),
+      location: z.string().optional(),
+    })).mutation(async ({ ctx, input }) => {
+      const { id, ...data } = input;
+      await requireLead(id, ctx.user.id);
+      await db.updateLead(id, ctx.user.id, data);
+      return { ok: true };
+    }),
+    remove: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
+      await db.deleteLead(input.id, ctx.user.id);
+      return { ok: true };
+    }),
+    discover: protectedProcedure.input(z.object({
+      productId: z.number(),
+      query: z.string().min(2).max(500),
+      count: z.number().min(1).max(20).default(8),
+    })).mutation(async ({ ctx, input }) => {
+      const product = await requireProduct(input.productId, ctx.user.id);
+      const found = await ai.discoverLeads(product, input.query, input.count);
+      const rows = found.map(f => ({
+        userId: ctx.user.id,
+        productId: input.productId,
+        companyName: f.companyName,
+        contactName: f.contactName || null,
+        jobTitle: f.jobTitle || null,
+        email: f.email || null,
+        phone: f.phone || null,
+        linkedinUrl: f.linkedinUrl || null,
+        website: f.website || null,
+        industry: f.industry || null,
+        companySize: f.companySize || null,
+        location: f.location || null,
+        source: "web_search" as const,
+        sourceDetail: f.sourceDetail || "Web search",
+      }));
+      await db.createLeadsBulk(rows);
+      await db.logActivity({ userId: ctx.user.id, type: "leads_discovered", detail: `${rows.length} leads discovered for query "${input.query}"` });
+      return { count: rows.length };
+    }),
+    importCsv: protectedProcedure.input(z.object({
+      productId: z.number(),
+      rows: z.array(z.object({
+        companyName: z.string().min(1),
+        contactName: z.string().optional(),
+        jobTitle: z.string().optional(),
+        email: z.string().optional(),
+        phone: z.string().optional(),
+        linkedinUrl: z.string().optional(),
+        website: z.string().optional(),
+        industry: z.string().optional(),
+        companySize: z.string().optional(),
+        location: z.string().optional(),
+      })).min(1).max(500),
+    })).mutation(async ({ ctx, input }) => {
+      await requireProduct(input.productId, ctx.user.id);
+      await db.createLeadsBulk(input.rows.map(r => ({
+        ...r,
+        userId: ctx.user.id,
+        productId: input.productId,
+        source: "csv_import" as const,
+        sourceDetail: "CSV import",
+      })));
+      await db.logActivity({ userId: ctx.user.id, type: "leads_imported", detail: `${input.rows.length} leads imported from CSV` });
+      return { count: input.rows.length };
+    }),
+    /* ---------- Feature 8: pipeline stage move ---------- */
+    setStage: protectedProcedure.input(z.object({ id: z.number(), stage: stageEnum })).mutation(async ({ ctx, input }) => {
+      await requireLead(input.id, ctx.user.id);
+      await db.updateLead(input.id, ctx.user.id, { stage: input.stage });
+      return { ok: true };
+    }),
+  }),
+
+  /* ---------- Features 3 & 4: AI research + scoring ---------- */
+  research: router({
+    run: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(({ ctx, input }) => runResearchAndScore(ctx.user.id, input.leadId)),
+    runAll: protectedProcedure.input(z.object({ productId: z.number() })).mutation(async ({ ctx, input }) => {
+      const pending = await db.listUnresearchedLeads(ctx.user.id, input.productId);
+      const targets = pending.slice(0, 10); // cap per batch to stay within request timeout
+      let done = 0;
+      for (const lead of targets) {
+        try {
+          await runResearchAndScore(ctx.user.id, lead.id);
+          done++;
+        } catch {
+          // continue with next lead
+        }
+      }
+      return { done, remaining: pending.length - targets.length };
+    }),
+  }),
+
+  /* ---------- Feature 5: Outreach generation ---------- */
+  outreach: router({
+    list: protectedProcedure.input(z.object({ leadId: z.number() })).query(({ ctx, input }) => db.listOutreachMessages(ctx.user.id, input.leadId)),
+    generate: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(async ({ ctx, input }) => {
+      const lead = await requireLead(input.leadId, ctx.user.id);
+      const product = await requireProduct(lead.productId, ctx.user.id);
+      const result = await ai.generateOutreach(product, lead);
+      await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "email", subject: result.email.subject, body: result.email.body });
+      await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "linkedin", subject: null, body: result.linkedin.body });
+      await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "sms", subject: null, body: result.sms.body });
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "outreach_generated", detail: `Outreach generated for ${lead.companyName} (email, LinkedIn, SMS)` });
+      return { ok: true };
+    }),
+    updateMessage: protectedProcedure.input(z.object({
+      id: z.number(),
+      subject: z.string().optional(),
+      body: z.string().min(1),
+    })).mutation(async ({ ctx, input }) => {
+      const msg = await db.getOutreachMessage(input.id, ctx.user.id);
+      if (!msg) throw new TRPCError({ code: "NOT_FOUND" });
+      await db.updateOutreachMessage(input.id, ctx.user.id, { subject: input.subject ?? msg.subject, body: input.body });
+      return { ok: true };
+    }),
+    markSent: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
+      const msg = await db.getOutreachMessage(input.id, ctx.user.id);
+      if (!msg) throw new TRPCError({ code: "NOT_FOUND" });
+      await db.updateOutreachMessage(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
+      const lead = await requireLead(msg.leadId, ctx.user.id);
+      if (lead.stage === "new" || lead.stage === "researched") {
+        await db.updateLead(lead.id, ctx.user.id, { stage: "outreach_sent" });
+      }
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "outreach_sent", detail: `${msg.channel} outreach sent to ${lead.companyName}` });
+      return { ok: true };
+    }),
+    markReplied: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
+      const msg = await db.getOutreachMessage(input.id, ctx.user.id);
+      if (!msg) throw new TRPCError({ code: "NOT_FOUND" });
+      await db.updateOutreachMessage(input.id, ctx.user.id, { status: "replied", repliedAt: new Date() });
+      const lead = await requireLead(msg.leadId, ctx.user.id);
+      await db.skipRemainingSteps(ctx.user.id, lead.id);
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "reply_received", detail: `${lead.companyName} replied via ${msg.channel}` });
+      // Alert trigger: lead replies to outreach
+      notifyOwner({
+        title: `Lead replied: ${lead.companyName}`,
+        content: `${lead.contactName || lead.companyName} replied to your ${msg.channel} outreach. Remaining follow-ups were stopped.`,
+      }).catch(() => {});
+      return { ok: true };
+    }),
+  }),
+
+  /* ---------- Feature 6: Sequences & follow-ups ---------- */
+  sequences: router({
+    list: protectedProcedure.input(z.object({ leadId: z.number() })).query(({ ctx, input }) => db.listSequenceSteps(ctx.user.id, input.leadId)),
+    start: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(async ({ ctx, input }) => {
+      const lead = await requireLead(input.leadId, ctx.user.id);
+      const product = await requireProduct(lead.productId, ctx.user.id);
+      if (await db.hasSequence(ctx.user.id, lead.id)) {
+        throw new TRPCError({ code: "CONFLICT", message: "Sequence already started for this lead" });
+      }
+      // First touch: use generated email if available, else generate now
+      let messages = await db.listOutreachMessages(ctx.user.id, lead.id);
+      let emailMsg = messages.find(m => m.channel === "email");
+      if (!emailMsg) {
+        const gen = await ai.generateOutreach(product, lead);
+        await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "email", subject: gen.email.subject, body: gen.email.body });
+        await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "linkedin", subject: null, body: gen.linkedin.body });
+        await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "sms", subject: null, body: gen.sms.body });
+        messages = await db.listOutreachMessages(ctx.user.id, lead.id);
+        emailMsg = messages.find(m => m.channel === "email");
+      }
+      const followUps = await ai.generateFollowUps(product, lead, emailMsg?.body ?? "");
+      const now = new Date();
+      const dayMs = 24 * 60 * 60 * 1000;
+      const steps = SEQUENCE_TEMPLATE.map(t => {
+        const fu = followUps.steps.find(s => s.dayLabel === t.dayLabel);
+        return {
+          userId: ctx.user.id,
+          leadId: lead.id,
+          stepNumber: t.stepNumber,
+          dayLabel: t.dayLabel,
+          dayOffset: t.dayOffset,
+          channel: "email" as const,
+          subject: t.stepNumber === 1 ? (emailMsg?.subject ?? "Quick intro") : (fu?.subject ?? `Follow-up ${t.dayLabel}`),
+          body: t.stepNumber === 1 ? (emailMsg?.body ?? "") : (fu?.body ?? ""),
+          status: t.stepNumber === 1 ? ("sent" as const) : ("pending" as const),
+          scheduledFor: new Date(now.getTime() + t.dayOffset * dayMs),
+          sentAt: t.stepNumber === 1 ? now : null,
+        };
+      });
+      await db.createSequenceSteps(steps);
+      if (emailMsg && emailMsg.status === "draft") {
+        await db.updateOutreachMessage(emailMsg.id, ctx.user.id, { status: "sent", sentAt: now });
+      }
+      await db.updateLead(lead.id, ctx.user.id, { stage: lead.stage === "meeting_booked" || lead.stage === "closed" ? lead.stage : "follow_up" });
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "sequence_started", detail: `Follow-up sequence started for ${lead.companyName} (Day 1 sent, Day 3 & Day 7 scheduled)` });
+      return { ok: true };
+    }),
+    markStepSent: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
+      const step = await db.getSequenceStep(input.id, ctx.user.id);
+      if (!step) throw new TRPCError({ code: "NOT_FOUND" });
+      await db.updateSequenceStep(input.id, ctx.user.id, { status: "sent", sentAt: new Date() });
+      return { ok: true };
+    }),
+    markStepReplied: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
+      const step = await db.getSequenceStep(input.id, ctx.user.id);
+      if (!step) throw new TRPCError({ code: "NOT_FOUND" });
+      await db.updateSequenceStep(input.id, ctx.user.id, { status: "replied" });
+      await db.skipRemainingSteps(ctx.user.id, step.leadId);
+      const lead = await requireLead(step.leadId, ctx.user.id);
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "reply_received", detail: `${lead.companyName} replied on ${step.dayLabel}` });
+      // Alert trigger: lead replies to outreach
+      notifyOwner({
+        title: `Lead replied: ${lead.companyName}`,
+        content: `${lead.contactName || lead.companyName} replied to the ${step.dayLabel} follow-up. Remaining steps were stopped.`,
+      }).catch(() => {});
+      return { ok: true };
+    }),
+  }),
+
+  /* ---------- Feature 7: Meeting booking ---------- */
+  meetings: router({
+    generateRequest: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(async ({ ctx, input }) => {
+      const lead = await requireLead(input.leadId, ctx.user.id);
+      const product = await requireProduct(lead.productId, ctx.user.id);
+      const message = await ai.generateMeetingRequest(product, lead);
+      await db.updateLead(lead.id, ctx.user.id, { meetingMessage: message, meetingStatus: "requested" });
+      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "meeting_requested", detail: `Meeting requested with ${lead.companyName}` });
+      return { message };
+    }),
+    setStatus: protectedProcedure.input(z.object({
+      leadId: z.number(),
+      status: meetingEnum,
+      meetingDate: z.date().optional(),
+    })).mutation(async ({ ctx, input }) => {
+      const lead = await requireLead(input.leadId, ctx.user.id);
+      await db.updateLead(lead.id, ctx.user.id, {
+        meetingStatus: input.status,
+        ...(input.meetingDate ? { meetingDate: input.meetingDate } : {}),
+        ...(input.status === "confirmed" ? { stage: "meeting_booked" } : {}),
+      });
+      if (input.status === "confirmed") {
+        await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "meeting_confirmed", detail: `Meeting confirmed with ${lead.companyName}` });
+        // Alert trigger: meeting is confirmed
+        notifyOwner({
+          title: `Meeting confirmed: ${lead.companyName}`,
+          content: `A meeting with ${lead.contactName || lead.companyName} has been confirmed${input.meetingDate ? ` for ${input.meetingDate.toUTCString()}` : ""}.`,
+        }).catch(() => {});
+      }
+      return { ok: true };
+    }),
+  }),
+
+  /* ---------- Features 9/10: Analytics ---------- */
+  analytics: router({
+    overview: protectedProcedure.input(z.object({ productId: z.number().optional() })).query(async ({ ctx, input }) => {
+      const { allLeads, msgCounts } = await db.getAnalytics(ctx.user.id, input.productId);
+      const totalLeads = allLeads.length;
+      const scoreDist = { hot: 0, warm: 0, cold: 0, unscored: 0 };
+      const stageDist: Record<string, number> = {};
+      let meetingsBooked = 0;
+      for (const l of allLeads) {
+        if (l.scoreLabel) scoreDist[l.scoreLabel]++;
+        else scoreDist.unscored++;
+        stageDist[l.stage] = (stageDist[l.stage] ?? 0) + 1;
+        if (l.meetingStatus === "confirmed" || l.meetingStatus === "completed") meetingsBooked++;
+      }
+      const sent = msgCounts.filter(m => m.status === "sent" || m.status === "replied").reduce((a, b) => a + Number(b.count), 0);
+      const replies = msgCounts.filter(m => m.status === "replied").reduce((a, b) => a + Number(b.count), 0);
+      return { totalLeads, scoreDist, stageDist, outreachSent: sent, replies, meetingsBooked };
+    }),
+    activities: protectedProcedure.query(({ ctx }) => db.listActivities(ctx.user.id, 30)),
+  }),
+});
