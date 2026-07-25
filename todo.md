@@ -62,3 +62,13 @@
 - [x] End-to-end test with LoadGo as first product (scripts/e2e-loadgo.ts — 12 steps pass; cron sim scripts/e2e-cron.ts — idempotent)
 - [x] Fix Pipeline empty-state flash during product load (skeleton guard)
 - [x] Fix Activity type badge overflow (short labels + truncate)
+
+## Feature 13: Google Places-backed Verified Discovery
+- [x] Server: places search via built-in Maps proxy (Places Text Search) returning real businesses for a query + location
+- [x] Discover procedure: insert verified leads; phone, website, location as lead fields; full address + Google rating stored in sourceDetail; source = places
+- [x] Lead detail page shows the Source panel with verified address + rating
+- [x] Dedupe: skip businesses already in the lead list for the product
+- [x] UI: discovery modal gets Verified (Google Places) vs AI Suggestions mode toggle with location input
+- [x] Leads table shows VERIFIED source badge for Places leads
+- [x] Vitest coverage for places discovery procedure (23 tests passing)
+- [x] E2E test with LoadGo query in a real city (scripts/e2e-places.ts — 5 real Mumbai businesses with phones, dedupe verified)

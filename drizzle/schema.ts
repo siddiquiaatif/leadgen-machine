@@ -58,7 +58,7 @@ export const leads = mysqlTable("leads", {
   industry: varchar("industry", { length: 255 }),
   companySize: varchar("companySize", { length: 100 }),
   location: varchar("location", { length: 255 }),
-  source: mysqlEnum("source", ["web_search", "csv_import", "manual"]).default("manual").notNull(),
+  source: mysqlEnum("source", ["web_search", "csv_import", "manual", "places"]).default("manual").notNull(),
   sourceDetail: varchar("sourceDetail", { length: 500 }),
   // Pipeline stage — labels exactly: New, Researched, Outreach Sent, Follow-Up, Meeting Booked, Closed
   stage: mysqlEnum("stage", ["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]).default("new").notNull(),

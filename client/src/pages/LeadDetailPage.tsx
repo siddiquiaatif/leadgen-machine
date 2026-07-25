@@ -231,6 +231,12 @@ export default function LeadDetailPage() {
                 </div>
               ))}
             </dl>
+            {lead.sourceDetail && (
+              <div className="mt-3 pt-3 border-t border-border">
+                <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Source</p>
+                <p className="text-xs text-muted-foreground break-words">{lead.sourceDetail}</p>
+              </div>
+            )}
           </div>
 
           <div className="border border-border p-4">

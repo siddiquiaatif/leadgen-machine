@@ -165,6 +165,38 @@ export const leadgenRouter = router({
       await db.logActivity({ userId: ctx.user.id, type: "leads_discovered", detail: `${rows.length} leads discovered for query "${input.query}"` });
       return { count: rows.length };
     }),
+    discoverVerified: protectedProcedure.input(z.object({
+      productId: z.number(),
+      query: z.string().min(2).max(300),
+      location: z.string().min(2).max(200),
+      count: z.number().min(1).max(20).default(10),
+    })).mutation(async ({ ctx, input }) => {
+      await requireProduct(input.productId, ctx.user.id);
+      const { searchVerifiedBusinesses } = await import("./placesDiscovery");
+      const businesses = await searchVerifiedBusinesses(input.query, input.location, input.count);
+      // Dedupe by company name (case-insensitive) against existing leads for this product
+      const existing = await db.listLeads(ctx.user.id, input.productId);
+      const existingNames = new Set(existing.map(l => l.companyName.trim().toLowerCase()));
+      const fresh = businesses.filter(b => !existingNames.has(b.companyName.trim().toLowerCase()));
+      if (fresh.length > 0) {
+        await db.createLeadsBulk(fresh.map(b => ({
+          userId: ctx.user.id,
+          productId: input.productId,
+          companyName: b.companyName,
+          phone: b.phone,
+          website: b.website,
+          location: b.location,
+          source: "places" as const,
+          sourceDetail: `Google Places (verified)${b.rating ? ` — rating ${b.rating} (${b.ratingsTotal ?? 0} reviews)` : ""} — ${b.address}`,
+        })));
+      }
+      await db.logActivity({
+        userId: ctx.user.id,
+        type: "leads_discovered",
+        detail: `${fresh.length} verified leads found via Google Places for "${input.query}" in ${input.location}${businesses.length - fresh.length > 0 ? ` (${businesses.length - fresh.length} duplicates skipped)` : ""}`,
+      });
+      return { count: fresh.length, skipped: businesses.length - fresh.length };
+    }),
     importCsv: protectedProcedure.input(z.object({
       productId: z.number(),
       rows: z.array(z.object({

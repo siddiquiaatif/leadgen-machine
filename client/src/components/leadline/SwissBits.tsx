@@ -87,10 +87,18 @@ export function MeetingBadge({ status }: { status: MeetingStatusKey }) {
 }
 
 /** Source tag */
-export function SourceTag({ source }: { source: "web_search" | "csv_import" | "manual" }) {
-  const label = source === "web_search" ? "AI Discovery" : source === "csv_import" ? "CSV" : "Manual";
+export function SourceTag({ source }: { source: "web_search" | "csv_import" | "manual" | "places" }) {
+  const label =
+    source === "web_search" ? "AI Discovery"
+    : source === "csv_import" ? "CSV"
+    : source === "places" ? "Verified"
+    : "Manual";
+  const cls =
+    source === "places"
+      ? "bg-foreground text-background"
+      : "bg-secondary text-secondary-foreground";
   return (
-    <span className="font-mono-label text-[9px] px-1.5 py-0.5 bg-secondary text-secondary-foreground">
+    <span className={`font-mono-label text-[9px] px-1.5 py-0.5 ${cls}`}>
       {label}
     </span>
   );

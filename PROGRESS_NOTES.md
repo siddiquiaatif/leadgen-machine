@@ -40,3 +40,18 @@
 - Pipeline: renders LoadGo Kanban with real cards (7 researched, 1 meeting_booked). Fixed empty-state flash by adding productsLoading skeleton guard.
 - Activity: renders all 24 entries. Minor cosmetic: long type badges (HOT_LEAD_ALERT, MEETING_CONFIRMED) overflow their box slightly — fix by truncating/shortening labels.
 - Lead detail /leads/6: renders research, 3-channel outreach, Day 1/3/7 sequence, meeting request. Working.
+## Feature 13: Google Places verified discovery (in progress, 07/25)
+- User asked: (a) add Google Places-backed discovery for verified leads, (b) explain product-level geography setup afterwards.
+- Maps proxy: use `makeRequest<T>(endpoint, params)` from `server/_core/map.ts`. No API key needed (auto-injected via BUILT_IN_FORGE env).
+  - Text Search: endpoint `/maps/api/place/textsearch/json`, params { query }, returns PlacesSearchResult (results[].place_id, name, formatted_address, rating, user_ratings_total, business_status, types).
+  - Place Details: endpoint `/maps/api/place/details/json`, params { place_id, fields: "name,formatted_address,formatted_phone_number,international_phone_number,website,rating,user_ratings_total" }, returns PlaceDetailsResult.
+- Plan: new server module server/placesDiscovery.ts with `discoverVerifiedLeads(query, location, count)`:
+  1. textsearch with `${query} in ${location}`
+  2. for top N results (filter business_status OPERATIONAL), fetch details for phone+website
+  3. dedupe by company name (case-insensitive) against existing leads for the product
+  4. insert leads with source="places", website, phone, location=formatted_address (city part)
+- Schema: leads.source enum currently includes? CHECK drizzle/schema.ts leadSourceEnum — need "places" value; if enum is mysql enum, add via ALTER. (leads table name: leads)
+- UI: LeadsPage AI Discover modal → add mode toggle: "Verified (Google Places)" vs "AI Suggestions"; location text input for Places mode. Show source badge "VERIFIED" (or PLACES) in table.
+- Also add jobTitle: leave contactName blank for Places leads (real businesses, no contact person) — research step can still run; outreach addresses company.
+- Delivered site domain: leadgenai-mwv8hwrs.manus.space (already published earlier by user).
+- Existing discover procedure: leadgen.leads.discover({productId, query, count}). Router file: server/leadgenRouter.ts; db helpers in server/db.ts (createLead, listLeads...). Activity types include leads_discovered; add "leads_verified" or reuse.

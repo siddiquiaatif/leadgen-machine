@@ -83,6 +83,8 @@ export default function LeadsPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [discoverQuery, setDiscoverQuery] = useState("");
   const [discoverCount, setDiscoverCount] = useState("8");
+  const [discoverMode, setDiscoverMode] = useState<"verified" | "ai">("verified");
+  const [discoverLocation, setDiscoverLocation] = useState("");
   const [manualForm, setManualForm] = useState({ companyName: "", contactName: "", jobTitle: "", email: "", phone: "", website: "", industry: "", location: "" });
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -90,6 +92,15 @@ export default function LeadsPage() {
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
       toast.success(`${r.count} leads discovered`);
+      setDiscoverOpen(false);
+      setDiscoverQuery("");
+    },
+    onError: e => toast.error(e.message),
+  });
+  const discoverVerifiedMutation = trpc.leadgen.leads.discoverVerified.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`${r.count} verified businesses added${r.skipped > 0 ? ` (${r.skipped} duplicates skipped)` : ""}`);
       setDiscoverOpen(false);
       setDiscoverQuery("");
     },
@@ -294,21 +305,53 @@ export default function LeadsPage() {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="swiss-heading text-xl flex items-center gap-2">
-              <span className="swiss-square" /> AI lead discovery
+              <span className="swiss-square" /> Lead discovery
             </DialogTitle>
             <DialogDescription>
-              Describe what kind of companies to find. The AI uses your product's ICP plus this query.
+              {discoverMode === "verified"
+                ? "Find real, verified businesses on Google Places in a specific location."
+                : "AI generates ICP-matched prospect suggestions from your query."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
+            <div className="grid grid-cols-2 border border-border">
+              <button
+                type="button"
+                className={`font-mono-label text-[10px] py-2 transition-colors ${discoverMode === "verified" ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
+                onClick={() => setDiscoverMode("verified")}
+              >
+                Verified (Google Places)
+              </button>
+              <button
+                type="button"
+                className={`font-mono-label text-[10px] py-2 transition-colors ${discoverMode === "ai" ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
+                onClick={() => setDiscoverMode("ai")}
+              >
+                AI Suggestions
+              </button>
+            </div>
             <div className="space-y-1.5">
-              <Label className="font-mono-label text-[10px]">Search query *</Label>
+              <Label className="font-mono-label text-[10px]">
+                {discoverMode === "verified" ? "Business type *" : "Search query *"}
+              </Label>
               <Input
                 value={discoverQuery}
                 onChange={e => setDiscoverQuery(e.target.value)}
-                placeholder="e.g. logistics companies in Mumbai with truck fleets"
+                placeholder={discoverMode === "verified"
+                  ? "e.g. building material suppliers"
+                  : "e.g. logistics companies in Mumbai with truck fleets"}
               />
             </div>
+            {discoverMode === "verified" && (
+              <div className="space-y-1.5">
+                <Label className="font-mono-label text-[10px]">Location (city / area) *</Label>
+                <Input
+                  value={discoverLocation}
+                  onChange={e => setDiscoverLocation(e.target.value)}
+                  placeholder="e.g. Mumbai, Maharashtra"
+                />
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label className="font-mono-label text-[10px]">Number of leads</Label>
               <Select value={discoverCount} onValueChange={setDiscoverCount}>
@@ -323,13 +366,23 @@ export default function LeadsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" className="font-mono-label text-xs" onClick={() => setDiscoverOpen(false)}>Cancel</Button>
-            <Button
-              className="font-mono-label text-xs"
-              disabled={discoverMutation.isPending || discoverQuery.trim().length < 2 || !activeProductId}
-              onClick={() => activeProductId && discoverMutation.mutate({ productId: activeProductId, query: discoverQuery.trim(), count: Number(discoverCount) })}
-            >
-              {discoverMutation.isPending ? "Discovering…" : "Discover leads"}
-            </Button>
+            {discoverMode === "verified" ? (
+              <Button
+                className="font-mono-label text-xs"
+                disabled={discoverVerifiedMutation.isPending || discoverQuery.trim().length < 2 || discoverLocation.trim().length < 2 || !activeProductId}
+                onClick={() => activeProductId && discoverVerifiedMutation.mutate({ productId: activeProductId, query: discoverQuery.trim(), location: discoverLocation.trim(), count: Number(discoverCount) })}
+              >
+                {discoverVerifiedMutation.isPending ? "Searching Google Places…" : "Find verified businesses"}
+              </Button>
+            ) : (
+              <Button
+                className="font-mono-label text-xs"
+                disabled={discoverMutation.isPending || discoverQuery.trim().length < 2 || !activeProductId}
+                onClick={() => activeProductId && discoverMutation.mutate({ productId: activeProductId, query: discoverQuery.trim(), count: Number(discoverCount) })}
+              >
+                {discoverMutation.isPending ? "Discovering…" : "Discover leads"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
