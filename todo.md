@@ -59,4 +59,6 @@
 ## Quality
 - [x] Vitest coverage for core procedures (21 tests passing)
 - [x] Responsive across devices
-- [ ] End-to-end test with LoadGo as first product
+- [x] End-to-end test with LoadGo as first product (scripts/e2e-loadgo.ts — 12 steps pass; cron sim scripts/e2e-cron.ts — idempotent)
+- [x] Fix Pipeline empty-state flash during product load (skeleton guard)
+- [x] Fix Activity type badge overflow (short labels + truncate)

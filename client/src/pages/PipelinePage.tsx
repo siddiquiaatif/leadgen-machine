@@ -11,7 +11,7 @@ import type { Lead } from "../../../drizzle/schema";
 
 export default function PipelinePage() {
   const utils = trpc.useUtils();
-  const { products, activeProductId } = useProducts();
+  const { products, activeProductId, isLoading: productsLoading } = useProducts();
   const { data: leads, isLoading } = trpc.leadgen.leads.list.useQuery(
     { productId: activeProductId },
     { enabled: !!activeProductId },
@@ -41,6 +41,19 @@ export default function PipelinePage() {
   const moveTo = (lead: Lead, stage: StageKey) => {
     if (lead.stage !== stage) stageMutation.mutate({ id: lead.id, stage });
   };
+
+  if (productsLoading) {
+    return (
+      <div className="container py-6">
+        <PageHeader title="Pipeline" subtitle="Kanban board of your lead stages" />
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-64" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   if (products.length === 0) {
     return (

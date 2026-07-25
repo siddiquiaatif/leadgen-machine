@@ -4,6 +4,20 @@ import { PageHeader, EmptyState } from "@/components/leadline/SwissBits";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const TYPE_LABELS: Record<string, string> = {
+  product_created: "Product",
+  product_updated: "Product",
+  leads_discovered: "Discovery",
+  leads_imported: "Import",
+  lead_created: "Added",
+  research: "Research",
+  hot_lead_alert: "Hot Lead",
+  outreach: "Outreach",
+  sequence: "Sequence",
+  followup_auto_sent: "Follow-Up",
+  meeting: "Meeting",
+  meeting_confirmed: "Meeting",
+  meeting_declined: "Meeting",
+  reply: "Reply",
   lead_discovered: "Discovery",
   lead_imported: "Import",
   lead_added: "Added",
@@ -40,8 +54,8 @@ export default function ActivityPage() {
               <span className="font-mono-label text-[9px] text-muted-foreground w-36 shrink-0">
                 {new Date(a.createdAt).toLocaleString()}
               </span>
-              <span className="font-mono-label text-[9px] px-1.5 py-0.5 border border-border shrink-0 w-20 text-center">
-                {TYPE_LABELS[a.type] ?? a.type}
+              <span className="font-mono-label text-[9px] px-1.5 py-0.5 border border-border shrink-0 w-20 text-center truncate">
+                {TYPE_LABELS[a.type] ?? a.type.replace(/_/g, " ").slice(0, 12)}
               </span>
               {a.leadId ? (
                 <Link href={`/leads/${a.leadId}`} className="text-sm truncate hover:text-primary transition-colors">

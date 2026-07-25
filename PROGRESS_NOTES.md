@@ -27,7 +27,16 @@
 - Shared consts in shared/leadgen.ts. Styles: swiss-square, swiss-heading, swiss-rule, swiss-grid-bg, font-mono-label in index.css
 
 ## Remaining before delivery
-1. Vitest for leadgen router (products CRUD, leads create/import, sequence stop-on-reply, analytics shape) — server/leadgen.test.ts
-2. pnpm test run green
-3. Update todo.md marks
-4. Save checkpoint, deliver. User will then test with LoadGo as first product (product-agnostic per user request).
+1. DONE: 21 vitest passing (server/leadgen.test.ts + auth). Checkpoint 5890d58b saved.
+2. DONE: E2E LoadGo run via scripts/e2e-loadgo.ts — all 12 steps pass. Product id 1 "LoadGo", 8 leads (5 AI, 1 manual id 6, 2 CSV), all researched HOT, outreach 3 channels, sequence Day1 sent/3/7 pending, meeting confirmed → stage meeting_booked, analytics/activity correct.
+3. DONE: cron simulation scripts/e2e-cron.ts — backdated Day 3 step, processed, idempotent (0 due after).
+4. Screenshot findings AFTER e2e run:
+   - Dashboard/Products/Leads/Analytics render real LoadGo data correctly.
+   - PIPELINE page still shows "CREATE A PRODUCT FIRST" — likely ProductContext activeProductId stale in that captured session (localStorage empty in screenshot browser)... but Dashboard shows LOADGO selector fine on `/`. Investigate: PipelinePage may read products differently or require activeProductId set. Check PipelinePage guard logic.
+   - ACTIVITY page shows only skeletons — activities query may be stuck loading or erroring in screenshot; verify trpc analytics.activities call and loading condition in ActivityPage.
+   - Lead detail /leads/6 shows skeletons — check route param parsing (wouter useParams) and query enabled flag.
+5. After fixes: re-screenshot, update todo, checkpoint, deliver.
+## Post-fix verification (07/25 08:05)
+- Pipeline: renders LoadGo Kanban with real cards (7 researched, 1 meeting_booked). Fixed empty-state flash by adding productsLoading skeleton guard.
+- Activity: renders all 24 entries. Minor cosmetic: long type badges (HOT_LEAD_ALERT, MEETING_CONFIRMED) overflow their box slightly — fix by truncating/shortening labels.
+- Lead detail /leads/6: renders research, 3-channel outreach, Day 1/3/7 sequence, meeting request. Working.
