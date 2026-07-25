@@ -100,3 +100,30 @@
 - [x] Export respects current filters/sort: export the filtered client-side dataset instead of all leads
 - [x] UI hint when email delivery falls back to manual marking (email not configured or lead has no email)
 - [x] Domain verification note: Resend test keys only deliver to owner address until a domain is verified — surfaced in friendly error; live delivery proven to owner address (scripts/test-live-email.ts, id ab143222)
+
+## Feature 18: Bulk Lead Actions
+- [x] Checkbox column in lead table with select-all (respects current filters)
+- [x] Bulk action bar appears when leads selected: Research, Start Sequence, Export, Clear
+- [x] Bulk research procedure: research+score all selected unresearched leads
+- [x] Bulk sequence procedure: start follow-up sequence for selected leads that have outreach
+- [x] Bulk export: CSV of selected leads only
+- [x] Bulk move-stage and bulk delete (with confirm dialog)
+- [x] Vitest coverage for bulk procedures (runBulk, startBulk, moveStage, remove — server/bulkInbox.test.ts)
+
+## Feature 19: Reply Inbox
+- [x] Schema: replies table (lead, channel, body, receivedAt, aiSuggestion, status)
+- [x] Capture reply per lead (paste text, pick channel) — marks sequence replied, moves stage
+- [x] AI-suggested follow-up response generated for each captured reply (with sentiment read + regenerate)
+- [x] Inbox page: list of replies with lead context, suggestion view, copy + mark handled
+- [x] Sidebar navigation entry for Inbox (with open-reply count badge)
+- [x] Vitest coverage for reply capture and suggestion (capture success/failure/ownership, setStatus — server/bulkInbox.test.ts)
+
+## Feature 20: Email Template Manager
+- [x] Schema: templates table (name, channel/step type, subject, body with variables)
+- [x] Template variables: {{contact_name}}, {{company_name}}, {{product_name}}, {{value_prop}}, {{sender_name}}, {{pain_point}}
+- [x] Default templates seeded per user (initial outreach, day 3, day 7)
+- [x] Templates page: list, edit, live preview with sample data, insert-variable buttons, reset to default
+- [x] Customized template overrides AI copy when sending outreach email
+- [x] Cron follow-ups + markSent email use template rendering
+- [x] Sidebar navigation entry for Templates
+- [x] Vitest coverage for template rendering (variables, fallbacks, defaults, varsFromLead — server/templateEngine.test.ts; 49 tests passing overall)

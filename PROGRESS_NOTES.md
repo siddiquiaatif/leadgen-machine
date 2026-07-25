@@ -1,33 +1,22 @@
-# Progress Notes (Phase 9 — 4 new features)
+# Progress Notes (Phase 11 — bulk actions, reply inbox, template manager)
 
-## Status as of now
-All four features CODE-COMPLETE, tests written (server/newFeatures.test.ts), NOT yet run.
+## BACKEND DONE
+- Schema: `replies` + `emailTemplates` tables created & migration applied via SQL.
+- `server/templateEngine.ts`: DEFAULT_TEMPLATES (initial_email/followup_day3/followup_day7), TEMPLATE_VARIABLES ({{contactName}},{{companyName}},{{productName}},{{valueProp}},{{senderName}},{{painPoint}}), renderTemplate, getTemplateForUser, listTemplatesForUser, saveTemplateForUser, resetTemplateForUser, varsFromLead.
+- `server/aiEngine.ts`: generateReplySuggestion(product, lead, replyBody, channel) → { sentiment, suggestedResponse }.
+- `server/inboxTemplatesRouter.ts`: inboxRouter (list/capture/regenerate/setStatus/openCount), templatesRouter (list/save/reset/preview), bulkRouter (moveStage/remove).
+- `server/leadgenRouter.ts`: wired `inbox`, `templates`, `bulk` sub-routers; added `research.runBulk` (max 15) and `sequences.startBulk` (max 10, skips existing) via new shared helper `startSequenceForLead` (refactored out of sequences.start).
+- TS compiles clean. Old vite PipelinePage error in logs is STALE (file exists).
 
-1. **Verified enrichment (Feature 14)** — DONE
-   - aiEngine.ts researchAndScoreLead now returns `inferredJobTitle` (added to JSON schema + prompt rule 7)
-   - runResearchAndScore saves `jobTitle: lead.jobTitle || r.inferredJobTitle || undefined`
-   - discoverVerified auto-runs research on each freshly inserted places lead, returns `enriched` count
-2. **Real email via Resend (Feature 15)** — DONE
-   - server/emailSender.ts: isEmailConfigured(), sendEmail({to,subject,text}), splitSubject(). Uses RESEND_API_KEY + EMAIL_FROM (secrets already provided by user, key validated earlier - send-only restricted key)
-   - markSent: email channel + lead.email + configured → sendEmail; failure throws BAD_REQUEST "Email delivery failed"; returns {ok, delivery: "resend"|"manual"}
-   - scheduledFollowups.ts cron: sends real email per due step when configured, logs "(delivered by email to X)"
-3. **CSV export (Feature 16)** — DONE
-   - leads.exportCsv query returns {csv, count}; 19 columns incl. research notes; CRLF; proper quoting
-   - LeadsPage Export button → blob download `leads-export-YYYY-MM-DD.csv`
-4. **Filters/sorting (Feature 17)** — DONE
-   - LeadsPage: extractRating() parses "rating X.Y" from sourceDetail
-   - New toolbar: source filter (places/web_search/csv_import/manual), rating filter (3/3.5/4/4.5+), sort (newest/score/rating/company)
-   - New Rating column with star icon (hidden below lg)
-
-## Remaining steps
-- [ ] Run `pnpm test` — fix any failures (newFeatures.test.ts mocks db/aiEngine/placesDiscovery/emailSender)
-- [ ] Screenshot /leads to verify toolbar + rating column
-- [ ] Update todo.md marks for features 14-17
-- [ ] Checkpoint + deliver result message
+## REMAINING (frontend + tests)
+1. LeadsPage: row checkboxes + select-all + bulk toolbar (Research, Start Sequence, Export selected, Move stage, Delete).
+2. New InboxPage (/inbox): reply list w/ sentiment badge, capture dialog (pick lead, channel, paste body), AI suggestion with copy button, mark handled, regenerate. Nav item with openCount badge.
+3. New TemplatesPage (/templates): 3 editors w/ variable chips, live preview (templates.preview), save/reset. Nav item.
+4. Wire templates into email sending: markSent + cron followups should use getTemplateForUser when customized (fallback: existing AI-generated body). templateKey mapping: step 1=initial_email, Day 3=followup_day3, Day 7=followup_day7.
+5. Vitest: server/inboxTemplates.test.ts (capture+suggestion mocked AI, template save/render/reset, bulk moveStage/remove, runBulk, startBulk skip-existing). Pattern: createCaller(ctx as never), vi.hoisted mocks; must mock emailSender.
+6. Update todo.md, run pnpm test, screenshots (/leads, /inbox, /templates), checkpoint, deliver.
 
 ## Key facts
-- Old vite error about PipelinePage in logs is STALE (file exists, tsc clean)
-- activities.type is varchar(100), free-form — "leads_exported" fine
-- Test pattern: createCaller(ctx as never), vi.hoisted mocks
-- RESEND key is send-only restricted (validate-resend.ts treats 401 restricted_api_key as valid)
-- EMAIL_FROM uses onboarding@resend.dev unless user set custom domain
+- RESEND key send-only restricted; EMAIL_FROM=onboarding@resend.dev unless custom domain; delivery only to owner address until domain verified.
+- activities.type is varchar(100) free-form.
+- Routes registered in client/src/App.tsx; nav in client/src/components/DashboardLayout.tsx.

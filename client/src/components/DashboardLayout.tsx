@@ -25,6 +25,8 @@ import {
   Activity as ActivityIcon,
   BarChart3,
   Columns3,
+  FileText,
+  Inbox,
   LayoutDashboard,
   LogOut,
   Package,
@@ -35,12 +37,15 @@ import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
 import { Button } from "./ui/button";
+import { trpc } from "@/lib/trpc";
 
 const menuItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
   { icon: Package, label: "Products", path: "/products" },
   { icon: Users, label: "Leads", path: "/leads" },
   { icon: Columns3, label: "Pipeline", path: "/pipeline" },
+  { icon: Inbox, label: "Inbox", path: "/inbox" },
+  { icon: FileText, label: "Templates", path: "/templates" },
   { icon: BarChart3, label: "Analytics", path: "/analytics" },
   { icon: ActivityIcon, label: "Activity", path: "/activity" },
 ];
@@ -148,6 +153,10 @@ function DashboardLayoutContent({
   const sidebarRef = useRef<HTMLDivElement>(null);
   const activeMenuItem = menuItems.find(item => item.path === location);
   const isMobile = useIsMobile();
+  const { data: openCountData } = trpc.leadgen.inbox.openCount.useQuery(undefined, {
+    refetchInterval: 60_000,
+  });
+  const inboxOpenCount = openCountData?.count ?? 0;
 
   useEffect(() => {
     if (isCollapsed) {
@@ -229,6 +238,11 @@ function DashboardLayoutContent({
                         className={`h-4 w-4 ${isActive ? "text-primary" : ""}`}
                       />
                       <span>{item.label}</span>
+                      {item.path === "/inbox" && inboxOpenCount > 0 && (
+                        <span className="ml-auto font-mono-label text-[9px] bg-primary text-primary-foreground px-1.5 py-0.5 min-w-[1.25rem] text-center">
+                          {inboxOpenCount}
+                        </span>
+                      )}
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 );

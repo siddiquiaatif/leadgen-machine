@@ -3,6 +3,13 @@ import * as db from "./db";
 import { notifyOwner } from "./_core/notification";
 import { sdk } from "./_core/sdk";
 import { isEmailConfigured, sendEmail } from "./emailSender";
+import { getTemplateForUser, renderTemplate, varsFromLead, type TemplateKey } from "./templateEngine";
+
+function templateKeyForStep(dayLabel: string): TemplateKey | null {
+  if (/day\s*3/i.test(dayLabel)) return "followup_day3";
+  if (/day\s*7/i.test(dayLabel)) return "followup_day7";
+  return null;
+}
 
 /**
  * Cron callback — POST /api/scheduled/followups
@@ -33,10 +40,25 @@ export async function handleScheduledFollowups(req: Request, res: Response) {
         // Really deliver the follow-up by email when configured and the lead has an address.
         let deliveredVia = "";
         if (lead?.email && isEmailConfigured() && step.body) {
+          let subject = step.subject || `Following up — ${lead.companyName}`;
+          let body = step.body;
+          // Feature 20: use the user's customized follow-up template when one exists.
+          try {
+            const key = templateKeyForStep(step.dayLabel);
+            if (key) {
+              const tpl = await getTemplateForUser(step.userId, key);
+              if (tpl.isCustomized) {
+                const product = await db.getProduct(lead.productId, step.userId);
+                const rendered = renderTemplate({ subject: tpl.subject, body: tpl.body }, varsFromLead(lead, product ?? undefined, null));
+                if (rendered.subject) subject = rendered.subject;
+                body = rendered.body;
+              }
+            }
+          } catch { /* fall back to AI copy */ }
           const result = await sendEmail({
             to: lead.email,
-            subject: step.subject || `Following up — ${lead.companyName}`,
-            text: step.body,
+            subject,
+            text: body,
           });
           if (result.ok) deliveredVia = ` (delivered by email to ${lead.email})`;
           else deliveredVia = ` (email delivery failed: ${result.reason}; marked sent)`;

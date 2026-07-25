@@ -5,6 +5,7 @@ import * as ai from "./aiEngine";
 import { notifyOwner } from "./_core/notification";
 import { protectedProcedure, router } from "./_core/trpc";
 import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
+import { bulkRouter, inboxRouter, templatesRouter } from "./inboxTemplatesRouter";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -55,6 +56,48 @@ async function runResearchAndScore(userId: number, leadId: number) {
     await db.updateLead(leadId, userId, { researchStatus: "failed" });
     throw err;
   }
+}
+
+/** Start the Day 1/3/7 follow-up sequence for a lead. Shared by single & bulk actions. */
+async function startSequenceForLead(userId: number, leadId: number) {
+  const lead = await requireLead(leadId, userId);
+  const product = await requireProduct(lead.productId, userId);
+  // First touch: use generated email if available, else generate now
+  let messages = await db.listOutreachMessages(userId, lead.id);
+  let emailMsg = messages.find(m => m.channel === "email");
+  if (!emailMsg) {
+    const gen = await ai.generateOutreach(product, lead);
+    await db.upsertOutreachMessage({ userId, leadId: lead.id, channel: "email", subject: gen.email.subject, body: gen.email.body });
+    await db.upsertOutreachMessage({ userId, leadId: lead.id, channel: "linkedin", subject: null, body: gen.linkedin.body });
+    await db.upsertOutreachMessage({ userId, leadId: lead.id, channel: "sms", subject: null, body: gen.sms.body });
+    messages = await db.listOutreachMessages(userId, lead.id);
+    emailMsg = messages.find(m => m.channel === "email");
+  }
+  const followUps = await ai.generateFollowUps(product, lead, emailMsg?.body ?? "");
+  const now = new Date();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const steps = SEQUENCE_TEMPLATE.map(t => {
+    const fu = followUps.steps.find(s => s.dayLabel === t.dayLabel);
+    return {
+      userId,
+      leadId: lead.id,
+      stepNumber: t.stepNumber,
+      dayLabel: t.dayLabel,
+      dayOffset: t.dayOffset,
+      channel: "email" as const,
+      subject: t.stepNumber === 1 ? (emailMsg?.subject ?? "Quick intro") : (fu?.subject ?? `Follow-up ${t.dayLabel}`),
+      body: t.stepNumber === 1 ? (emailMsg?.body ?? "") : (fu?.body ?? ""),
+      status: t.stepNumber === 1 ? ("sent" as const) : ("pending" as const),
+      scheduledFor: new Date(now.getTime() + t.dayOffset * dayMs),
+      sentAt: t.stepNumber === 1 ? now : null,
+    };
+  });
+  await db.createSequenceSteps(steps);
+  if (emailMsg && emailMsg.status === "draft") {
+    await db.updateOutreachMessage(emailMsg.id, userId, { status: "sent", sentAt: now });
+  }
+  await db.updateLead(lead.id, userId, { stage: lead.stage === "meeting_booked" || lead.stage === "closed" ? lead.stage : "follow_up" });
+  await db.logActivity({ userId, leadId: lead.id, type: "sequence_started", detail: `Follow-up sequence started for ${lead.companyName} (Day 1 sent, Day 3 & Day 7 scheduled)` });
 }
 
 export const leadgenRouter = router({
@@ -270,6 +313,19 @@ export const leadgenRouter = router({
   /* ---------- Features 3 & 4: AI research + scoring ---------- */
   research: router({
     run: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(({ ctx, input }) => runResearchAndScore(ctx.user.id, input.leadId)),
+    runBulk: protectedProcedure.input(z.object({ leadIds: z.array(z.number()).min(1).max(15) })).mutation(async ({ ctx, input }) => {
+      let done = 0;
+      const failed: number[] = [];
+      for (const leadId of input.leadIds) {
+        try {
+          await runResearchAndScore(ctx.user.id, leadId);
+          done++;
+        } catch {
+          failed.push(leadId);
+        }
+      }
+      return { done, failed };
+    }),
     runAll: protectedProcedure.input(z.object({ productId: z.number() })).mutation(async ({ ctx, input }) => {
       const pending = await db.listUnresearchedLeads(ctx.user.id, input.productId);
       const targets = pending.slice(0, 10); // cap per batch to stay within request timeout
@@ -318,8 +374,21 @@ export const leadgenRouter = router({
       if (msg.channel === "email" && lead.email) {
         const { sendEmail, isEmailConfigured, splitSubject } = await import("./emailSender");
         if (isEmailConfigured()) {
-          const [fallbackSubject, body] = splitSubject(msg.body, msg.subject || `Quick question for ${lead.companyName}`);
-          const result = await sendEmail({ to: lead.email, subject: msg.subject || fallbackSubject, text: body });
+          const [fallbackSubject, splitBody] = splitSubject(msg.body, msg.subject || `Quick question for ${lead.companyName}`);
+          let subject = msg.subject || fallbackSubject;
+          let body = splitBody;
+          // Feature 20: if the user customized the initial-email template, render it instead of the AI copy.
+          try {
+            const { getTemplateForUser, renderTemplate, varsFromLead } = await import("./templateEngine");
+            const tpl = await getTemplateForUser(ctx.user.id, "initial_email");
+            if (tpl.isCustomized) {
+              const product = await db.getProduct(lead.productId, ctx.user.id);
+              const rendered = renderTemplate({ subject: tpl.subject, body: tpl.body }, varsFromLead(lead, product ?? undefined, ctx.user.name));
+              if (rendered.subject) subject = rendered.subject;
+              body = rendered.body;
+            }
+          } catch { /* fall back to AI copy on template errors */ }
+          const result = await sendEmail({ to: lead.email, subject, text: body });
           if (!result.ok) {
             const reason = result.reason ?? "unknown error";
             const friendly = /only send testing emails|verify a domain/i.test(reason)
@@ -356,48 +425,29 @@ export const leadgenRouter = router({
   /* ---------- Feature 6: Sequences & follow-ups ---------- */
   sequences: router({
     list: protectedProcedure.input(z.object({ leadId: z.number() })).query(({ ctx, input }) => db.listSequenceSteps(ctx.user.id, input.leadId)),
+    startBulk: protectedProcedure.input(z.object({ leadIds: z.array(z.number()).min(1).max(10) })).mutation(async ({ ctx, input }) => {
+      let done = 0;
+      const skipped: number[] = [];
+      const failed: number[] = [];
+      for (const leadId of input.leadIds) {
+        try {
+          if (await db.hasSequence(ctx.user.id, leadId)) {
+            skipped.push(leadId);
+            continue;
+          }
+          await startSequenceForLead(ctx.user.id, leadId);
+          done++;
+        } catch {
+          failed.push(leadId);
+        }
+      }
+      return { done, skipped, failed };
+    }),
     start: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(async ({ ctx, input }) => {
-      const lead = await requireLead(input.leadId, ctx.user.id);
-      const product = await requireProduct(lead.productId, ctx.user.id);
-      if (await db.hasSequence(ctx.user.id, lead.id)) {
+      if (await db.hasSequence(ctx.user.id, input.leadId)) {
         throw new TRPCError({ code: "CONFLICT", message: "Sequence already started for this lead" });
       }
-      // First touch: use generated email if available, else generate now
-      let messages = await db.listOutreachMessages(ctx.user.id, lead.id);
-      let emailMsg = messages.find(m => m.channel === "email");
-      if (!emailMsg) {
-        const gen = await ai.generateOutreach(product, lead);
-        await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "email", subject: gen.email.subject, body: gen.email.body });
-        await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "linkedin", subject: null, body: gen.linkedin.body });
-        await db.upsertOutreachMessage({ userId: ctx.user.id, leadId: lead.id, channel: "sms", subject: null, body: gen.sms.body });
-        messages = await db.listOutreachMessages(ctx.user.id, lead.id);
-        emailMsg = messages.find(m => m.channel === "email");
-      }
-      const followUps = await ai.generateFollowUps(product, lead, emailMsg?.body ?? "");
-      const now = new Date();
-      const dayMs = 24 * 60 * 60 * 1000;
-      const steps = SEQUENCE_TEMPLATE.map(t => {
-        const fu = followUps.steps.find(s => s.dayLabel === t.dayLabel);
-        return {
-          userId: ctx.user.id,
-          leadId: lead.id,
-          stepNumber: t.stepNumber,
-          dayLabel: t.dayLabel,
-          dayOffset: t.dayOffset,
-          channel: "email" as const,
-          subject: t.stepNumber === 1 ? (emailMsg?.subject ?? "Quick intro") : (fu?.subject ?? `Follow-up ${t.dayLabel}`),
-          body: t.stepNumber === 1 ? (emailMsg?.body ?? "") : (fu?.body ?? ""),
-          status: t.stepNumber === 1 ? ("sent" as const) : ("pending" as const),
-          scheduledFor: new Date(now.getTime() + t.dayOffset * dayMs),
-          sentAt: t.stepNumber === 1 ? now : null,
-        };
-      });
-      await db.createSequenceSteps(steps);
-      if (emailMsg && emailMsg.status === "draft") {
-        await db.updateOutreachMessage(emailMsg.id, ctx.user.id, { status: "sent", sentAt: now });
-      }
-      await db.updateLead(lead.id, ctx.user.id, { stage: lead.stage === "meeting_booked" || lead.stage === "closed" ? lead.stage : "follow_up" });
-      await db.logActivity({ userId: ctx.user.id, leadId: lead.id, type: "sequence_started", detail: `Follow-up sequence started for ${lead.companyName} (Day 1 sent, Day 3 & Day 7 scheduled)` });
+      await startSequenceForLead(ctx.user.id, input.leadId);
       return { ok: true };
     }),
     markStepSent: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ ctx, input }) => {
@@ -475,4 +525,11 @@ export const leadgenRouter = router({
     }),
     activities: protectedProcedure.query(({ ctx }) => db.listActivities(ctx.user.id, 30)),
   }),
+
+  /* ---------- Feature 19: Reply Inbox ---------- */
+  inbox: inboxRouter,
+  /* ---------- Feature 20: Email Template Manager ---------- */
+  templates: templatesRouter,
+  /* ---------- Feature 18: Bulk lead actions ---------- */
+  bulk: bulkRouter,
 });

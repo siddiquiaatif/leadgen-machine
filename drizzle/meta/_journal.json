@@ -15,6 +15,13 @@
       "when": 1784965021387,
       "tag": "0001_remarkable_ultimates",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1784969648093,
+      "tag": "0002_freezing_natasha_romanoff",
+      "breakpoints": true
     }
   ]
 }

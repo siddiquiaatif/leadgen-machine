@@ -135,6 +135,41 @@ export const activities = mysqlTable("activities", {
 export type Activity = typeof activities.$inferSelect;
 export type InsertActivity = typeof activities.$inferInsert;
 
+/** Captured lead replies with AI-suggested responses (Reply Inbox) */
+export const replies = mysqlTable("replies", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  leadId: int("leadId").notNull(),
+  channel: mysqlEnum("channel", ["email", "linkedin", "sms", "phone", "other"]).default("email").notNull(),
+  body: text("body").notNull(),
+  sentiment: mysqlEnum("sentiment", ["positive", "neutral", "negative", "objection"]),
+  aiSuggestion: text("aiSuggestion"),
+  suggestionStatus: mysqlEnum("suggestionStatus", ["pending", "generating", "ready", "failed"]).default("pending").notNull(),
+  status: mysqlEnum("status", ["open", "handled"]).default("open").notNull(),
+  receivedAt: timestamp("receivedAt").defaultNow().notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Reply = typeof replies.$inferSelect;
+export type InsertReply = typeof replies.$inferInsert;
+
+/** Customizable message templates for outreach + follow-ups */
+export const emailTemplates = mysqlTable("email_templates", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  templateKey: mysqlEnum("templateKey", ["initial_email", "followup_day3", "followup_day7"]).notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  subject: varchar("subject", { length: 500 }),
+  body: text("body").notNull(),
+  isCustomized: int("isCustomized").default(0).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type EmailTemplate = typeof emailTemplates.$inferSelect;
+export type InsertEmailTemplate = typeof emailTemplates.$inferInsert;
+
 /** App-level settings, e.g. cron task uid */
 export const appSettings = mysqlTable("app_settings", {
   id: int("id").autoincrement().primaryKey(),

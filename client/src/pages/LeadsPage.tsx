@@ -23,7 +23,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Download, Plus, Search, Sparkles, Star, Upload, Wand2 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Download, ListChecks, Plus, Search, Send, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
 
 /** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
 export function extractRating(sourceDetail: string | null | undefined): number | null {
@@ -97,6 +108,9 @@ export default function LeadsPage() {
   const [discoverLocation, setDiscoverLocation] = useState("");
   const [manualForm, setManualForm] = useState({ companyName: "", contactName: "", jobTitle: "", email: "", phone: "", website: "", industry: "", location: "" });
   const fileRef = useRef<HTMLInputElement>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkStage, setBulkStage] = useState<string>("");
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const discoverMutation = trpc.leadgen.leads.discover.useMutation({
     onSuccess: r => {
@@ -137,6 +151,41 @@ export default function LeadsPage() {
       utils.leadgen.leads.list.invalidate();
       utils.leadgen.analytics.overview.invalidate();
       toast.success(`Researched & scored ${r.done} leads${r.remaining > 0 ? ` — ${r.remaining} remaining, run again` : ""}`);
+    },
+    onError: e => toast.error(e.message),
+  });
+  const bulkResearchMutation = trpc.leadgen.research.runBulk.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      utils.leadgen.analytics.overview.invalidate();
+      toast.success(`Researched & scored ${r.done} lead${r.done === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed` : ""}`);
+      setSelectedIds(new Set());
+    },
+    onError: e => toast.error(e.message),
+  });
+  const bulkSequenceMutation = trpc.leadgen.sequences.startBulk.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`Sequences started for ${r.done} lead${r.done === 1 ? "" : "s"}${r.skipped.length > 0 ? ` — ${r.skipped.length} already had one` : ""}${r.failed.length > 0 ? `, ${r.failed.length} failed` : ""}`);
+      setSelectedIds(new Set());
+    },
+    onError: e => toast.error(e.message),
+  });
+  const bulkMoveStageMutation = trpc.leadgen.bulk.moveStage.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`${r.done} lead${r.done === 1 ? "" : "s"} moved`);
+      setSelectedIds(new Set());
+      setBulkStage("");
+    },
+    onError: e => toast.error(e.message),
+  });
+  const bulkRemoveMutation = trpc.leadgen.bulk.remove.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`${r.done} lead${r.done === 1 ? "" : "s"} deleted`);
+      setSelectedIds(new Set());
+      setDeleteConfirmOpen(false);
     },
     onError: e => toast.error(e.message),
   });
@@ -185,6 +234,53 @@ export default function LeadsPage() {
   }, [leads, search, scoreFilter, sourceFilter, ratingFilter, sortBy]);
 
   const unresearchedCount = (leads ?? []).filter(l => l.researchStatus === "pending" || l.researchStatus === "failed").length;
+
+  const selectedLeads = useMemo(() => filtered.filter(l => selectedIds.has(l.id)), [filtered, selectedIds]);
+  const selCount = selectedLeads.length;
+  const allVisibleSelected = filtered.length > 0 && filtered.every(l => selectedIds.has(l.id));
+  const toggleSelectAll = () => {
+    setSelectedIds(prev => {
+      if (allVisibleSelected) return new Set<number>();
+      const next = new Set(prev);
+      filtered.forEach(l => next.add(l.id));
+      return next;
+    });
+  };
+  const toggleSelect = (id: number) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+  const bulkBusy = bulkResearchMutation.isPending || bulkSequenceMutation.isPending || bulkMoveStageMutation.isPending || bulkRemoveMutation.isPending;
+
+  const handleExportSelected = () => {
+    if (selCount === 0) return;
+    const esc = (v: unknown): string => {
+      const s = v == null ? "" : String(v);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = [
+      "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
+      "Industry", "Company Size", "Location", "Google Rating", "Source", "Source Detail",
+      "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
+    ];
+    const rows = selectedLeads.map(l => [
+      l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
+      l.industry, l.companySize, l.location, extractRating(l.sourceDetail) ?? "", l.source, l.sourceDetail,
+      l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
+    ].map(esc).join(","));
+    const csv = [header.map(esc).join(","), ...rows].join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `leads-selected-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`${selCount} selected lead${selCount === 1 ? "" : "s"} exported`);
+  };
 
   const [exporting, setExporting] = useState(false);
   const handleExport = () => {
@@ -354,6 +450,84 @@ export default function LeadsPage() {
         )}
       </div>
 
+      {/* Bulk action toolbar */}
+      {selCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2 mb-4 border border-primary bg-primary/5 px-3 py-2">
+          <span className="font-mono-label text-[10px] text-primary flex items-center gap-1.5">
+            <ListChecks className="h-3.5 w-3.5" /> {selCount} selected
+          </span>
+          <div className="h-4 w-px bg-border" />
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy || selCount > 15}
+            title={selCount > 15 ? "Max 15 leads per research batch" : undefined}
+            onClick={() => bulkResearchMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+          >
+            <Wand2 className="h-3 w-3 mr-1" />
+            {bulkResearchMutation.isPending ? "Researching…" : `Research (${selCount})`}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy || selCount > 10}
+            title={selCount > 10 ? "Max 10 leads per sequence batch" : undefined}
+            onClick={() => bulkSequenceMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+          >
+            <Send className="h-3 w-3 mr-1" />
+            {bulkSequenceMutation.isPending ? "Starting…" : `Start sequence (${selCount})`}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy}
+            onClick={handleExportSelected}
+          >
+            <Download className="h-3 w-3 mr-1" /> Export selected
+          </Button>
+          <Select
+            value={bulkStage}
+            onValueChange={v => {
+              setBulkStage(v);
+              bulkMoveStageMutation.mutate({ leadIds: selectedLeads.map(l => l.id), stage: v as "new" | "researched" | "outreach_sent" | "follow_up" | "meeting_booked" | "closed" });
+            }}
+            disabled={bulkBusy}
+          >
+            <SelectTrigger className="w-[150px] font-mono-label text-[10px] h-7">
+              <SelectValue placeholder="Move to stage…" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="new" className="font-mono-label text-xs">New</SelectItem>
+              <SelectItem value="researched" className="font-mono-label text-xs">Researched</SelectItem>
+              <SelectItem value="outreach_sent" className="font-mono-label text-xs">Outreach sent</SelectItem>
+              <SelectItem value="follow_up" className="font-mono-label text-xs">Follow-up</SelectItem>
+              <SelectItem value="meeting_booked" className="font-mono-label text-xs">Meeting booked</SelectItem>
+              <SelectItem value="closed" className="font-mono-label text-xs">Closed</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7 border-destructive text-destructive hover:bg-destructive hover:text-destructive-foreground"
+            disabled={bulkBusy}
+            onClick={() => setDeleteConfirmOpen(true)}
+          >
+            <Trash2 className="h-3 w-3 mr-1" /> Delete ({selCount})
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="font-mono-label text-[10px] h-7 ml-auto"
+            onClick={() => setSelectedIds(new Set())}
+          >
+            <X className="h-3 w-3 mr-1" /> Clear
+          </Button>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="space-y-2">
           {[1, 2, 3, 4, 5].map(i => <Skeleton key={i} className="h-14" />)}
@@ -375,6 +549,13 @@ export default function LeadsPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-secondary/50">
+                <th className="p-3 w-10">
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    onCheckedChange={toggleSelectAll}
+                    aria-label="Select all leads"
+                  />
+                </th>
                 <th className="font-mono-label text-[9px] text-left p-3">Company</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Contact</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Industry</th>
@@ -387,7 +568,14 @@ export default function LeadsPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {filtered.map(l => (
-                <tr key={l.id} className="hover:bg-secondary/60 transition-colors">
+                <tr key={l.id} className={`hover:bg-secondary/60 transition-colors ${selectedIds.has(l.id) ? "bg-primary/5" : ""}`}>
+                  <td className="p-3 w-10">
+                    <Checkbox
+                      checked={selectedIds.has(l.id)}
+                      onCheckedChange={() => toggleSelect(l.id)}
+                      aria-label={`Select ${l.companyName}`}
+                    />
+                  </td>
                   <td className="p-3">
                     <Link href={`/leads/${l.id}`} className="font-medium hover:text-primary transition-colors">
                       {l.companyName}
@@ -418,6 +606,31 @@ export default function LeadsPage() {
           </table>
         </div>
       )}
+
+      {/* Bulk delete confirm */}
+      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="swiss-heading">Delete {selCount} lead{selCount === 1 ? "" : "s"}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes the selected leads and their research, outreach, and sequence data. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="font-mono-label text-xs">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="font-mono-label text-xs bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={bulkRemoveMutation.isPending}
+              onClick={e => {
+                e.preventDefault();
+                bulkRemoveMutation.mutate({ leadIds: selectedLeads.map(l => l.id) });
+              }}
+            >
+              {bulkRemoveMutation.isPending ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* AI Discover dialog */}
       <Dialog open={discoverOpen} onOpenChange={setDiscoverOpen}>

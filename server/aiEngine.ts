@@ -295,3 +295,50 @@ export async function generateMeetingRequest(product: Product, lead: Lead): Prom
   });
   return textContent(response.choices[0]?.message?.content);
 }
+
+/* ---------- Reply inbox: suggested response ---------- */
+export interface ReplySuggestion {
+  sentiment: "positive" | "neutral" | "negative" | "objection";
+  suggestedResponse: string;
+}
+
+export async function generateReplySuggestion(product: Product, lead: Lead, replyBody: string, channel: string): Promise<ReplySuggestion> {
+  const research = [
+    lead.companyBackground ? `Company background: ${lead.companyBackground}` : "",
+    lead.painPoints ? `Pain points: ${lead.painPoints}` : "",
+  ].filter(Boolean).join("\n");
+
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You are an AI sales assistant. A B2B lead has replied to our outreach. Analyze their reply and draft the ideal next response.
+Rules:
+1. sentiment — classify the reply as exactly one of: "positive" (interested, wants to talk), "neutral" (questions, needs info), "negative" (not interested, unsubscribe), "objection" (interested but has concerns: price, timing, competitor, authority).
+2. suggestedResponse — the exact message to send back on the same channel (${channel}). Match the channel's norms: email 60-120 words with a natural greeting/sign-off; linkedin/sms shorter and casual. Address their specific points directly. If positive, move toward booking a specific meeting time. If objection, acknowledge and reframe with value, then a low-pressure CTA. If negative, thank them graciously and leave the door open. Never be pushy. No placeholders — use real names from context.`,
+      },
+      {
+        role: "user",
+        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${research || "(none)"}\n\nTHEIR REPLY (${channel}):\n${replyBody}`,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "reply_suggestion",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            sentiment: { type: "string", enum: ["positive", "neutral", "negative", "objection"] },
+            suggestedResponse: { type: "string" },
+          },
+          required: ["sentiment", "suggestedResponse"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+
+  return JSON.parse(textContent(response.choices[0]?.message?.content)) as ReplySuggestion;
+}
