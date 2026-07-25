@@ -42,11 +42,11 @@ export async function handleScheduledFollowups(req: Request, res: Response) {
         if (lead?.email && isEmailConfigured() && step.body) {
           let subject = step.subject || `Following up — ${lead.companyName}`;
           let body = step.body;
-          // Feature 20: use the user's customized follow-up template when one exists.
+          // Feature 20/21: use the customized follow-up template (product-specific first, then account-level).
           try {
             const key = templateKeyForStep(step.dayLabel);
             if (key) {
-              const tpl = await getTemplateForUser(step.userId, key);
+              const tpl = await getTemplateForUser(step.userId, key, lead.productId);
               if (tpl.isCustomized) {
                 const product = await db.getProduct(lead.productId, step.userId);
                 const rendered = renderTemplate({ subject: tpl.subject, body: tpl.body }, varsFromLead(lead, product ?? undefined, null));

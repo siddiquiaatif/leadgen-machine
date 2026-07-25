@@ -377,10 +377,10 @@ export const leadgenRouter = router({
           const [fallbackSubject, splitBody] = splitSubject(msg.body, msg.subject || `Quick question for ${lead.companyName}`);
           let subject = msg.subject || fallbackSubject;
           let body = splitBody;
-          // Feature 20: if the user customized the initial-email template, render it instead of the AI copy.
+          // Feature 20/21: use customized template (product-specific first, then account-level) instead of the AI copy.
           try {
             const { getTemplateForUser, renderTemplate, varsFromLead } = await import("./templateEngine");
-            const tpl = await getTemplateForUser(ctx.user.id, "initial_email");
+            const tpl = await getTemplateForUser(ctx.user.id, "initial_email", lead.productId);
             if (tpl.isCustomized) {
               const product = await db.getProduct(lead.productId, ctx.user.id);
               const rendered = renderTemplate({ subject: tpl.subject, body: tpl.body }, varsFromLead(lead, product ?? undefined, ctx.user.name));

@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Eye, RotateCcw, Save } from "lucide-react";
 
 type TemplateVM = {
@@ -15,6 +16,7 @@ type TemplateVM = {
   subject: string;
   body: string;
   isCustomized: boolean;
+  level: "product" | "account" | "builtin";
 };
 
 const KEY_LABELS: Record<TemplateVM["templateKey"], string> = {
@@ -35,10 +37,14 @@ function useDebounced<T>(value: T, delay: number): T {
 function TemplateEditor({
   template,
   variables,
+  productId,
+  productName,
   onSaved,
 }: {
   template: TemplateVM;
   variables: string[];
+  productId: number | null;
+  productName: string | null;
   onSaved: () => void;
 }) {
   const [subject, setSubject] = useState(template.subject);
@@ -50,12 +56,12 @@ function TemplateEditor({
   useEffect(() => {
     setSubject(template.subject);
     setBody(template.body);
-  }, [template.subject, template.body]);
+  }, [template.subject, template.body, productId]);
 
   const debouncedSubject = useDebounced(subject, 500);
   const debouncedBody = useDebounced(body, 500);
   const { data: preview, isFetching: previewLoading } = trpc.leadgen.templates.preview.useQuery(
-    { subject: debouncedSubject, body: debouncedBody },
+    { subject: debouncedSubject, body: debouncedBody, productId },
     { enabled: showPreview && debouncedBody.trim().length > 0 },
   );
 
@@ -98,8 +104,23 @@ function TemplateEditor({
       <div className="border-b border-border bg-secondary/50 px-4 py-3 flex flex-wrap items-center gap-2">
         <span className="font-mono-label text-[10px]">{KEY_LABELS[template.templateKey]}</span>
         <span className="text-sm font-medium">{template.name}</span>
-        {template.isCustomized && (
-          <span className="font-mono-label text-[9px] border border-primary text-primary px-1.5 py-0.5">CUSTOMIZED</span>
+        {productId != null ? (
+          template.level === "product" ? (
+            <span className="font-mono-label text-[9px] border border-primary text-primary px-1.5 py-0.5">
+              PRODUCT-SPECIFIC
+            </span>
+          ) : (
+            <span
+              className="font-mono-label text-[9px] border border-border text-muted-foreground px-1.5 py-0.5"
+              title={template.level === "account" ? "Inherited from your account default — save to create a product-specific copy" : "Built-in default — save to create a product-specific copy"}
+            >
+              INHERITED — {template.level === "account" ? "ACCOUNT" : "BUILT-IN"}
+            </span>
+          )
+        ) : (
+          template.isCustomized && (
+            <span className="font-mono-label text-[9px] border border-primary text-primary px-1.5 py-0.5">CUSTOMIZED</span>
+          )
         )}
         {dirty && (
           <span className="font-mono-label text-[9px] border border-amber-600 text-amber-600 px-1.5 py-0.5">UNSAVED</span>
@@ -113,24 +134,25 @@ function TemplateEditor({
           >
             <Eye className="h-3 w-3 mr-1" /> {showPreview ? "Hide preview" : "Preview"}
           </Button>
-          {template.isCustomized && (
+          {(productId != null ? template.level === "product" : template.isCustomized) && (
             <Button
               size="sm"
               variant="outline"
               className="font-mono-label text-[10px] h-7"
               disabled={resetMutation.isPending}
-              onClick={() => resetMutation.mutate({ templateKey: template.templateKey })}
+              onClick={() => resetMutation.mutate({ templateKey: template.templateKey, productId })}
             >
-              <RotateCcw className="h-3 w-3 mr-1" /> Reset to default
+              <RotateCcw className="h-3 w-3 mr-1" /> {productId != null ? "Remove override" : "Reset to default"}
             </Button>
           )}
           <Button
             size="sm"
             className="font-mono-label text-[10px] h-7"
             disabled={saveMutation.isPending || !dirty || body.trim().length === 0}
-            onClick={() => saveMutation.mutate({ templateKey: template.templateKey, subject, body })}
+            onClick={() => saveMutation.mutate({ templateKey: template.templateKey, subject, body, productId })}
           >
-            <Save className="h-3 w-3 mr-1" /> {saveMutation.isPending ? "Saving…" : "Save"}
+            <Save className="h-3 w-3 mr-1" />{" "}
+            {saveMutation.isPending ? "Saving…" : productId != null && template.level !== "product" ? `Save for ${productName ?? "product"}` : "Save"}
           </Button>
         </div>
       </div>
@@ -184,7 +206,10 @@ function TemplateEditor({
 
 export default function TemplatesPage() {
   const utils = trpc.useUtils();
-  const { data, isLoading } = trpc.leadgen.templates.list.useQuery();
+  const [productId, setProductId] = useState<number | null>(null);
+  const { data: products } = trpc.leadgen.products.list.useQuery();
+  const { data, isLoading } = trpc.leadgen.templates.list.useQuery({ productId });
+  const productName = productId != null ? products?.find(p => p.id === productId)?.name ?? null : null;
 
   return (
     <div className="container py-6">
@@ -192,12 +217,37 @@ export default function TemplatesPage() {
         title="Templates"
         subtitle="Customize the emails your sequences send — variables are filled per lead"
       />
-      <p className="text-sm text-muted-foreground mb-6 max-w-2xl">
+      <p className="text-sm text-muted-foreground mb-4 max-w-2xl">
         These templates power your outreach emails and Day 3 / Day 7 follow-ups. When a template is
         customized, sent emails use it instead of the AI-generated copy. Variables like{" "}
         <code className="text-xs border border-border px-1">{"{{company_name}}"}</code> are replaced
         with each lead's real data at send time.
       </p>
+
+      <div className="mb-6 flex flex-wrap items-center gap-3 border border-border bg-secondary/30 px-4 py-3">
+        <span className="font-mono-label text-[10px]">TEMPLATE SET</span>
+        <Select
+          value={productId == null ? "account" : String(productId)}
+          onValueChange={v => setProductId(v === "account" ? null : Number(v))}
+        >
+          <SelectTrigger className="w-64 h-8">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="account">Account default (all products)</SelectItem>
+            {(products ?? []).map(p => (
+              <SelectItem key={p.id} value={String(p.id)}>
+                {p.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <span className="text-xs text-muted-foreground">
+          {productId == null
+            ? "Editing account-wide templates — used by every product without its own override."
+            : `Editing templates for ${productName ?? "this product"} — leads of this product use these; others fall back to the account default.`}
+        </span>
+      </div>
 
       {isLoading ? (
         <div className="space-y-4">
@@ -207,9 +257,11 @@ export default function TemplatesPage() {
         <div className="space-y-6">
           {(data?.templates ?? []).map(t => (
             <TemplateEditor
-              key={t.templateKey}
+              key={`${t.templateKey}-${productId ?? "account"}`}
               template={t as TemplateVM}
               variables={data?.variables ?? []}
+              productId={productId}
+              productName={productName}
               onSaved={() => utils.leadgen.templates.list.invalidate()}
             />
           ))}

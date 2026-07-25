@@ -127,3 +127,21 @@
 - [x] Cron follow-ups + markSent email use template rendering
 - [x] Sidebar navigation entry for Templates
 - [x] Vitest coverage for template rendering (variables, fallbacks, defaults, varsFromLead — server/templateEngine.test.ts; 49 tests passing overall)
+
+## Feature 21: Per-Product Email Templates
+- [x] Schema: emailTemplates gains nullable productId (null = account default)
+- [x] Template resolution order: product-specific → account default → built-in default
+- [x] Templates router: list/save/reset/preview accept optional productId
+- [x] Templates page: product selector (Account Default + each product); shows which level a template comes from
+- [x] Email sending (markSent + cron follow-ups) resolves templates per lead's product
+- [x] Vitest coverage for per-product resolution and fallback (server/perProductSentiment.test.ts; 55 tests passing overall)
+
+## Feature 22: Inbox Sentiment Filter
+- [x] Server: inbox.list accepts sentiment filter (positive / neutral / negative / objection) + sentimentCounts procedure
+- [x] Inbox page: sentiment filter control alongside status filter, with counts and color-coded states
+- [x] Vitest coverage for sentiment filtering
+
+## Gap fixes (Features 21/22 review)
+- [x] templates.preview accepts optional productId — sample preview uses the selected product's real name and value proposition
+- [x] TemplatesPage passes the selected product scope to the preview query
+- [x] Dedicated vitest coverage for inbox.list sentiment filter + sentimentCounts (server/sentimentFilter.test.ts; 60 tests passing overall)

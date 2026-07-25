@@ -158,6 +158,8 @@ export type InsertReply = typeof replies.$inferInsert;
 export const emailTemplates = mysqlTable("email_templates", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull(),
+  /** null = account-level default template; set = product-specific override */
+  productId: int("productId"),
   templateKey: mysqlEnum("templateKey", ["initial_email", "followup_day3", "followup_day7"]).notNull(),
   name: varchar("name", { length: 255 }).notNull(),
   subject: varchar("subject", { length: 500 }),

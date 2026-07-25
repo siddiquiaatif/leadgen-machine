@@ -49,10 +49,21 @@ function SentimentBadge({ sentiment }: { sentiment: string | null }) {
   );
 }
 
+type SentimentFilter = "all" | "positive" | "neutral" | "negative" | "objection";
+
+const SENTIMENT_FILTER_STYLES: Record<Exclude<SentimentFilter, "all">, { active: string; inactive: string }> = {
+  positive: { active: "bg-emerald-600 text-white", inactive: "text-emerald-600 hover:bg-emerald-600/10" },
+  neutral: { active: "bg-foreground text-background", inactive: "text-muted-foreground hover:bg-secondary" },
+  negative: { active: "bg-red-600 text-white", inactive: "text-red-600 hover:bg-red-600/10" },
+  objection: { active: "bg-amber-600 text-white", inactive: "text-amber-600 hover:bg-amber-600/10" },
+};
+
 export default function InboxPage() {
   const utils = trpc.useUtils();
   const [statusFilter, setStatusFilter] = useState<"all" | "open" | "handled">("open");
-  const { data: rows, isLoading } = trpc.leadgen.inbox.list.useQuery({ status: statusFilter });
+  const [sentimentFilter, setSentimentFilter] = useState<SentimentFilter>("all");
+  const { data: rows, isLoading } = trpc.leadgen.inbox.list.useQuery({ status: statusFilter, sentiment: sentimentFilter });
+  const { data: sentimentCounts } = trpc.leadgen.inbox.sentimentCounts.useQuery({ status: statusFilter });
 
   const [captureOpen, setCaptureOpen] = useState(false);
   const [leadSearch, setLeadSearch] = useState("");
@@ -77,6 +88,7 @@ export default function InboxPage() {
     onSuccess: r => {
       utils.leadgen.inbox.list.invalidate();
       utils.leadgen.inbox.openCount.invalidate();
+      utils.leadgen.inbox.sentimentCounts.invalidate();
       toast.success(r.suggestion ? `Reply captured — sentiment: ${r.suggestion.sentiment}` : "Reply captured (AI suggestion failed — use Regenerate)");
       setCaptureOpen(false);
       setBody("");
@@ -88,6 +100,7 @@ export default function InboxPage() {
   const regenerateMutation = trpc.leadgen.inbox.regenerate.useMutation({
     onSuccess: () => {
       utils.leadgen.inbox.list.invalidate();
+      utils.leadgen.inbox.sentimentCounts.invalidate();
       toast.success("New suggestion generated");
     },
     onError: e => toast.error(e.message),
@@ -96,6 +109,7 @@ export default function InboxPage() {
     onSuccess: () => {
       utils.leadgen.inbox.list.invalidate();
       utils.leadgen.inbox.openCount.invalidate();
+      utils.leadgen.inbox.sentimentCounts.invalidate();
     },
     onError: e => toast.error(e.message),
   });
@@ -123,18 +137,49 @@ export default function InboxPage() {
         }
       />
 
-      {/* Status filter */}
-      <div className="grid grid-cols-3 border border-border max-w-xs mb-5">
-        {(["open", "handled", "all"] as const).map(s => (
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-4 mb-5">
+        <div className="grid grid-cols-3 border border-border w-full max-w-xs">
+          {(["open", "handled", "all"] as const).map(s => (
+            <button
+              key={s}
+              type="button"
+              className={`font-mono-label text-[10px] py-2 transition-colors ${statusFilter === s ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
+              onClick={() => setStatusFilter(s)}
+            >
+              {s.toUpperCase()}
+            </button>
+          ))}
+        </div>
+
+        {/* Sentiment filter */}
+        <div className="flex items-center border border-border">
+          <span className="font-mono-label text-[9px] text-muted-foreground px-2.5 border-r border-border py-2.5">
+            SENTIMENT
+          </span>
           <button
-            key={s}
             type="button"
-            className={`font-mono-label text-[10px] py-2 transition-colors ${statusFilter === s ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
-            onClick={() => setStatusFilter(s)}
+            className={`font-mono-label text-[10px] px-3 py-2 transition-colors ${sentimentFilter === "all" ? "bg-foreground text-background" : "text-foreground hover:bg-secondary"}`}
+            onClick={() => setSentimentFilter("all")}
           >
-            {s.toUpperCase()}
+            ALL{sentimentCounts ? ` · ${sentimentCounts.all}` : ""}
           </button>
-        ))}
+          {(["positive", "neutral", "negative", "objection"] as const).map(s => {
+            const styles = SENTIMENT_FILTER_STYLES[s];
+            const count = sentimentCounts?.[s] ?? 0;
+            return (
+              <button
+                key={s}
+                type="button"
+                className={`font-mono-label text-[10px] px-3 py-2 border-l border-border transition-colors ${sentimentFilter === s ? styles.active : styles.inactive}`}
+                onClick={() => setSentimentFilter(s)}
+                title={`Show ${s} replies`}
+              >
+                {s.toUpperCase()}{sentimentCounts ? ` · ${count}` : ""}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {isLoading ? (
@@ -143,8 +188,18 @@ export default function InboxPage() {
         </div>
       ) : (rows ?? []).length === 0 ? (
         <EmptyState
-          title={statusFilter === "open" ? "No open replies" : "No replies yet"}
-          description="When a lead responds to your outreach, capture the reply here to get an AI-suggested next message and sentiment read."
+          title={
+            sentimentFilter !== "all"
+              ? `No ${sentimentFilter} replies`
+              : statusFilter === "open"
+                ? "No open replies"
+                : "No replies yet"
+          }
+          description={
+            sentimentFilter !== "all"
+              ? `No ${statusFilter === "all" ? "" : statusFilter + " "}replies with ${sentimentFilter} sentiment. Try another filter.`
+              : "When a lead responds to your outreach, capture the reply here to get an AI-suggested next message and sentiment read."
+          }
           action={
             <Button className="font-mono-label text-xs" onClick={() => setCaptureOpen(true)}>
               <Plus className="h-4 w-4 mr-1" /> Capture reply

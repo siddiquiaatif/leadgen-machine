@@ -38,10 +38,21 @@ const templateKeySchema = z.enum(["initial_email", "followup_day3", "followup_da
 /* ---------------- Reply Inbox ---------------- */
 export const inboxRouter = router({
   list: protectedProcedure
-    .input(z.object({ status: z.enum(["open", "handled", "all"]).default("all") }).optional())
+    .input(
+      z
+        .object({
+          status: z.enum(["open", "handled", "all"]).default("all"),
+          sentiment: z.enum(["positive", "neutral", "negative", "objection", "all"]).default("all").optional(),
+        })
+        .optional(),
+    )
     .query(async ({ ctx, input }) => {
       const d = await requireDb();
       const status = input?.status ?? "all";
+      const sentiment = input?.sentiment ?? "all";
+      const conditions = [eq(replies.userId, ctx.user.id)];
+      if (status !== "all") conditions.push(eq(replies.status, status));
+      if (sentiment !== "all") conditions.push(eq(replies.sentiment, sentiment));
       const rows = await d
         .select({
           reply: replies,
@@ -53,13 +64,28 @@ export const inboxRouter = router({
         })
         .from(replies)
         .innerJoin(leads, eq(replies.leadId, leads.id))
-        .where(
-          status === "all"
-            ? eq(replies.userId, ctx.user.id)
-            : and(eq(replies.userId, ctx.user.id), eq(replies.status, status)),
-        )
+        .where(and(...conditions))
         .orderBy(desc(replies.receivedAt));
       return rows;
+    }),
+
+  /** Counts of replies per sentiment (for filter badges), respecting the status filter */
+  sentimentCounts: protectedProcedure
+    .input(z.object({ status: z.enum(["open", "handled", "all"]).default("all") }).optional())
+    .query(async ({ ctx, input }) => {
+      const d = await requireDb();
+      const status = input?.status ?? "all";
+      const conditions = [eq(replies.userId, ctx.user.id)];
+      if (status !== "all") conditions.push(eq(replies.status, status));
+      const rows = await d
+        .select({ sentiment: replies.sentiment })
+        .from(replies)
+        .where(and(...conditions));
+      const counts: Record<string, number> = { all: rows.length, positive: 0, neutral: 0, negative: 0, objection: 0 };
+      for (const r of rows) {
+        if (r.sentiment && r.sentiment in counts) counts[r.sentiment]++;
+      }
+      return counts;
     }),
 
   /** Capture a lead's reply; generates the AI suggestion synchronously */
@@ -162,10 +188,12 @@ export const inboxRouter = router({
 
 /* ---------------- Email Template Manager ---------------- */
 export const templatesRouter = router({
-  list: protectedProcedure.query(async ({ ctx }) => {
-    const list = await listTemplatesForUser(ctx.user.id);
-    return { templates: list, variables: [...TEMPLATE_VARIABLES] };
-  }),
+  list: protectedProcedure
+    .input(z.object({ productId: z.number().nullable().optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      const list = await listTemplatesForUser(ctx.user.id, input?.productId ?? null);
+      return { templates: list, variables: [...TEMPLATE_VARIABLES] };
+    }),
 
   save: protectedProcedure
     .input(
@@ -174,22 +202,31 @@ export const templatesRouter = router({
         name: z.string().min(1).max(255).optional(),
         subject: z.string().max(500).optional(),
         body: z.string().min(1).max(10000),
+        productId: z.number().nullable().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.productId != null) {
+        const prod = await db.getProduct(input.productId, ctx.user.id);
+        if (!prod) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
+      }
       await saveTemplateForUser(ctx.user.id, input.templateKey as TemplateKey, {
         name: input.name,
         subject: input.subject,
         body: input.body,
+      }, input.productId ?? null);
+      await logActivity({
+        userId: ctx.user.id,
+        type: "template_updated",
+        detail: `Template customized: ${input.templateKey}${input.productId != null ? ` (product #${input.productId})` : ""}`,
       });
-      await logActivity({ userId: ctx.user.id, type: "template_updated", detail: `Template customized: ${input.templateKey}` });
       return { ok: true };
     }),
 
   reset: protectedProcedure
-    .input(z.object({ templateKey: templateKeySchema }))
+    .input(z.object({ templateKey: templateKeySchema, productId: z.number().nullable().optional() }))
     .mutation(async ({ ctx, input }) => {
-      await resetTemplateForUser(ctx.user.id, input.templateKey as TemplateKey);
+      await resetTemplateForUser(ctx.user.id, input.templateKey as TemplateKey, input.productId ?? null);
       return { ok: true, default: DEFAULT_TEMPLATES[input.templateKey as TemplateKey] };
     }),
 
@@ -200,6 +237,7 @@ export const templatesRouter = router({
         subject: z.string().max(500).optional(),
         body: z.string().max(10000),
         leadId: z.number().optional(),
+        productId: z.number().nullable().optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -211,6 +249,14 @@ export const templatesRouter = router({
         senderName: ctx.user.name ?? "The Team",
         painPoint: "unreliable last-mile logistics",
       };
+      // When previewing a product-scoped template, use that product's real name/value prop in sample vars.
+      if (input.productId != null) {
+        const prod = await db.getProduct(input.productId, ctx.user.id);
+        if (prod) {
+          vars.productName = prod.name;
+          vars.valueProp = prod.valueProposition ?? vars.valueProp;
+        }
+      }
       if (input.leadId) {
         const lead = await db.getLead(input.leadId, ctx.user.id);
         if (lead) {

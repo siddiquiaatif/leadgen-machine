@@ -3,7 +3,7 @@
  * Templates support variables: {{contact_name}}, {{company_name}}, {{product_name}},
  * {{value_prop}}, {{sender_name}}, {{pain_point}}
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { emailTemplates, type EmailTemplate, type Lead, type Product } from "../drizzle/schema";
 import { getDb } from "./db";
 
@@ -81,46 +81,79 @@ export function renderTemplate(
   return { subject: render(tpl.subject ?? ""), body: render(tpl.body) };
 }
 
-/** Get the user's template for a key, falling back to the built-in default. */
-export async function getTemplateForUser(userId: number, key: TemplateKey): Promise<{ subject: string; body: string; isCustomized: boolean }> {
+/**
+ * Get the effective template for a key.
+ * Resolution order: product-specific override → account-level custom → built-in default.
+ */
+export async function getTemplateForUser(
+  userId: number,
+  key: TemplateKey,
+  productId?: number | null,
+): Promise<{ subject: string; body: string; isCustomized: boolean; level: "product" | "account" | "builtin" }> {
   const db = await requireDb();
-  const rows = await db
+  if (productId != null) {
+    const productRows = await db
+      .select()
+      .from(emailTemplates)
+      .where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key), eq(emailTemplates.productId, productId)))
+      .limit(1);
+    const p: EmailTemplate | undefined = productRows[0];
+    if (p) return { subject: p.subject ?? "", body: p.body, isCustomized: true, level: "product" };
+  }
+  const accountRows = await db
     .select()
     .from(emailTemplates)
-    .where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key)))
+    .where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key), isNull(emailTemplates.productId)))
     .limit(1);
-  const row: EmailTemplate | undefined = rows[0];
-  if (row) return { subject: row.subject ?? "", body: row.body, isCustomized: row.isCustomized === 1 };
+  const row: EmailTemplate | undefined = accountRows[0];
+  if (row) return { subject: row.subject ?? "", body: row.body, isCustomized: row.isCustomized === 1, level: "account" };
   const d = DEFAULT_TEMPLATES[key];
-  return { subject: d.subject, body: d.body, isCustomized: false };
+  return { subject: d.subject, body: d.body, isCustomized: false, level: "builtin" };
 }
 
-/** List all three templates for a user, seeding view models from defaults when absent. */
-export async function listTemplatesForUser(userId: number) {
+/**
+ * List all three templates for a user at a given scope.
+ * When productId is set, each entry reports its effective source level so the UI
+ * can show whether the copy is product-specific, inherited from the account, or built-in.
+ */
+export async function listTemplatesForUser(userId: number, productId?: number | null) {
   const db = await requireDb();
   const rows = await db.select().from(emailTemplates).where(eq(emailTemplates.userId, userId));
-  const byKey = new Map(rows.map(r => [r.templateKey, r]));
+  const accountByKey = new Map(rows.filter(r => r.productId == null).map(r => [r.templateKey, r]));
+  const productByKey = new Map(
+    productId != null ? rows.filter(r => r.productId === productId).map(r => [r.templateKey, r]) : [],
+  );
   return (Object.keys(DEFAULT_TEMPLATES) as TemplateKey[]).map(key => {
-    const row = byKey.get(key);
+    const productRow = productId != null ? productByKey.get(key) : undefined;
+    const accountRow = accountByKey.get(key);
+    const row = productRow ?? accountRow;
     const d = DEFAULT_TEMPLATES[key];
+    const level: "product" | "account" | "builtin" = productRow ? "product" : accountRow ? "account" : "builtin";
     return {
       templateKey: key,
       name: row?.name ?? d.name,
       subject: row?.subject ?? d.subject,
       body: row?.body ?? d.body,
-      isCustomized: row ? row.isCustomized === 1 : false,
+      isCustomized: productId != null ? !!productRow : accountRow ? accountRow.isCustomized === 1 : false,
+      level,
       updatedAt: row?.updatedAt ?? null,
     };
   });
 }
 
-/** Upsert a user's template customization. */
-export async function saveTemplateForUser(userId: number, key: TemplateKey, data: { name?: string; subject?: string; body: string }) {
+/** Upsert a user's template customization at account (productId null) or product scope. */
+export async function saveTemplateForUser(
+  userId: number,
+  key: TemplateKey,
+  data: { name?: string; subject?: string; body: string },
+  productId?: number | null,
+) {
   const db = await requireDb();
+  const scope = productId != null ? eq(emailTemplates.productId, productId) : isNull(emailTemplates.productId);
   const existing = await db
     .select()
     .from(emailTemplates)
-    .where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key)))
+    .where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key), scope))
     .limit(1);
   if (existing[0]) {
     await db
@@ -130,6 +163,7 @@ export async function saveTemplateForUser(userId: number, key: TemplateKey, data
   } else {
     await db.insert(emailTemplates).values({
       userId,
+      productId: productId ?? null,
       templateKey: key,
       name: data.name ?? DEFAULT_TEMPLATES[key].name,
       subject: data.subject ?? DEFAULT_TEMPLATES[key].subject,
@@ -139,10 +173,11 @@ export async function saveTemplateForUser(userId: number, key: TemplateKey, data
   }
 }
 
-/** Delete customization → reverts to default. */
-export async function resetTemplateForUser(userId: number, key: TemplateKey) {
+/** Delete customization at the given scope → reverts to the next level down. */
+export async function resetTemplateForUser(userId: number, key: TemplateKey, productId?: number | null) {
   const db = await requireDb();
-  await db.delete(emailTemplates).where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key)));
+  const scope = productId != null ? eq(emailTemplates.productId, productId) : isNull(emailTemplates.productId);
+  await db.delete(emailTemplates).where(and(eq(emailTemplates.userId, userId), eq(emailTemplates.templateKey, key), scope));
 }
 
 /** Build render variables from a lead + product pair. */
