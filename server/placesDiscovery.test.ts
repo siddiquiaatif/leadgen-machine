@@ -3,8 +3,7 @@ import { appRouter } from "./routers";
 import * as db from "./db";
 
 // Mock the places module so tests don't hit the live Maps proxy
-vi.mock("./placesDiscovery", () => ({
-  searchVerifiedBusinesses: vi.fn().mockResolvedValue([
+const placesFixture = [
     {
       placeId: "p1",
       companyName: "Acme Building Supplies",
@@ -27,7 +26,10 @@ vi.mock("./placesDiscovery", () => ({
       ratingsTotal: null,
       types: [],
     },
-  ]),
+];
+vi.mock("./placesDiscovery", () => ({
+  searchVerifiedBusinesses: vi.fn().mockResolvedValue(placesFixture),
+  searchVerifiedBusinessesMulti: vi.fn().mockResolvedValue(placesFixture),
 }));
 
 vi.mock("./db", async importOriginal => {

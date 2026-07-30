@@ -23,6 +23,7 @@ vi.mock("./aiEngine", () => mockAi);
 
 const mockPlaces = vi.hoisted(() => ({
   searchVerifiedBusinesses: vi.fn(),
+  searchVerifiedBusinessesMulti: vi.fn(),
 }));
 vi.mock("./placesDiscovery", () => mockPlaces);
 
@@ -61,7 +62,7 @@ beforeEach(() => {
 /* ---------- Feature 14: verified enrichment ---------- */
 describe("discoverVerified auto-enrichment", () => {
   it("auto-researches newly added verified leads and reports enriched count", async () => {
-    mockPlaces.searchVerifiedBusinesses.mockResolvedValue([
+    mockPlaces.searchVerifiedBusinessesMulti.mockResolvedValue([
       { companyName: "Acme Movers", phone: "+91 9999", website: null, location: "Mumbai", address: "Mumbai", rating: 4.6, ratingsTotal: 100 },
     ]);
     // first listLeads call: dedupe (no existing); second: after insert (new lead pending)

@@ -685,10 +685,18 @@ export default function LeadsPage() {
               <Input
                 value={discoverQuery}
                 onChange={e => setDiscoverQuery(e.target.value)}
+                maxLength={1000}
                 placeholder={discoverMode === "verified"
                   ? "e.g. building material suppliers"
                   : "e.g. logistics companies in Mumbai with truck fleets"}
               />
+              {discoverMode === "verified" && (
+                <p className={`text-[10px] ${discoverQuery.split(/[,;\n]/).some(t => t.trim().length > 140) ? "text-destructive" : "text-muted-foreground"}`}>
+                  {discoverQuery.split(/[,;\n]/).some(t => t.trim().length > 140)
+                    ? "One of your business types is over 140 characters — it will be shortened. Use concise terms like \"logistics companies\"."
+                    : "Separate multiple business types with commas — each is searched individually (up to 5)."}
+                </p>
+              )}
             </div>
             {discoverMode === "verified" && (
               <div className="space-y-1.5">
@@ -696,8 +704,14 @@ export default function LeadsPage() {
                 <Input
                   value={discoverLocation}
                   onChange={e => setDiscoverLocation(e.target.value)}
+                  maxLength={1000}
                   placeholder="e.g. Mumbai, Maharashtra"
                 />
+                <p className={`text-[10px] ${discoverLocation.split(/[,;\n]/).some(t => t.trim().length > 140) ? "text-destructive" : "text-muted-foreground"}`}>
+                  {discoverLocation.split(/[,;\n]/).some(t => t.trim().length > 140)
+                    ? "One of your locations is over 140 characters — it will be shortened. Use concise entries like \"Hubli, Karnataka\"."
+                    : "Separate multiple cities/areas with commas — each is searched individually (up to 5)."}
+                </p>
               </div>
             )}
             <div className="space-y-1.5">

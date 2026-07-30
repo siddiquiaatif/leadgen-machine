@@ -94,3 +94,85 @@ export async function searchVerifiedBusinesses(
 
   return detailed;
 }
+
+/** Places Text Search queries should stay well under 300 chars total. */
+const MAX_QUERY_CHARS = 300;
+/** Reserve room for the " in <location>" join so query+location stays under the cap. */
+const MAX_TERM_CHARS = 140;
+
+/** Split a comma/semicolon/newline-separated user input into distinct terms. */
+export function splitTerms(input: string, maxTerms: number): string[] {
+  const terms = input
+    .split(/[,;\n]/)
+    .map(t => t.trim().slice(0, MAX_TERM_CHARS))
+    .filter(Boolean);
+  const unique: string[] = [];
+  for (const t of terms) {
+    if (!unique.some(u => u.toLowerCase() === t.toLowerCase())) unique.push(t);
+    if (unique.length >= maxTerms) break;
+  }
+  return unique.length > 0 ? unique : [input.trim().slice(0, MAX_TERM_CHARS)].filter(Boolean);
+}
+
+/**
+ * Multi-term verified discovery: accepts comma-separated business types and
+ * locations of any length, splits them into individual (type, location)
+ * Places searches (each well under query limits), dedupes by placeId, and
+ * merges results round-robin so every combination is represented.
+ */
+export async function searchVerifiedBusinessesMulti(
+  queryInput: string,
+  locationInput: string,
+  count: number
+): Promise<VerifiedBusiness[]> {
+  const types = splitTerms(queryInput, 5);
+  const locations = splitTerms(locationInput, 5);
+
+  // Cap combinations to keep latency reasonable (max 10 searches)
+  const combos: Array<{ q: string; loc: string }> = [];
+  for (const loc of locations) {
+    for (const q of types) {
+      combos.push({ q, loc });
+      if (combos.length >= 10) break;
+    }
+    if (combos.length >= 10) break;
+  }
+
+  const perSearch = Math.max(2, Math.ceil(count / combos.length) + 1);
+  const settled = await Promise.allSettled(
+    combos.map(c => {
+      // Hard guarantee: each Places query ("<type> in <location>") stays under the 300-char cap
+      const joined = `${c.q} in ${c.loc}`;
+      const q = joined.length > MAX_QUERY_CHARS ? c.q.slice(0, MAX_QUERY_CHARS - c.loc.length - 4) : c.q;
+      return searchVerifiedBusinesses(q, c.loc, perSearch);
+    })
+  );
+  const resultLists = settled
+    .filter((s): s is PromiseFulfilledResult<VerifiedBusiness[]> => s.status === "fulfilled")
+    .map(s => s.value);
+
+  if (resultLists.length === 0) {
+    const firstError = settled.find(s => s.status === "rejected") as PromiseRejectedResult | undefined;
+    throw new Error(firstError?.reason instanceof Error ? firstError.reason.message : "Places search failed");
+  }
+
+  // Round-robin merge with placeId dedupe
+  const seen = new Set<string>();
+  const merged: VerifiedBusiness[] = [];
+  let added = true;
+  for (let i = 0; added && merged.length < count; i++) {
+    added = false;
+    for (const list of resultLists) {
+      if (merged.length >= count) break;
+      const item = list[i];
+      if (item && !seen.has(item.placeId)) {
+        seen.add(item.placeId);
+        merged.push(item);
+        added = true;
+      } else if (item) {
+        added = true;
+      }
+    }
+  }
+  return merged;
+}

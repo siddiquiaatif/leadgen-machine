@@ -157,6 +157,10 @@
 - [x] Contact details: discovered phone number was hidden — leads table now shows phone and email under the Contact column (clickable tel:/mailto: links); lead detail Contact details phone/email/LinkedIn/website are now clickable links with proper wrapping
 - [x] Mobile: phone number surfaces under the Company cell on small screens where the Contact column is hidden (verified at 375px viewport)
 - [x] Bug: product insert fails on live site (RydLoad) — root cause: ICP columns too narrow (icpCompanySize varchar(100)) for long values; widened icpIndustry/icpCompanySize/icpGeography to TEXT in schema + live DB, migration generated, insert replay verified
+- [x] Bug: Lead Discovery fails with "Too big: expected string to have <=300 characters" when Business Type + Location inputs are long — added searchVerifiedBusinessesMulti (splits comma-separated types/locations into up to 5 each, max 10 combo searches, placeId dedupe, round-robin merge), raised zod limits to 1000, added helper text + maxLength on inputs, 8 new tests (75 total pass)
+- [x] Gap fix: enforce 300-char cap per generated Places query server-side (terms truncated to 140 chars, combined "type in location" hard-capped at 300 before Text Search)
+- [x] Gap fix: frontend inline validation — helper text turns destructive red with a friendly message when any comma-separated term exceeds 140 chars
+- [x] Gap fix: regression tests for overlong single terms proving no Places query exceeds 300 chars (77 tests total pass)
 
 ## Feature 24: Generate with AI (product auto-fill)
 - [x] Backend: products.generateDetails procedure — researches product name (web-grounded LLM via web_search builtin tool, verified live against rydload.com) and returns description, valueProposition, icpIndustry, icpCompanySize, icpJobTitles, icpGeography + researchSummary/foundOnWeb

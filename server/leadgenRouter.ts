@@ -219,13 +219,13 @@ export const leadgenRouter = router({
     }),
     discoverVerified: protectedProcedure.input(z.object({
       productId: z.number(),
-      query: z.string().min(2).max(300),
-      location: z.string().min(2).max(200),
+      query: z.string().min(2).max(1000),
+      location: z.string().min(2).max(1000),
       count: z.number().min(1).max(20).default(10),
     })).mutation(async ({ ctx, input }) => {
       await requireProduct(input.productId, ctx.user.id);
-      const { searchVerifiedBusinesses } = await import("./placesDiscovery");
-      const businesses = await searchVerifiedBusinesses(input.query, input.location, input.count);
+      const { searchVerifiedBusinessesMulti } = await import("./placesDiscovery");
+      const businesses = await searchVerifiedBusinessesMulti(input.query, input.location, input.count);
       // Dedupe by company name (case-insensitive) against existing leads for this product
       const existing = await db.listLeads(ctx.user.id, input.productId);
       const existingNames = new Set(existing.map(l => l.companyName.trim().toLowerCase()));
