@@ -236,7 +236,13 @@ export default function LeadDetailPage() {
               ].map(([k, v]) => (
                 <div key={k} className="flex gap-2">
                   <dt className="font-mono-label text-[9px] text-muted-foreground w-20 shrink-0 pt-0.5">{k}</dt>
-                  <dd className="break-all">{v || "—"}</dd>
+                  <dd className="break-all min-w-0 flex-1">
+                    {!v ? "—"
+                      : k === "Phone" ? <a href={`tel:${v.replace(/[^+\d]/g, "")}`} className="hover:text-primary transition-colors">{v}</a>
+                      : k === "Email" ? <a href={`mailto:${v}`} className="hover:text-primary transition-colors">{v}</a>
+                      : (k === "LinkedIn" || k === "Website") ? <a href={v.startsWith("http") ? v : `https://${v}`} target="_blank" rel="noreferrer" className="hover:text-primary transition-colors">{v}</a>
+                      : v}
+                  </dd>
                 </div>
               ))}
             </dl>

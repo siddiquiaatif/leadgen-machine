@@ -580,10 +580,26 @@ export default function LeadsPage() {
                     <Link href={`/leads/${l.id}`} className="font-medium hover:text-primary transition-colors">
                       {l.companyName}
                     </Link>
+                    {/* On small screens the Contact column is hidden — surface phone here */}
+                    {l.phone && (
+                      <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="block md:hidden text-xs text-muted-foreground hover:text-primary transition-colors whitespace-nowrap">
+                        {l.phone}
+                      </a>
+                    )}
                   </td>
                   <td className="p-3 hidden md:table-cell">
                     <div>{l.contactName || "—"}</div>
                     <div className="text-xs text-muted-foreground">{l.jobTitle || ""}</div>
+                    {l.phone && (
+                      <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                        {l.phone}
+                      </a>
+                    )}
+                    {l.email && (
+                      <a href={`mailto:${l.email}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors" onClick={e => e.stopPropagation()}>
+                        {l.email}
+                      </a>
+                    )}
                   </td>
                   <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.industry || "—"}</td>
                   <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.location || "—"}</td>

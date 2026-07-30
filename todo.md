@@ -152,3 +152,7 @@
 - [x] Ensure AI research/outreach/template rendering handles products with missing description/value prop gracefully (verified: aiEngine and templateEngine filter empty fields)
 - [x] Vitest coverage for creating a product with name only (server/productOptionalFields.test.ts; 62 tests passing overall)
 - [x] Vitest coverage proving template rendering outputs no null/undefined for name-only products and no-product leads (64 tests passing overall)
+
+## Bug fixes
+- [x] Contact details: discovered phone number was hidden — leads table now shows phone and email under the Contact column (clickable tel:/mailto: links); lead detail Contact details phone/email/LinkedIn/website are now clickable links with proper wrapping
+- [x] Mobile: phone number surfaces under the Company cell on small screens where the Contact column is hidden (verified at 375px viewport)
