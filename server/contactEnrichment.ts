@@ -161,22 +161,22 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
     `Find ALL published email addresses and phone numbers on the official domain of the business below. First identify its real official website domain, then search for every departmental and role email published anywhere on that domain or in registry filings and directories — e.g. info@, contact@, sales@, support@, legal@, hr@, careers@, accounts@, admin@, and any person-specific addresses — plus every phone/landline/mobile/WhatsApp number published on the site (header, footer, contact page, branch pages). Report each with its exact source page. Only COMPLETE addresses and numbers; skip anything masked or partial.\n\n${leadIdentity(lead)}`,
   ];
 
+  // Run all research passes in parallel — each is independent web research.
+  const settled = await Promise.allSettled(passes.map(prompt =>
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
+      tools: [{ type: "web_search" } as never],
+    }),
+  ));
   const findings: string[] = [];
   let anyFound = false;
-  for (const prompt of passes) {
-    try {
-      const res = await invokeLLM({
-        model: "gemini-3-flash-preview",
-        messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
-        tools: [{ type: "web_search" } as never],
-      });
-      const text = textContent(res.choices[0]?.message?.content).trim();
-      if (text) {
-        findings.push(text);
-        if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
-      }
-    } catch {
-      // continue with remaining passes
+  for (const s of settled) {
+    if (s.status !== "fulfilled") continue;
+    const text = textContent(s.value.choices[0]?.message?.content).trim();
+    if (text) {
+      findings.push(text);
+      if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
     }
   }
 

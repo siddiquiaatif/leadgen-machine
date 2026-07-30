@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useRoute } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -134,7 +134,14 @@ export default function LeadDetailPage() {
   const leadId = Number(params?.id);
   const utils = trpc.useUtils();
 
-  const { data: lead, isLoading } = trpc.leadgen.leads.get.useQuery({ id: leadId }, { enabled: !!leadId });
+  const { data: lead, isLoading } = trpc.leadgen.leads.get.useQuery(
+    { id: leadId },
+    {
+      enabled: !!leadId,
+      // Poll while background contact research is running so results appear when done
+      refetchInterval: q => (q.state.data?.enrichmentStatus === "enriching" ? 4000 : false),
+    },
+  );
   const { data: messages } = trpc.leadgen.outreach.list.useQuery({ leadId }, { enabled: !!leadId });
   const { data: steps } = trpc.leadgen.sequences.list.useQuery({ leadId }, { enabled: !!leadId });
 
@@ -180,15 +187,32 @@ export default function LeadDetailPage() {
     onError: e => toast.error(e.message),
   });
   const enrichMutation = trpc.leadgen.enrichment.run.useMutation({
-    onSuccess: r => {
+    onSuccess: () => {
       invalidateAll();
-      const total = r.emails + r.phones + r.management;
-      toast.success(total > 0
-        ? `Contact research done — ${r.emails} email(s), ${r.phones} phone(s), ${r.management} decision-maker(s) found`
-        : "Research finished — no verified contact details found on the web");
+      toast.success("Deep contact research started — results appear here in 1–2 minutes");
     },
     onError: e => { invalidateAll(); toast.error(e.message); },
   });
+
+  // Fire a completion/failure toast when background enrichment finishes
+  const prevEnrichStatus = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const status = lead?.enrichmentStatus;
+    if (prevEnrichStatus.current === "enriching" && status && status !== "enriching") {
+      if (status === "done") {
+        const e = parseEnrichment(lead?.contactEnrichment);
+        const total = e ? e.emails.length + e.phones.length + e.management.length : 0;
+        toast.success(total > 0
+          ? `Contact research done — ${e!.emails.length} email(s), ${e!.phones.length} phone(s), ${e!.management.length} decision-maker(s) found`
+          : "Research finished — no verified contact details found on the web");
+      } else if (status === "failed") {
+        toast.error("Contact research failed — please try again in a moment");
+      }
+      invalidateAll();
+    }
+    prevEnrichStatus.current = status;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lead?.enrichmentStatus]);
 
   if (isLoading) {
     return (

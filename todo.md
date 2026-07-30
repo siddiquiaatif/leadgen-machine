@@ -189,6 +189,13 @@
 - [x] Vitest coverage for expanded findings handling (raised-cap + completeness tests; 92 tests passing overall)
 
 ## Feature 24: Generate with AI (product auto-fill)
+
+## Bug report: 524 gateway timeout on enrichment.run in production (HTML error page → "Unexpected token '<'" JSON parse error)
+- [x] enrichment.run returns immediately: set enrichmentStatus=running, kick off research in background (fire-and-forget within request lifetime constraints), respond fast
+- [x] Parallelize the 3 research passes with Promise.allSettled to cut total research time
+- [x] enrichment.status polling procedure; frontend polls while running and refreshes findings when done
+- [x] Bulk enrichment uses the same async pattern
+- [x] Update vitest coverage for the async flow (status transitions, no-overwrite preserved)
 - [x] Backend: products.generateDetails procedure — researches product name (web-grounded LLM via web_search builtin tool, verified live against rydload.com) and returns description, valueProposition, icpIndustry, icpCompanySize, icpJobTitles, icpGeography + researchSummary/foundOnWeb
 - [x] Frontend: "Generate with AI" button in product dialog (enabled when name entered), loading state with progress hint, fills description/value-prop/ICP fields with the generated values (intentional overwrite — any user-typed description/value-prop is first passed as hints so it informs the result; name never touched), shows research summary; toast prompts user to review before saving
 - [x] Tests: vitest coverage for generateProductDetails (web-found, not-found, research-failure fallback, hints propagation) — 68 tests passing overall

@@ -194,12 +194,22 @@ describe("enrichment.run no-overwrite behavior", () => {
       req: {} as never,
       res: {} as never,
     } as never);
-    return caller.leadgen.enrichment.run({ leadId: lead.id });
+    const r = await caller.leadgen.enrichment.run({ leadId: lead.id });
+    // run() now fast-returns while research continues in the background —
+    // wait until the background task performs its final updateLead (status done/failed)
+    await vi.waitFor(() => {
+      const last = updateLead.mock.calls.at(-1) as unknown[] | undefined;
+      const updates = (last?.[2] ?? {}) as Record<string, unknown>;
+      if (updates.enrichmentStatus !== "done" && updates.enrichmentStatus !== "failed") {
+        throw new Error("background enrichment not finished yet");
+      }
+    }, { timeout: 3000 });
+    return r;
   }
 
   it("fills empty contact fields from enrichment results", async () => {
     const r = await runFor(makeLead());
-    expect(r.ok).toBe(true);
+    expect(r.started).toBe(true);
     const finalUpdate = updateLead.mock.calls.at(-1) as unknown[];
     const updates = finalUpdate[2] as Record<string, unknown>;
     expect(updates.email).toBe("found@company.com");

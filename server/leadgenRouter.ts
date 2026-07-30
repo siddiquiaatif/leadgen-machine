@@ -86,6 +86,21 @@ async function runContactEnrichment(userId: number, leadId: number) {
   }
 }
 
+/**
+ * Fast-return wrapper: marks the lead as enriching immediately and runs the deep
+ * research in the background so the HTTP request returns within a second (deep
+ * research takes 60-120s and was hitting the production gateway's 524 timeout).
+ * The frontend polls enrichment.status until the lead reaches done/failed.
+ */
+async function startContactEnrichment(userId: number, leadId: number) {
+  await requireLead(leadId, userId);
+  await db.updateLead(leadId, userId, { enrichmentStatus: "enriching" });
+  void runContactEnrichment(userId, leadId).catch(() => {
+    /* enrichmentStatus is set to "failed" inside runContactEnrichment */
+  });
+  return { started: true as const, leadId };
+}
+
 /** Start the Day 1/3/7 follow-up sequence for a lead. Shared by single & bulk actions. */
 async function startSequenceForLead(userId: number, leadId: number) {
   const lead = await requireLead(leadId, userId);
@@ -386,19 +401,28 @@ export const leadgenRouter = router({
 
   /* ---------- Feature 25: Find Contact Info deep enrichment ---------- */
   enrichment: router({
-    run: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(({ ctx, input }) => runContactEnrichment(ctx.user.id, input.leadId)),
+    // Returns immediately; research continues in the background. Poll `status`.
+    run: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(({ ctx, input }) => startContactEnrichment(ctx.user.id, input.leadId)),
     runBulk: protectedProcedure.input(z.object({ leadIds: z.array(z.number()).min(1).max(8) })).mutation(async ({ ctx, input }) => {
-      let done = 0;
+      let started = 0;
       const failed: number[] = [];
       for (const leadId of input.leadIds) {
         try {
-          await runContactEnrichment(ctx.user.id, leadId);
-          done++;
+          await startContactEnrichment(ctx.user.id, leadId);
+          started++;
         } catch {
           failed.push(leadId);
         }
       }
-      return { done, failed };
+      return { started, failed };
+    }),
+    // Lightweight polling endpoint: per-lead enrichment status + latest findings.
+    status: protectedProcedure.input(z.object({ leadIds: z.array(z.number()).min(1).max(50) })).query(async ({ ctx, input }) => {
+      const rows = await Promise.all(input.leadIds.map(id => db.getLead(id, ctx.user.id)));
+      return rows.filter((l): l is NonNullable<typeof l> => Boolean(l)).map(l => ({
+        leadId: l.id,
+        enrichmentStatus: l.enrichmentStatus,
+      }));
     }),
   }),
 

@@ -192,7 +192,7 @@ export default function LeadsPage() {
   const bulkEnrichMutation = trpc.leadgen.enrichment.runBulk.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
-      toast.success(`Contact info researched for ${r.done} lead${r.done === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed` : ""}`);
+      toast.success(`Deep contact research started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — results appear on each lead in 1–2 minutes`);
       setSelectedIds(new Set());
     },
     onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
