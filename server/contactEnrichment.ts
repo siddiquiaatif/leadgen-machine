@@ -54,6 +54,32 @@ export function isValidName(name: string): boolean {
   return /[A-Za-z\u00C0-\u024F]/.test(n);
 }
 
+/** Sanitize an AI-suggested (unverified) discovered lead: drop fabricated or
+ *  masked contact data instead of storing it. AI suggestions must never carry
+ *  emails, phones, LinkedIn URLs, or websites — those are guesses, not facts.
+ *  Real contacts come from Verified discovery or Find Contact Info enrichment. */
+export function sanitizeDiscoveredLead<T extends {
+  companyName: string;
+  contactName?: string;
+  jobTitle?: string;
+  email?: string;
+  phone?: string;
+  linkedinUrl?: string;
+  website?: string;
+}>(lead: T): T {
+  return {
+    ...lead,
+    // Contact person name/title are kept only if they look like a real name
+    contactName: lead.contactName && isValidName(lead.contactName) ? lead.contactName : "",
+    jobTitle: lead.jobTitle?.trim() || "",
+    // Never store AI-guessed emails/phones/URLs — leave blank for enrichment to fill
+    email: "",
+    phone: "",
+    linkedinUrl: "",
+    website: "",
+  };
+}
+
 export interface EnrichedContact {
   emails: { value: string; source: string }[];
   phones: { value: string; source: string }[];
@@ -78,7 +104,7 @@ export function sanitizeEnrichment(raw: RawEnrichment, foundOnWeb: boolean): Enr
     if (!isValidEmail(e.value) || seenEmails.has(key)) return false;
     seenEmails.add(key);
     return true;
-  }).slice(0, 8).map(e => ({ value: e.value.trim(), source: (e.source || "web research").slice(0, 300) }));
+  }).slice(0, 20).map(e => ({ value: e.value.trim(), source: (e.source || "web research").slice(0, 300) }));
 
   const seenPhones = new Set<string>();
   const phones = (raw.phones || []).filter(p => {
@@ -86,7 +112,7 @@ export function sanitizeEnrichment(raw: RawEnrichment, foundOnWeb: boolean): Enr
     if (!isValidPhone(p.value) || seenPhones.has(key)) return false;
     seenPhones.add(key);
     return true;
-  }).slice(0, 8).map(p => ({ value: p.value.trim(), source: (p.source || "web research").slice(0, 300) }));
+  }).slice(0, 20).map(p => ({ value: p.value.trim(), source: (p.source || "web research").slice(0, 300) }));
 
   const seenPeople = new Set<string>();
   const management = (raw.management || []).filter(m => {
@@ -94,7 +120,7 @@ export function sanitizeEnrichment(raw: RawEnrichment, foundOnWeb: boolean): Enr
     if (!isValidName(m.name) || seenPeople.has(key)) return false;
     seenPeople.add(key);
     return true;
-  }).slice(0, 10).map(m => ({
+  }).slice(0, 15).map(m => ({
     name: m.name.trim(),
     title: (m.title || "").trim().slice(0, 150),
     source: (m.source || "web research").slice(0, 300),
@@ -132,6 +158,7 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
   const passes = [
     `Find the contact details of the business below. Search the web hard: official website contact page, Google Business/Maps listing, IndiaMART, Justdial, TradeIndia, Sulekha, Yellow Pages, industry directories, social media pages (Facebook, Instagram business pages often list phone/email). Report every COMPLETE email address and COMPLETE phone number you find with its exact source. NEVER report masked or partial numbers (e.g. "+91 9172-XXXXXX" or "98XXXXXX21") — if a directory shows a masked number, skip it and keep searching other sources for the full number.\n\n${leadIdentity(lead)}`,
     `Find the management and decision-makers of the business below. Search the web: LinkedIn company page and people, the company website's about/team page, MCA/Zauba Corp/Tofler company registry records (for Indian companies, these list director names), news articles, and business directories. Report owner/founder/proprietor/director/partner/CEO names with their exact titles and where you found them. Also report any direct email or phone attached to a specific person. Skip masked/partial data entirely.\n\n${leadIdentity(lead)}`,
+    `Find ALL published email addresses and phone numbers on the official domain of the business below. First identify its real official website domain, then search for every departmental and role email published anywhere on that domain or in registry filings and directories — e.g. info@, contact@, sales@, support@, legal@, hr@, careers@, accounts@, admin@, and any person-specific addresses — plus every phone/landline/mobile/WhatsApp number published on the site (header, footer, contact page, branch pages). Report each with its exact source page. Only COMPLETE addresses and numbers; skip anything masked or partial.\n\n${leadIdentity(lead)}`,
   ];
 
   const findings: string[] = [];
@@ -163,11 +190,11 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
       {
         role: "system",
         content: `You are a contact data extraction engine. From the research notes, extract ONLY complete, verified contact details:
-- emails: complete email addresses exactly as found, with source (site/page name). NEVER include masked (xxx, ***), partial, or guessed emails. Do NOT fabricate pattern-based emails.
-- phones: complete phone numbers with country code where known, with source. NEVER include masked (e.g. "+91 9172-XXXXXX"), partial, or placeholder numbers. If only a masked number appears in the notes, OMIT it entirely.
-- management: real people found in the research — owner/founder/director/partner/CEO etc. — with name, title, and source. No placeholder names.
+- emails: EVERY complete email address that appears in the notes, exactly as found, with source (site/page name). Include all departmental addresses (info@, legal@, sales@, support@, hr@...) and person-specific addresses — do not drop any genuine one. NEVER include masked (xxx, ***), partial, or guessed emails. Do NOT fabricate pattern-based emails.
+- phones: EVERY complete phone number that appears in the notes, with country code where known, with source. Include all landlines, mobiles, and WhatsApp numbers found. NEVER include masked (e.g. "+91 9172-XXXXXX"), partial, or placeholder numbers. If only a masked number appears in the notes, OMIT it entirely.
+- management: ALL real people found in the research — owner/founder/director/partner/CEO etc. — with name, title, and source. No placeholder names.
 - summary: 2-4 sentences on what was found and which sources were most useful.
-Return empty arrays when nothing complete was found. Accuracy over quantity.`,
+Return empty arrays when nothing complete was found. Report everything genuine that was found — completeness matters — but never trade accuracy for quantity.`,
       },
       { role: "user", content: `RESEARCH NOTES:\n\n${findings.join("\n\n---\n\n")}` },
     ],

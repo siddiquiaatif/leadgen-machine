@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Calendar, Mail, MessageSquare, Search, Send, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, Search, Send, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
 
@@ -288,6 +288,13 @@ export default function LeadDetailPage() {
                 </div>
               ))}
             </dl>
+            {lead.source === "web_search" && !lead.email && !lead.phone && !enrichment && !enriching && (
+              <div className="mt-3 pt-3 border-t border-border">
+                <p className="text-xs text-muted-foreground">
+                  This is an AI-suggested lead — contact details are intentionally left blank because AI guesses are unreliable. Click <span className="font-medium text-foreground">Find Contact Info</span> to research real, verified emails, phones, and decision-makers from the web.
+                </p>
+              </div>
+            )}
             {lead.sourceDetail && (
               <div className="mt-3 pt-3 border-t border-border">
                 <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Source</p>
@@ -311,9 +318,28 @@ export default function LeadDetailPage() {
               <div className="mt-3 pt-3 border-t border-border space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="font-mono-label text-[9px] text-muted-foreground">Web research findings</p>
-                  <span className="font-mono-label text-[8px] text-muted-foreground">
-                    {new Date(enrichment.enrichedAt).toLocaleString()}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {(enrichment.emails.length > 0 || enrichment.phones.length > 0 || enrichment.management.length > 0) && (
+                      <button
+                        type="button"
+                        className="font-mono-label text-[8px] text-muted-foreground hover:text-primary transition-colors uppercase"
+                        onClick={() => {
+                          const lines = [
+                            ...enrichment.emails.map(e => `${e.value}\t${e.source}`),
+                            ...enrichment.phones.map(p => `${p.value}\t${p.source}`),
+                            ...enrichment.management.map(m => `${m.name} — ${m.title}\t${m.source}`),
+                          ];
+                          navigator.clipboard.writeText(lines.join("\n"));
+                          toast.success("All findings copied");
+                        }}
+                      >
+                        Copy all
+                      </button>
+                    )}
+                    <span className="font-mono-label text-[8px] text-muted-foreground">
+                      {new Date(enrichment.enrichedAt).toLocaleString()}
+                    </span>
+                  </div>
                 </div>
                 {enrichment.emails.length === 0 && enrichment.phones.length === 0 && enrichment.management.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
@@ -328,6 +354,14 @@ export default function LeadDetailPage() {
                           {enrichment.emails.map((e, i) => (
                             <li key={i} className="text-xs break-all">
                               <a href={`mailto:${e.value}`} className="hover:text-primary transition-colors">{e.value}</a>
+                              <button
+                                type="button"
+                                aria-label={`Copy ${e.value}`}
+                                className="ml-1.5 text-muted-foreground hover:text-primary transition-colors align-middle"
+                                onClick={() => { navigator.clipboard.writeText(e.value); toast.success("Email copied"); }}
+                              >
+                                <Copy className="h-3 w-3 inline" />
+                              </button>
                               {e.source && <span className="text-muted-foreground"> — {e.source}</span>}
                             </li>
                           ))}
@@ -341,6 +375,14 @@ export default function LeadDetailPage() {
                           {enrichment.phones.map((p, i) => (
                             <li key={i} className="text-xs break-all">
                               <a href={`tel:${p.value.replace(/[^+\d]/g, "")}`} className="hover:text-primary transition-colors">{p.value}</a>
+                              <button
+                                type="button"
+                                aria-label={`Copy ${p.value}`}
+                                className="ml-1.5 text-muted-foreground hover:text-primary transition-colors align-middle"
+                                onClick={() => { navigator.clipboard.writeText(p.value); toast.success("Phone copied"); }}
+                              >
+                                <Copy className="h-3 w-3 inline" />
+                              </button>
                               {p.source && <span className="text-muted-foreground"> — {p.source}</span>}
                             </li>
                           ))}

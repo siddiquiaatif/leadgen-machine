@@ -170,6 +170,24 @@
 - [x] Frontend: bulk "Find Contacts" action in the leads bulk action bar (max 8 per batch)
 - [x] Vitest coverage: masked-data rejection, email/phone/name validation, sanitize dedupe/caps, no-overwrite behavior (89 tests passing overall)
 
+## Bug report: no contact details found for growmaxindia (live site)
+- [x] Confirm the live site (leadg.manus.space) is running the pre-Feature-25 build (no Find Contact Info button in screenshot) — user must publish latest checkpoint
+- [x] Verify enrichment end-to-end on the user's actual name-only lead "growmaxindia" (id 180001) — live run found 5+ emails, 4 phones, 5 directors/CEO with sources (MCA, Zauba, official site, IndiaMART)
+- [x] Exercise the enrichment save logic (scripts/e2e-enrich-lead.ts mirrors runContactEnrichment with real db helpers + real enrichLeadContacts) on lead 180001 — DB now has email=info@growmaxindia.co.in, phone=011-41019939, contact=Pawan Kumar Aggarwal, 7 emails / 7 phones / 5 management stored with sources; rendering verified on lead detail page screenshot
+- [x] Guide user to publish the latest checkpoint so the live site (leadg.manus.space) gains the Find Contact Info button
+
+## Bug report: AI-suggested leads contain fabricated/masked contact data (broken links, XXXX phones)
+- [x] Sanitize AI discovery output at creation: validate emails/phones with contactEnrichment validators; drop masked phones (e.g. +91-836-XXXXXXX), fabricated emails, and unverified linkedin/website URLs — store blank instead
+- [x] UI: mark AI-suggested (non-verified) lead contact data appropriately; show hint to use Find Contact Info when contact fields are empty
+- [x] DB cleanup: strip masked/fabricated contacts from existing AI-suggested leads for all users — all 29 web_search leads now have NULL email/phone/linkedin/website/contactName and sourceDetail "AI suggestion (unverified — use Find Contact Info for real contacts)" (verified via SQL: 0 rows with contact data remain)
+- [x] Vitest coverage for AI discovery sanitization (sanitizeDiscoveredLead tests — 92 tests passing overall)
+
+## Feature 26: Capture ALL genuine contact details in enrichment (user request)
+- [x] Enrichment prompt: explicitly gather every published email on the company's real domain (info@, legal@, sales@, support@, careers@...), all listed phone numbers, and all directors/management from registry records — each with source
+- [x] Raise findings caps so nothing found is dropped (emails/phones 8→20, management 10→15)
+- [x] Lead detail "Web research findings": show all emails/phones/people with copy-to-clipboard buttons (per-item copy + Copy all)
+- [x] Vitest coverage for expanded findings handling (raised-cap + completeness tests; 92 tests passing overall)
+
 ## Feature 24: Generate with AI (product auto-fill)
 - [x] Backend: products.generateDetails procedure — researches product name (web-grounded LLM via web_search builtin tool, verified live against rydload.com) and returns description, valueProposition, icpIndustry, icpCompanySize, icpJobTitles, icpGeography + researchSummary/foundOnWeb
 - [x] Frontend: "Generate with AI" button in product dialog (enabled when name entered), loading state with progress hint, fills description/value-prop/ICP fields with the generated values (intentional overwrite — any user-typed description/value-prop is first passed as hints so it informs the result; name never touched), shows research summary; toast prompts user to review before saving

@@ -6,7 +6,7 @@ import { notifyOwner } from "./_core/notification";
 import { protectedProcedure, router } from "./_core/trpc";
 import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
 import { bulkRouter, inboxRouter, templatesRouter } from "./inboxTemplatesRouter";
-import { enrichLeadContacts, type EnrichedContact } from "./contactEnrichment";
+import { enrichLeadContacts, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -225,22 +225,28 @@ export const leadgenRouter = router({
     })).mutation(async ({ ctx, input }) => {
       const product = await requireProduct(input.productId, ctx.user.id);
       const found = await ai.discoverLeads(product, input.query, input.count);
-      const rows = found.map(f => ({
-        userId: ctx.user.id,
-        productId: input.productId,
-        companyName: f.companyName,
-        contactName: f.contactName || null,
-        jobTitle: f.jobTitle || null,
-        email: f.email || null,
-        phone: f.phone || null,
-        linkedinUrl: f.linkedinUrl || null,
-        website: f.website || null,
-        industry: f.industry || null,
-        companySize: f.companySize || null,
-        location: f.location || null,
-        source: "web_search" as const,
-        sourceDetail: f.sourceDetail || "Web search",
-      }));
+      // AI suggestions are unverified: strip fabricated/masked contact data
+      // (emails, phones, LinkedIn/website URLs) so leads arrive clean and the
+      // user fills real contacts via Find Contact Info or Verified discovery.
+      const rows = found.map(raw => {
+        const f = sanitizeDiscoveredLead(raw);
+        return {
+          userId: ctx.user.id,
+          productId: input.productId,
+          companyName: f.companyName,
+          contactName: f.contactName || null,
+          jobTitle: f.jobTitle || null,
+          email: null,
+          phone: null,
+          linkedinUrl: null,
+          website: null,
+          industry: raw.industry || null,
+          companySize: raw.companySize || null,
+          location: raw.location || null,
+          source: "web_search" as const,
+          sourceDetail: "AI suggestion (unverified — use Find Contact Info for real contacts)",
+        };
+      });
       await db.createLeadsBulk(rows);
       await db.logActivity({ userId: ctx.user.id, type: "leads_discovered", detail: `${rows.length} leads discovered for query "${input.query}"` });
       return { count: rows.length };

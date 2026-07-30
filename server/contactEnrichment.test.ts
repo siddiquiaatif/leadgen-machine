@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, type EnrichedContact } from "./contactEnrichment";
+import { isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 
 describe("isValidEmail", () => {
   it("accepts complete real-looking emails", () => {
@@ -97,12 +97,48 @@ describe("sanitizeEnrichment", () => {
   });
 
   it("caps list sizes and handles missing arrays", () => {
-    const many = Array.from({ length: 20 }, (_, i) => ({ value: `person${i}@realco${i}.com`, source: "site" }));
+    const many = Array.from({ length: 30 }, (_, i) => ({ value: `person${i}@realco${i}.com`, source: "site" }));
     const out = sanitizeEnrichment({ emails: many, phones: undefined as never, management: undefined as never, summary: "" }, false);
-    expect(out.emails.length).toBeLessThanOrEqual(8);
+    expect(out.emails.length).toBe(20); // raised cap: keep everything genuine found (max 20)
     expect(out.phones).toEqual([]);
     expect(out.management).toEqual([]);
     expect(out.foundOnWeb).toBe(false);
+  });
+
+  it("keeps all distinct genuine emails/phones up to the caps (nothing found gets dropped)", () => {
+    const emails = Array.from({ length: 6 }, (_, i) => ({ value: `dept${i}@growmaxindia.co.in`, source: `site page ${i}` }));
+    const phones = Array.from({ length: 5 }, (_, i) => ({ value: `+91 11410 199${30 + i}`, source: `listing ${i}` }));
+    const management = Array.from({ length: 4 }, (_, i) => ({ name: `Director Person${i}`, title: "Director", source: "MCA" }));
+    const out = sanitizeEnrichment({ emails, phones, management, summary: "all found" }, true);
+    expect(out.emails).toHaveLength(6);
+    expect(out.phones).toHaveLength(5);
+    expect(out.management).toHaveLength(4);
+  });
+});
+
+describe("sanitizeDiscoveredLead (AI-suggested leads)", () => {
+  it("blanks all AI-guessed contact fields regardless of format validity", () => {
+    const out = sanitizeDiscoveredLead({
+      companyName: "Grow Max India Pvt Ltd",
+      contactName: "Rajesh Kumar",
+      jobTitle: "Logistics Manager",
+      email: "rajesh.kumar@growmaxindia.com",
+      phone: "+91-836-XXXXXXX",
+      linkedinUrl: "https://www.linkedin.com/in/rajeshkumar_growmax",
+      website: "https://www.growmaxindia.com",
+    });
+    expect(out.email).toBe("");
+    expect(out.phone).toBe("");
+    expect(out.linkedinUrl).toBe("");
+    expect(out.website).toBe("");
+    expect(out.companyName).toBe("Grow Max India Pvt Ltd");
+    expect(out.jobTitle).toBe("Logistics Manager");
+  });
+
+  it("drops masked/placeholder contact names but keeps real-looking ones", () => {
+    expect(sanitizeDiscoveredLead({ companyName: "A", contactName: "XXXX" }).contactName).toBe("");
+    expect(sanitizeDiscoveredLead({ companyName: "A", contactName: "unknown" }).contactName).toBe("");
+    expect(sanitizeDiscoveredLead({ companyName: "A", contactName: "Priya Sharma" }).contactName).toBe("Priya Sharma");
   });
 });
 
