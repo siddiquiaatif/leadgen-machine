@@ -52,6 +52,89 @@ export interface DiscoveredLead {
   sourceDetail: string;
 }
 
+/* ---------- Product Detail Generation (web-grounded) ---------- */
+export interface GeneratedProductDetails {
+  description: string;
+  valueProposition: string;
+  icpIndustry: string;
+  icpCompanySize: string;
+  icpJobTitles: string;
+  icpGeography: string;
+  researchSummary: string;
+  foundOnWeb: boolean;
+}
+
+export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
+  // Step 1: web-grounded research of the product/company name.
+  let researchSummary = "";
+  let foundOnWeb = false;
+  try {
+    const research = await invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [
+        {
+          role: "user",
+          content: `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Use web search to find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`,
+        },
+      ],
+      tools: [{ type: "web_search" } as never],
+    });
+    researchSummary = textContent(research.choices[0]?.message?.content).trim();
+    foundOnWeb = researchSummary.toUpperCase().startsWith("FOUND");
+  } catch {
+    researchSummary = "";
+  }
+
+  // Step 2: structured extraction into product fields.
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You are a B2B go-to-market strategist. Based on the research about a product/company, produce concise fields for a lead-generation tool:
+- description: 2-3 sentences describing what the product does (factual, grounded in research when available).
+- valueProposition: 1-2 sentence compelling benefit statement usable in cold outreach emails.
+- icpIndustry: comma-separated target industries (keep under 200 chars).
+- icpCompanySize: target company size range, e.g. "1-50 employees (small businesses, local operators)" (keep under 150 chars).
+- icpJobTitles: comma-separated decision-maker titles to target (keep under 200 chars).
+- icpGeography: target geography/region (keep under 150 chars).
+If research was not found, infer sensible values from what the product name implies, staying generic rather than inventing specific false claims.`,
+      },
+      {
+        role: "user",
+        content: `PRODUCT NAME: ${productName}\n${hints ? `USER CONTEXT: ${hints}\n` : ""}\nRESEARCH:\n${researchSummary || "(no research available — infer from the name)"}`,
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "product_details",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            description: { type: "string" },
+            valueProposition: { type: "string" },
+            icpIndustry: { type: "string" },
+            icpCompanySize: { type: "string" },
+            icpJobTitles: { type: "string" },
+            icpGeography: { type: "string" },
+          },
+          required: ["description", "valueProposition", "icpIndustry", "icpCompanySize", "icpJobTitles", "icpGeography"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+  const raw = textContent(response.choices[0]?.message?.content);
+  let parsed: Omit<GeneratedProductDetails, "researchSummary" | "foundOnWeb">;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("AI returned an unexpected response — please try Generate with AI again.");
+  }
+  return { ...parsed, researchSummary, foundOnWeb };
+}
+
 export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {
   const response = await invokeLLM({
     messages: [

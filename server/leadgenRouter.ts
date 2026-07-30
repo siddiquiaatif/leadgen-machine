@@ -136,6 +136,14 @@ export const leadgenRouter = router({
       await db.deleteProduct(input.id, ctx.user.id);
       return { ok: true };
     }),
+    generateDetails: protectedProcedure.input(z.object({
+      name: z.string().min(1).max(255),
+      hints: z.string().max(2000).optional(),
+    })).mutation(async ({ ctx, input }) => {
+      const details = await ai.generateProductDetails(input.name, input.hints);
+      await db.logActivity({ userId: ctx.user.id, type: "product_ai_generated", detail: `AI generated details for product: ${input.name}${details.foundOnWeb ? " (web research found)" : " (inferred from name)"}` });
+      return details;
+    }),
   }),
 
   /* ---------- Feature 2: Lead discovery ---------- */

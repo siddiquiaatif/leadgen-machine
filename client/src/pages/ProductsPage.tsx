@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { PageHeader, EmptyState } from "@/components/leadline/SwissBits";
@@ -14,7 +14,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import type { Product } from "../../../drizzle/schema";
 
 interface ProductForm {
@@ -67,12 +67,50 @@ export default function ProductsPage() {
     },
     onError: e => toast.error(e.message),
   });
+  const generateMutation = trpc.leadgen.products.generateDetails.useMutation({
+    onSuccess: details => {
+      setForm(f => ({
+        ...f,
+        description: details.description,
+        valueProposition: details.valueProposition,
+        icpIndustry: details.icpIndustry,
+        icpCompanySize: details.icpCompanySize,
+        icpJobTitles: details.icpJobTitles,
+        icpGeography: details.icpGeography,
+      }));
+      toast.success(
+        details.foundOnWeb
+          ? "Details generated from web research — review and adjust before saving"
+          : "No public info found — details inferred from the name; review before saving",
+      );
+    },
+    onError: e => toast.error(`AI generation failed: ${e.message}`),
+  });
+
+  const generateWithAI = () => {
+    if (!form.name.trim()) {
+      toast.error("Enter a product name first");
+      return;
+    }
+    const hints = [form.description.trim(), form.valueProposition.trim()].filter(Boolean).join(". ");
+    generateMutation.mutate({ name: form.name.trim(), hints: hints || undefined });
+  };
 
   const openCreate = () => {
     setEditing(null);
     setForm(emptyForm);
     setDialogOpen(true);
   };
+
+  // Deep-link: /products?new=1 opens the create dialog
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") === "1") {
+      setEditing(null);
+      setForm(emptyForm);
+      setDialogOpen(true);
+    }
+  }, []);
 
   const openEdit = (p: Product) => {
     setEditing(p);
@@ -204,7 +242,30 @@ export default function ProductsPage() {
           <div className="space-y-4">
             <div className="space-y-1.5">
               <Label className="font-mono-label text-[10px]">Product name *</Label>
-              <Input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. LoadGo" />
+              <div className="flex gap-2">
+                <Input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. LoadGo" className="flex-1" />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={generateWithAI}
+                  disabled={!form.name.trim() || generateMutation.isPending}
+                  className="font-mono-label text-[10px] shrink-0"
+                  title="Research this product name on the web and auto-fill the fields below"
+                >
+                  <Sparkles className="h-3.5 w-3.5 mr-1" />
+                  {generateMutation.isPending ? "Researching…" : "Generate with AI"}
+                </Button>
+              </div>
+              {generateMutation.isPending ? (
+                <p className="text-[11px] text-muted-foreground animate-pulse">
+                  Searching the web for “{form.name.trim()}” and drafting details — this takes ~20–40 seconds…
+                </p>
+              ) : null}
+              {generateMutation.data?.researchSummary && !generateMutation.isPending ? (
+                <p className="text-[11px] text-muted-foreground border border-border p-2 mt-1 max-h-24 overflow-y-auto">
+                  {generateMutation.data.researchSummary.replace(/^(FOUND|NOT_FOUND):\s*/i, "")}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <Label className="font-mono-label text-[10px]">Description <span className="text-muted-foreground normal-case">(optional)</span></Label>

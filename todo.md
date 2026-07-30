@@ -157,3 +157,10 @@
 - [x] Contact details: discovered phone number was hidden — leads table now shows phone and email under the Contact column (clickable tel:/mailto: links); lead detail Contact details phone/email/LinkedIn/website are now clickable links with proper wrapping
 - [x] Mobile: phone number surfaces under the Company cell on small screens where the Contact column is hidden (verified at 375px viewport)
 - [x] Bug: product insert fails on live site (RydLoad) — root cause: ICP columns too narrow (icpCompanySize varchar(100)) for long values; widened icpIndustry/icpCompanySize/icpGeography to TEXT in schema + live DB, migration generated, insert replay verified
+
+## Feature 24: Generate with AI (product auto-fill)
+- [x] Backend: products.generateDetails procedure — researches product name (web-grounded LLM via web_search builtin tool, verified live against rydload.com) and returns description, valueProposition, icpIndustry, icpCompanySize, icpJobTitles, icpGeography + researchSummary/foundOnWeb
+- [x] Frontend: "Generate with AI" button in product dialog (enabled when name entered), loading state with progress hint, fills description/value-prop/ICP fields with the generated values (intentional overwrite — any user-typed description/value-prop is first passed as hints so it informs the result; name never touched), shows research summary; toast prompts user to review before saving
+- [x] Tests: vitest coverage for generateProductDetails (web-found, not-found, research-failure fallback, hints propagation) — 68 tests passing overall
+- [x] Deep-link: /products?new=1 opens the create dialog
+- [x] Hardened JSON parsing with friendly retry error message
