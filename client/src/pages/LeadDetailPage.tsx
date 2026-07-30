@@ -15,9 +15,29 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Calendar, Mail, MessageSquare, Send, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, Calendar, Mail, MessageSquare, Search, Send, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
+
+type EnrichedContact = {
+  emails: { value: string; source: string }[];
+  phones: { value: string; source: string }[];
+  management: { name: string; title: string; source: string }[];
+  summary: string;
+  foundOnWeb: boolean;
+  enrichedAt: string;
+};
+
+function parseEnrichment(raw: string | null | undefined): EnrichedContact | null {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw);
+    if (p && Array.isArray(p.emails) && Array.isArray(p.phones) && Array.isArray(p.management)) return p as EnrichedContact;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function OutreachEditor({ msg, onInvalidate }: { msg: OutreachMessage; onInvalidate: () => void }) {
   const [subject, setSubject] = useState(msg.subject ?? "");
@@ -159,6 +179,16 @@ export default function LeadDetailPage() {
     onSuccess: () => { utils.leadgen.leads.list.invalidate(); toast.success("Lead deleted"); setLocation("/leads"); },
     onError: e => toast.error(e.message),
   });
+  const enrichMutation = trpc.leadgen.enrichment.run.useMutation({
+    onSuccess: r => {
+      invalidateAll();
+      const total = r.emails + r.phones + r.management;
+      toast.success(total > 0
+        ? `Contact research done — ${r.emails} email(s), ${r.phones} phone(s), ${r.management} decision-maker(s) found`
+        : "Research finished — no verified contact details found on the web");
+    },
+    onError: e => { invalidateAll(); toast.error(e.message); },
+  });
 
   if (isLoading) {
     return (
@@ -179,6 +209,8 @@ export default function LeadDetailPage() {
   }
 
   const researched = lead.researchStatus === "done";
+  const enrichment = parseEnrichment(lead.contactEnrichment);
+  const enriching = enrichMutation.isPending || lead.enrichmentStatus === "enriching";
 
   return (
     <div className="container py-6">
@@ -223,7 +255,17 @@ export default function LeadDetailPage() {
         {/* Left column — contact + research */}
         <div className="space-y-6">
           <div className="border border-border p-4">
-            <p className="font-mono-label text-[10px] text-muted-foreground mb-3">Contact details</p>
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono-label text-[10px] text-muted-foreground">Contact details</p>
+              <Button
+                size="sm" variant="outline" className="font-mono-label text-[10px]"
+                disabled={enriching}
+                onClick={() => enrichMutation.mutate({ leadId: lead.id })}
+              >
+                <Search className="h-3 w-3 mr-1" />
+                {enriching ? "Researching…" : enrichment ? "Re-run search" : "Find Contact Info"}
+              </Button>
+            </div>
             <dl className="space-y-2 text-sm">
               {[
                 ["Email", lead.email],
@@ -250,6 +292,80 @@ export default function LeadDetailPage() {
               <div className="mt-3 pt-3 border-t border-border">
                 <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Source</p>
                 <p className="text-xs text-muted-foreground break-words">{lead.sourceDetail}</p>
+              </div>
+            )}
+
+            {enriching && (
+              <div className="mt-3 pt-3 border-t border-border">
+                <p className="text-xs text-muted-foreground animate-pulse">
+                  Deep-searching the web for verified emails, phone numbers, and decision-makers… this can take up to a minute.
+                </p>
+              </div>
+            )}
+            {!enriching && lead.enrichmentStatus === "failed" && !enrichment && (
+              <div className="mt-3 pt-3 border-t border-border">
+                <p className="text-xs text-primary">Contact research failed — try again.</p>
+              </div>
+            )}
+            {!enriching && enrichment && (
+              <div className="mt-3 pt-3 border-t border-border space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="font-mono-label text-[9px] text-muted-foreground">Web research findings</p>
+                  <span className="font-mono-label text-[8px] text-muted-foreground">
+                    {new Date(enrichment.enrichedAt).toLocaleString()}
+                  </span>
+                </div>
+                {enrichment.emails.length === 0 && enrichment.phones.length === 0 && enrichment.management.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No complete, verified contact details were found publicly. Masked or partial data (e.g. numbers ending in XXXXXX) is never saved.
+                  </p>
+                ) : (
+                  <>
+                    {enrichment.emails.length > 0 && (
+                      <div>
+                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Verified emails</p>
+                        <ul className="space-y-1">
+                          {enrichment.emails.map((e, i) => (
+                            <li key={i} className="text-xs break-all">
+                              <a href={`mailto:${e.value}`} className="hover:text-primary transition-colors">{e.value}</a>
+                              {e.source && <span className="text-muted-foreground"> — {e.source}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {enrichment.phones.length > 0 && (
+                      <div>
+                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Verified phones</p>
+                        <ul className="space-y-1">
+                          {enrichment.phones.map((p, i) => (
+                            <li key={i} className="text-xs break-all">
+                              <a href={`tel:${p.value.replace(/[^+\d]/g, "")}`} className="hover:text-primary transition-colors">{p.value}</a>
+                              {p.source && <span className="text-muted-foreground"> — {p.source}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {enrichment.management.length > 0 && (
+                      <div>
+                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Management & decision-makers</p>
+                        <ul className="space-y-1">
+                          {enrichment.management.map((m, i) => (
+                            <li key={i} className="text-xs break-words">
+                              <span className="font-medium">{m.name}</span>
+                              {m.title && <span className="text-muted-foreground"> — {m.title}</span>}
+                              {m.source && <span className="text-muted-foreground"> ({m.source})</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                )}
+                {enrichment.summary && (
+                  <p className="text-xs text-muted-foreground leading-relaxed">{enrichment.summary}</p>
+                )}
               </div>
             )}
           </div>

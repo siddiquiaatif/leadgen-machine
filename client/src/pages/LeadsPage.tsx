@@ -34,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Download, ListChecks, Plus, Search, Send, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
+import { Download, ListChecks, Plus, Search, SearchCheck, Send, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
 
 /** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
 export function extractRating(sourceDetail: string | null | undefined): number | null {
@@ -189,6 +189,14 @@ export default function LeadsPage() {
     },
     onError: e => toast.error(e.message),
   });
+  const bulkEnrichMutation = trpc.leadgen.enrichment.runBulk.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`Contact info researched for ${r.done} lead${r.done === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed` : ""}`);
+      setSelectedIds(new Set());
+    },
+    onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
+  });
 
   const filtered = useMemo(() => {
     let list = leads ?? [];
@@ -253,7 +261,7 @@ export default function LeadsPage() {
       return next;
     });
   };
-  const bulkBusy = bulkResearchMutation.isPending || bulkSequenceMutation.isPending || bulkMoveStageMutation.isPending || bulkRemoveMutation.isPending;
+  const bulkBusy = bulkResearchMutation.isPending || bulkSequenceMutation.isPending || bulkMoveStageMutation.isPending || bulkRemoveMutation.isPending || bulkEnrichMutation.isPending;
 
   const handleExportSelected = () => {
     if (selCount === 0) return;
@@ -478,6 +486,17 @@ export default function LeadsPage() {
           >
             <Send className="h-3 w-3 mr-1" />
             {bulkSequenceMutation.isPending ? "Starting…" : `Start sequence (${selCount})`}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy || selCount > 8}
+            title={selCount > 8 ? "Max 8 leads per contact research batch — deep web research takes time" : undefined}
+            onClick={() => bulkEnrichMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+          >
+            <SearchCheck className="h-3 w-3 mr-1" />
+            {bulkEnrichMutation.isPending ? "Finding contacts…" : `Find contacts (${selCount})`}
           </Button>
           <Button
             size="sm"

@@ -162,6 +162,14 @@
 - [x] Gap fix: frontend inline validation — helper text turns destructive red with a friendly message when any comma-separated term exceeds 140 chars
 - [x] Gap fix: regression tests for overlong single terms proving no Places query exceeds 300 chars (77 tests total pass)
 
+## Feature 25: Find Contact Info deep enrichment
+- [x] Backend: contactEnrichment engine — web-grounded LLM deep research (web_search builtin tool, same pattern as generateProductDetails in aiEngine.ts) fetching emails, phone numbers, management/decision-maker names+titles for a lead's company
+- [x] Backend: strict validation — reject masked/partial data (e.g. "+91 9172-XXXXXX", "xxx@", asterisks, "hidden"), validate email format and phone plausibility (digits count), never save junk
+- [x] Backend: enrichment.run / enrichment.runBulk procedures — fills only empty fields (never overwrites user-entered data), stores full findings JSON in contactEnrichment, logs contact_enriched activity
+- [x] Frontend: "Find Contact Info" button on lead detail page showing found emails/phones/management with sources + timestamp, loading and failed states
+- [x] Frontend: bulk "Find Contacts" action in the leads bulk action bar (max 8 per batch)
+- [x] Vitest coverage: masked-data rejection, email/phone/name validation, sanitize dedupe/caps, no-overwrite behavior (89 tests passing overall)
+
 ## Feature 24: Generate with AI (product auto-fill)
 - [x] Backend: products.generateDetails procedure — researches product name (web-grounded LLM via web_search builtin tool, verified live against rydload.com) and returns description, valueProposition, icpIndustry, icpCompanySize, icpJobTitles, icpGeography + researchSummary/foundOnWeb
 - [x] Frontend: "Generate with AI" button in product dialog (enabled when name entered), loading state with progress hint, fills description/value-prop/ICP fields with the generated values (intentional overwrite — any user-typed description/value-prop is first passed as hints so it informs the result; name never touched), shows research summary; toast prompts user to review before saving

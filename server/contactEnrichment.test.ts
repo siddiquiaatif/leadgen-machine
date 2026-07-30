@@ -1,0 +1,189 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, type EnrichedContact } from "./contactEnrichment";
+
+describe("isValidEmail", () => {
+  it("accepts complete real-looking emails", () => {
+    expect(isValidEmail("info@rydload.com")).toBe(true);
+    expect(isValidEmail("sales.team@growmax-india.co.in")).toBe(true);
+    expect(isValidEmail("  owner@company-name.io ")).toBe(true);
+  });
+
+  it("rejects masked or hidden emails", () => {
+    expect(isValidEmail("inf***@rydload.com")).toBe(false);
+    expect(isValidEmail("xxxx@gmail.com")).toBe(false);
+    expect(isValidEmail("hidden@justdial.com (hidden)")).toBe(false);
+    expect(isValidEmail("not available")).toBe(false);
+  });
+
+  it("rejects malformed and placeholder emails", () => {
+    expect(isValidEmail("")).toBe(false);
+    expect(isValidEmail("no-at-sign.com")).toBe(false);
+    expect(isValidEmail("someone@")).toBe(false);
+    expect(isValidEmail("email@example.com")).toBe(false);
+    expect(isValidEmail("contact@yourdomain.com")).toBe(false);
+  });
+});
+
+describe("isValidPhone", () => {
+  it("accepts complete phone numbers", () => {
+    expect(isValidPhone("+91 91720 45678")).toBe(true);
+    expect(isValidPhone("022-2673-4455")).toBe(true);
+    expect(isValidPhone("+1 (415) 555-2671")).toBe(true);
+  });
+
+  it("rejects masked numbers like +91 9172-XXXXXX", () => {
+    expect(isValidPhone("+91 9172-XXXXXX")).toBe(false);
+    expect(isValidPhone("98XXXXXX21")).toBe(false);
+    expect(isValidPhone("+91 91720 ****56")).toBe(false);
+    expect(isValidPhone("hidden")).toBe(false);
+  });
+
+  it("rejects incomplete or placeholder numbers", () => {
+    expect(isValidPhone("12345")).toBe(false); // too few digits
+    expect(isValidPhone("+91 12345678901234567")).toBe(false); // too many digits
+    expect(isValidPhone("0000000000")).toBe(false); // repeated digit
+    expect(isValidPhone("9999999999")).toBe(false);
+    expect(isValidPhone("1234567890")).toBe(false);
+    expect(isValidPhone("call us")).toBe(false);
+  });
+});
+
+describe("isValidName", () => {
+  it("accepts real person names", () => {
+    expect(isValidName("Ravi Sharma")).toBe(true);
+    expect(isValidName("Anita D'Souza")).toBe(true);
+  });
+
+  it("rejects masked, placeholder, or bare-title names", () => {
+    expect(isValidName("XXXX")).toBe(false);
+    expect(isValidName("Mr.")).toBe(false);
+    expect(isValidName("unknown")).toBe(false);
+    expect(isValidName("N/A")).toBe(false);
+    expect(isValidName("")).toBe(false);
+  });
+});
+
+describe("sanitizeEnrichment", () => {
+  it("drops masked entries and deduplicates", () => {
+    const out = sanitizeEnrichment(
+      {
+        emails: [
+          { value: "info@rydload.com", source: "official site" },
+          { value: "INFO@rydload.com", source: "duplicate" },
+          { value: "sa***@rydload.com", source: "justdial (masked)" },
+        ],
+        phones: [
+          { value: "+91 91720 45678", source: "IndiaMART" },
+          { value: "+91-91720-45678", source: "same digits duplicate" },
+          { value: "+91 9172-XXXXXX", source: "masked listing" },
+        ],
+        management: [
+          { name: "Ravi Sharma", title: "Founder", source: "LinkedIn" },
+          { name: "ravi sharma", title: "Founder", source: "dup" },
+          { name: "XXXX", title: "Director", source: "masked" },
+        ],
+        summary: "Found via official site and IndiaMART.",
+      },
+      true,
+    );
+    expect(out.emails).toHaveLength(1);
+    expect(out.emails[0].value).toBe("info@rydload.com");
+    expect(out.phones).toHaveLength(1);
+    expect(out.phones[0].value).toBe("+91 91720 45678");
+    expect(out.management).toHaveLength(1);
+    expect(out.management[0].name).toBe("Ravi Sharma");
+    expect(out.foundOnWeb).toBe(true);
+    expect(out.enrichedAt).toBeGreaterThan(0);
+  });
+
+  it("caps list sizes and handles missing arrays", () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ value: `person${i}@realco${i}.com`, source: "site" }));
+    const out = sanitizeEnrichment({ emails: many, phones: undefined as never, management: undefined as never, summary: "" }, false);
+    expect(out.emails.length).toBeLessThanOrEqual(8);
+    expect(out.phones).toEqual([]);
+    expect(out.management).toEqual([]);
+    expect(out.foundOnWeb).toBe(false);
+  });
+});
+
+/* ---------- enrichment.run: no-overwrite behavior ---------- */
+
+const enriched: EnrichedContact = {
+  emails: [{ value: "found@company.com", source: "official site" }],
+  phones: [{ value: "+91 98765 43210", source: "IndiaMART" }],
+  management: [{ name: "Ravi Sharma", title: "Director", source: "Zauba Corp" }],
+  summary: "Found contact details.",
+  foundOnWeb: true,
+  enrichedAt: Date.now(),
+};
+
+vi.mock("./contactEnrichment", async importOriginal => {
+  const actual = await importOriginal<typeof import("./contactEnrichment")>();
+  return { ...actual, enrichLeadContacts: vi.fn(async () => enriched) };
+});
+
+const { updateLead, logActivity, getLead } = vi.hoisted(() => ({
+  updateLead: vi.fn(async () => ({})),
+  logActivity: vi.fn(async () => ({})),
+  getLead: vi.fn(),
+}));
+
+vi.mock("./db", async importOriginal => {
+  const actual = await importOriginal<typeof import("./db")>();
+  return { ...actual, updateLead, logActivity, getLead };
+});
+
+function makeLead(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 1, userId: 7, companyName: "Acme Traders", contactName: null, jobTitle: null,
+    email: null, phone: null, linkedinUrl: null, website: null, industry: null,
+    companySize: null, location: null, source: "manual", sourceDetail: null,
+    researchStatus: "pending", enrichmentStatus: "none", contactEnrichment: null,
+    ...overrides,
+  };
+}
+
+describe("enrichment.run no-overwrite behavior", () => {
+  beforeEach(() => {
+    updateLead.mockClear();
+    logActivity.mockClear();
+    getLead.mockReset();
+  });
+
+  async function runFor(lead: ReturnType<typeof makeLead>) {
+    getLead.mockResolvedValue(lead);
+    const { appRouter } = await import("./routers");
+    const caller = appRouter.createCaller({
+      user: { id: lead.userId, openId: "u", role: "user" },
+      req: {} as never,
+      res: {} as never,
+    } as never);
+    return caller.leadgen.enrichment.run({ leadId: lead.id });
+  }
+
+  it("fills empty contact fields from enrichment results", async () => {
+    const r = await runFor(makeLead());
+    expect(r.ok).toBe(true);
+    const finalUpdate = updateLead.mock.calls.at(-1) as unknown[];
+    const updates = finalUpdate[2] as Record<string, unknown>;
+    expect(updates.email).toBe("found@company.com");
+    expect(updates.phone).toBe("+91 98765 43210");
+    expect(updates.contactName).toBe("Ravi Sharma");
+    expect(updates.jobTitle).toBe("Director");
+    expect(updates.enrichmentStatus).toBe("done");
+    expect(typeof updates.contactEnrichment).toBe("string");
+    expect(logActivity).toHaveBeenCalledWith(expect.objectContaining({ type: "contact_enriched" }));
+  });
+
+  it("never overwrites existing contact data", async () => {
+    await runFor(makeLead({ email: "existing@user-entered.com", phone: "+91 11111 22222", contactName: "Existing Person", jobTitle: "Owner" }));
+    const finalUpdate = updateLead.mock.calls.at(-1) as unknown[];
+    const updates = finalUpdate[2] as Record<string, unknown>;
+    expect(updates.email).toBeUndefined();
+    expect(updates.phone).toBeUndefined();
+    expect(updates.contactName).toBeUndefined();
+    expect(updates.jobTitle).toBeUndefined();
+    expect(updates.enrichmentStatus).toBe("done");
+    expect(typeof updates.contactEnrichment).toBe("string");
+  });
+});

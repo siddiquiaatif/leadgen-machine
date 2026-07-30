@@ -67,6 +67,9 @@ export const leads = mysqlTable("leads", {
   companyBackground: text("companyBackground"),
   painPoints: text("painPoints"),
   icpRelevance: text("icpRelevance"),
+  // Contact enrichment (Find Contact Info) — JSON payload with emails/phones/management/sources
+  contactEnrichment: text("contactEnrichment"),
+  enrichmentStatus: mysqlEnum("enrichmentStatus", ["none", "enriching", "done", "failed"]).default("none").notNull(),
   // AI scoring — labels exactly: Hot, Warm, Cold
   scoreLabel: mysqlEnum("scoreLabel", ["hot", "warm", "cold"]),
   scoreValue: int("scoreValue"),

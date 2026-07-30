@@ -6,6 +6,7 @@ import { notifyOwner } from "./_core/notification";
 import { protectedProcedure, router } from "./_core/trpc";
 import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
 import { bulkRouter, inboxRouter, templatesRouter } from "./inboxTemplatesRouter";
+import { enrichLeadContacts, type EnrichedContact } from "./contactEnrichment";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -54,6 +55,33 @@ async function runResearchAndScore(userId: number, leadId: number) {
     return { ok: true as const, leadId, score: r.scoreLabel, value: r.scoreValue };
   } catch (err) {
     await db.updateLead(leadId, userId, { researchStatus: "failed" });
+    throw err;
+  }
+}
+
+/** Deep contact enrichment for one lead. Fills only empty contact fields; never overwrites existing data. */
+async function runContactEnrichment(userId: number, leadId: number) {
+  const lead = await requireLead(leadId, userId);
+  await db.updateLead(leadId, userId, { enrichmentStatus: "enriching" });
+  try {
+    const result: EnrichedContact = await enrichLeadContacts(lead);
+    const updates: Record<string, unknown> = {
+      enrichmentStatus: "done",
+      contactEnrichment: JSON.stringify(result),
+    };
+    // Fill only empty fields — never overwrite user/existing data
+    if (!lead.email && result.emails[0]) updates.email = result.emails[0].value;
+    if (!lead.phone && result.phones[0]) updates.phone = result.phones[0].value;
+    if (!lead.contactName && result.management[0]) {
+      updates.contactName = result.management[0].name;
+      if (!lead.jobTitle && result.management[0].title) updates.jobTitle = result.management[0].title;
+    }
+    await db.updateLead(leadId, userId, updates);
+    const counts = `${result.emails.length} email(s), ${result.phones.length} phone(s), ${result.management.length} people`;
+    await db.logActivity({ userId, leadId, type: "contact_enriched", detail: `Contact info researched for ${lead.companyName}: ${counts}` });
+    return { ok: true as const, leadId, emails: result.emails.length, phones: result.phones.length, management: result.management.length };
+  } catch (err) {
+    await db.updateLead(leadId, userId, { enrichmentStatus: "failed" });
     throw err;
   }
 }
@@ -347,6 +375,24 @@ export const leadgenRouter = router({
         }
       }
       return { done, remaining: pending.length - targets.length };
+    }),
+  }),
+
+  /* ---------- Feature 25: Find Contact Info deep enrichment ---------- */
+  enrichment: router({
+    run: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(({ ctx, input }) => runContactEnrichment(ctx.user.id, input.leadId)),
+    runBulk: protectedProcedure.input(z.object({ leadIds: z.array(z.number()).min(1).max(8) })).mutation(async ({ ctx, input }) => {
+      let done = 0;
+      const failed: number[] = [];
+      for (const leadId of input.leadIds) {
+        try {
+          await runContactEnrichment(ctx.user.id, leadId);
+          done++;
+        } catch {
+          failed.push(leadId);
+        }
+      }
+      return { done, failed };
     }),
   }),
 
