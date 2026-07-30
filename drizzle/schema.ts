@@ -32,10 +32,10 @@ export const products = mysqlTable("products", {
   name: varchar("name", { length: 255 }).notNull(),
   description: text("description"),
   valueProposition: text("valueProposition"),
-  icpIndustry: varchar("icpIndustry", { length: 255 }),
-  icpCompanySize: varchar("icpCompanySize", { length: 100 }),
+  icpIndustry: text("icpIndustry"),
+  icpCompanySize: text("icpCompanySize"),
   icpJobTitles: text("icpJobTitles"),
-  icpGeography: varchar("icpGeography", { length: 255 }),
+  icpGeography: text("icpGeography"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });

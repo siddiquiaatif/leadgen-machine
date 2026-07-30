@@ -156,3 +156,4 @@
 ## Bug fixes
 - [x] Contact details: discovered phone number was hidden — leads table now shows phone and email under the Contact column (clickable tel:/mailto: links); lead detail Contact details phone/email/LinkedIn/website are now clickable links with proper wrapping
 - [x] Mobile: phone number surfaces under the Company cell on small screens where the Contact column is hidden (verified at 375px viewport)
+- [x] Bug: product insert fails on live site (RydLoad) — root cause: ICP columns too narrow (icpCompanySize varchar(100)) for long values; widened icpIndustry/icpCompanySize/icpGeography to TEXT in schema + live DB, migration generated, insert replay verified
