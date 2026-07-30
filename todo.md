@@ -145,3 +145,10 @@
 - [x] templates.preview accepts optional productId — sample preview uses the selected product's real name and value proposition
 - [x] TemplatesPage passes the selected product scope to the preview query
 - [x] Dedicated vitest coverage for inbox.list sentiment filter + sentimentCounts (server/sentimentFilter.test.ts; 60 tests passing overall)
+
+## Feature 23: Optional Product Basics
+- [x] Make Description and Value Proposition optional in Add/Edit Product form (only Name required; labels show "(optional)")
+- [x] Relax backend product create/update validation (backend already optional; frontend now normalizes empty fields to undefined so DB stores null)
+- [x] Ensure AI research/outreach/template rendering handles products with missing description/value prop gracefully (verified: aiEngine and templateEngine filter empty fields)
+- [x] Vitest coverage for creating a product with name only (server/productOptionalFields.test.ts; 62 tests passing overall)
+- [x] Vitest coverage proving template rendering outputs no null/undefined for name-only products and no-product leads (64 tests passing overall)

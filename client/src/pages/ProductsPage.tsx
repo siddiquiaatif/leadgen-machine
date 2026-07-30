@@ -93,10 +93,20 @@ export default function ProductsPage() {
       toast.error("Product name is required");
       return;
     }
+    // Only name is required; normalize empty optional fields to undefined
+    const payload = {
+      name: form.name.trim(),
+      description: form.description.trim() || undefined,
+      valueProposition: form.valueProposition.trim() || undefined,
+      icpIndustry: form.icpIndustry.trim() || undefined,
+      icpCompanySize: form.icpCompanySize.trim() || undefined,
+      icpJobTitles: form.icpJobTitles.trim() || undefined,
+      icpGeography: form.icpGeography.trim() || undefined,
+    };
     if (editing) {
-      updateMutation.mutate({ id: editing.id, ...form });
+      updateMutation.mutate({ id: editing.id, ...payload });
     } else {
-      createMutation.mutate(form);
+      createMutation.mutate(payload);
     }
   };
 
@@ -197,15 +207,15 @@ export default function ProductsPage() {
               <Input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. LoadGo" />
             </div>
             <div className="space-y-1.5">
-              <Label className="font-mono-label text-[10px]">Description</Label>
+              <Label className="font-mono-label text-[10px]">Description <span className="text-muted-foreground normal-case">(optional)</span></Label>
               <Textarea rows={2} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} placeholder="What the product does" />
             </div>
             <div className="space-y-1.5">
-              <Label className="font-mono-label text-[10px]">Value proposition</Label>
+              <Label className="font-mono-label text-[10px]">Value proposition <span className="text-muted-foreground normal-case">(optional)</span></Label>
               <Textarea rows={2} value={form.valueProposition} onChange={e => setForm(f => ({ ...f, valueProposition: e.target.value }))} placeholder="Why customers buy it" />
             </div>
             <div className="swiss-rule" />
-            <p className="font-mono-label text-[10px] text-muted-foreground">Ideal customer profile</p>
+            <p className="font-mono-label text-[10px] text-muted-foreground">Ideal customer profile (optional — improves AI targeting)</p>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="font-mono-label text-[10px]">Industry</Label>
