@@ -201,11 +201,13 @@
 - [x] Tests: non-destructive/additive router behaviour — fast return + extracting status, verified block stored, existing enrichment JSON untouched, user-entered contacts never overwritten, failure path, bulk start (server/verifiedExtractRouter.test.ts — 116 tests passing overall)
 
 ## Feature 28: CSV/Excel import of company names with auto-research (Option A)
-- [ ] Upload UI on Leads page accepting .csv/.xlsx containing company names (single column or auto-detected company column)
-- [ ] Parse file server-side, dedup against existing leads, create leads immediately with source=csv_import
-- [ ] Background batch research queue: auto-runs enrichment for imported leads in small batches with rate limiting, safe for a few hundred rows
-- [ ] Progress tracking: import job status (queued/researching/done counts) visible in UI; leads table shows researching state
-- [ ] Tests: file parsing (csv + xlsx, header/no-header, messy rows), dedup, queue batching
+- [x] Upload UI on Leads page accepting .csv/.xlsx containing company names (single column or auto-detected company column) — drag-drop dialog with preview, detected column, dedupe counts, auto-research toggle
+- [x] Parse file server-side (server/companyFileParser.ts — CSV with comma/semicolon/tab delimiters, quoted fields, BOM, headerless detection; XLSX via `xlsx`), dedup in-file and against existing leads, create leads immediately with source=csv_import
+- [x] Background batch research queue (server/importQueue.ts): BATCH_SIZE=3 leads per drain with delay, in-flight guard, Heartbeat cron POST /api/scheduled/importResearch + opportunistic drain while the user watches progress
+- [x] Progress tracking: import_jobs table + imports.status procedure; dialog shows percent bar with total/researched/pending/failed and can be closed while work continues
+- [x] Owner notification + activity log when an import's auto-research finishes
+- [x] Tests: file parsing (csv + xlsx, header/no-header, messy rows, quoted, delimiters, caps), dedupe key normalisation, queue batching/failure/concurrency, cron auth (server/companyImport.test.ts — 144 tests passing overall)
+- [ ] Provision the Heartbeat cron for /api/scheduled/importResearch (requires the site to be published first)
 
 ## Feature 24: Generate with AI (product auto-fill)
 

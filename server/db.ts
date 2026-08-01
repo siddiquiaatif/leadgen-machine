@@ -9,6 +9,7 @@ import {
   InsertActivity, activities,
   appSettings,
 } from "../drizzle/schema";
+import { InsertImportJob, importJobs } from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -177,6 +178,74 @@ export async function listUnresearchedLeads(userId: number, productId: number) {
     eq(leads.productId, productId),
     inArray(leads.researchStatus, ["pending", "failed"]),
   ));
+}
+
+/* ---------- Import jobs (Feature 28) ---------- */
+export async function createImportJob(data: InsertImportJob) {
+  const db = await requireDb();
+  const [res] = await db.insert(importJobs).values(data);
+  return res.insertId;
+}
+
+export async function updateImportJob(id: number, data: Partial<InsertImportJob>) {
+  const db = await requireDb();
+  await db.update(importJobs).set(data).where(eq(importJobs.id, id));
+}
+
+export async function getImportJob(id: number, userId: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(importJobs)
+    .where(and(eq(importJobs.id, id), eq(importJobs.userId, userId))).limit(1);
+  return rows[0];
+}
+
+export async function listImportJobs(userId: number, productId?: number, limit = 20) {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(importJobs.userId, userId), eq(importJobs.productId, productId))
+    : eq(importJobs.userId, userId);
+  return db.select().from(importJobs).where(cond).orderBy(desc(importJobs.createdAt)).limit(limit);
+}
+
+/** Jobs whose automatic research queue still has work to do (all users). */
+export async function listActiveImportJobs(limit = 25) {
+  const db = await requireDb();
+  return db.select().from(importJobs)
+    .where(and(inArray(importJobs.status, ["queued", "researching"]), eq(importJobs.autoResearch, 1)))
+    .orderBy(importJobs.createdAt)
+    .limit(limit);
+}
+
+/** Existing company names for a product — used to skip duplicates on import. */
+export async function listCompanyNamesForProduct(userId: number, productId: number) {
+  const db = await requireDb();
+  const rows = await db.select({ companyName: leads.companyName }).from(leads)
+    .where(and(eq(leads.userId, userId), eq(leads.productId, productId)));
+  return rows.map(r => r.companyName);
+}
+
+/** Leads belonging to an import job that still need research, oldest first. */
+export async function listImportJobPendingLeads(importJobId: number, limit: number) {
+  const db = await requireDb();
+  return db.select().from(leads)
+    .where(and(eq(leads.importJobId, importJobId), inArray(leads.researchStatus, ["pending"])))
+    .orderBy(leads.id)
+    .limit(limit);
+}
+
+/** Progress counters for an import job's research queue. */
+export async function getImportJobProgress(importJobId: number) {
+  const db = await requireDb();
+  const rows = await db.select({ researchStatus: leads.researchStatus }).from(leads)
+    .where(eq(leads.importJobId, importJobId));
+  let pending = 0, researching = 0, done = 0, failed = 0;
+  for (const r of rows) {
+    if (r.researchStatus === "pending") pending++;
+    else if (r.researchStatus === "researching") researching++;
+    else if (r.researchStatus === "done") done++;
+    else if (r.researchStatus === "failed") failed++;
+  }
+  return { total: rows.length, pending, researching, done, failed };
 }
 
 /* ---------- Outreach messages ---------- */

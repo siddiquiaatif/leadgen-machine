@@ -1,0 +1,156 @@
+import type { Request, Response } from "express";
+import * as db from "./db";
+import { sdk } from "./_core/sdk";
+import { notifyOwner } from "./_core/notification";
+import { runResearchAndScore } from "./leadgenRouter";
+
+/**
+ * Feature 28 — background auto-research queue for bulk company imports.
+ *
+ * Imports create leads immediately (fast, synchronous) and leave them with
+ * `researchStatus = "pending"`. This module drains that backlog in small,
+ * rate-limited batches so a few hundred rows can be processed without ever
+ * exceeding a single request's time budget.
+ *
+ * It is driven by two triggers, both idempotent:
+ *   - the Heartbeat cron POST /api/scheduled/importResearch (steady drip)
+ *   - the frontend polling importJobs.status (opportunistic drain while the
+ *     user is watching the progress bar)
+ */
+
+/** Leads researched per drain call. Kept small: each lead is a web-grounded LLM call. */
+export const BATCH_SIZE = 3;
+/** Pause between leads inside a batch, to stay friendly to the upstream LLM API. */
+export const BATCH_DELAY_MS = 400;
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/** Guard so concurrent pollers don't double-process the same job. */
+const inFlight = new Set<number>();
+
+export interface DrainResult {
+  jobId: number;
+  researched: number;
+  failed: number;
+  remaining: number;
+  status: "queued" | "researching" | "done" | "failed" | "importing";
+  skipped?: "busy" | "not-queued";
+}
+
+/**
+ * Research up to `batchSize` pending leads of one import job, then refresh the
+ * job's counters. Safe to call repeatedly; returns immediately when the job is
+ * already finished or another drain is in flight.
+ */
+export async function drainImportJob(jobId: number, userId: number, batchSize = BATCH_SIZE): Promise<DrainResult> {
+  const job = await db.getImportJob(jobId, userId);
+  if (!job) throw new Error(`Import job ${jobId} not found`);
+
+  if (job.status === "done" || job.status === "failed" || job.autoResearch === 0) {
+    const p = await db.getImportJobProgress(jobId);
+    return { jobId, researched: 0, failed: 0, remaining: p.pending, status: job.status, skipped: "not-queued" };
+  }
+
+  if (inFlight.has(jobId)) {
+    const p = await db.getImportJobProgress(jobId);
+    return { jobId, researched: 0, failed: 0, remaining: p.pending, status: job.status, skipped: "busy" };
+  }
+
+  inFlight.add(jobId);
+  let researched = 0;
+  let failed = 0;
+  try {
+    const batch = await db.listImportJobPendingLeads(jobId, batchSize);
+    if (batch.length > 0 && job.status === "queued") {
+      await db.updateImportJob(jobId, { status: "researching" });
+    }
+
+    for (const lead of batch) {
+      try {
+        await runResearchAndScore(userId, lead.id);
+        researched++;
+      } catch {
+        failed++;
+        // runResearchAndScore already marked the lead as failed; keep going.
+      }
+      if (BATCH_DELAY_MS > 0) await sleep(BATCH_DELAY_MS);
+    }
+
+    const progress = await db.getImportJobProgress(jobId);
+    const finished = progress.pending === 0 && progress.researching === 0;
+    await db.updateImportJob(jobId, {
+      researchedCount: progress.done,
+      failedCount: progress.failed,
+      lastBatchAt: new Date(),
+      status: finished ? "done" : "researching",
+      ...(finished ? { finishedAt: new Date() } : {}),
+    });
+
+    if (finished && progress.total > 0) {
+      notifyOwner({
+        title: `Import research complete — ${job.filename}`,
+        content: `${progress.done} of ${progress.total} imported companies were researched and scored${progress.failed > 0 ? `, ${progress.failed} failed` : ""}.`,
+      }).catch(() => {});
+      await db.logActivity({
+        userId,
+        type: "import_research_done",
+        detail: `Auto-research finished for ${job.filename}: ${progress.done} researched${progress.failed > 0 ? `, ${progress.failed} failed` : ""}`,
+      });
+    }
+
+    return {
+      jobId,
+      researched,
+      failed,
+      remaining: progress.pending,
+      status: finished ? "done" : "researching",
+    };
+  } finally {
+    inFlight.delete(jobId);
+  }
+}
+
+/**
+ * Cron callback — POST /api/scheduled/importResearch
+ * Walks every active import job (all users) and drains one batch each.
+ */
+export async function handleScheduledImportResearch(req: Request, res: Response) {
+  try {
+    const user = await sdk.authenticateRequest(req);
+    if (!user.isCron) {
+      res.status(403).json({ error: "This endpoint can only be called by scheduled tasks" });
+      return;
+    }
+  } catch {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  try {
+    const jobs = await db.listActiveImportJobs();
+    const results: DrainResult[] = [];
+    for (const job of jobs) {
+      try {
+        results.push(await drainImportJob(job.id, job.userId));
+      } catch (err) {
+        results.push({
+          jobId: job.id, researched: 0, failed: 0, remaining: 0, status: "failed",
+        });
+        console.warn(`[importQueue] job ${job.id} failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+    res.json({
+      ok: true,
+      jobs: results.length,
+      researched: results.reduce((n, r) => n + r.researched, 0),
+      failed: results.reduce((n, r) => n + r.failed, 0),
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : undefined,
+      context: { url: req.originalUrl },
+      timestamp: new Date().toISOString(),
+    });
+  }
+}

@@ -60,6 +60,8 @@ export const leads = mysqlTable("leads", {
   location: varchar("location", { length: 255 }),
   source: mysqlEnum("source", ["web_search", "csv_import", "manual", "places"]).default("manual").notNull(),
   sourceDetail: varchar("sourceDetail", { length: 500 }),
+  /** Set when the lead came from a bulk file import (Feature 28) */
+  importJobId: int("importJobId"),
   // Pipeline stage — labels exactly: New, Researched, Outreach Sent, Follow-Up, Meeting Booked, Closed
   stage: mysqlEnum("stage", ["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]).default("new").notNull(),
   // AI research
@@ -190,3 +192,37 @@ export const appSettings = mysqlTable("app_settings", {
 });
 
 export type AppSetting = typeof appSettings.$inferSelect;
+
+/**
+ * Feature 28 — bulk company-name import jobs.
+ * A job is created per uploaded file; imported leads reference it, and the
+ * auto-research queue walks the job's leads in small rate-limited batches.
+ */
+export const importJobs = mysqlTable("import_jobs", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  productId: int("productId").notNull(),
+  filename: varchar("filename", { length: 255 }).notNull(),
+  companyColumn: varchar("companyColumn", { length: 255 }),
+  /** Rows found in the file (after junk rows were skipped) */
+  totalRows: int("totalRows").default(0).notNull(),
+  /** Leads actually created */
+  createdCount: int("createdCount").default(0).notNull(),
+  /** Rows dropped because the company already existed for this product */
+  duplicateCount: int("duplicateCount").default(0).notNull(),
+  /** Rows dropped as unusable (blank/junk values) */
+  skippedCount: int("skippedCount").default(0).notNull(),
+  /** Whether the automatic contact research queue should run for this job */
+  autoResearch: int("autoResearch").default(1).notNull(),
+  status: mysqlEnum("status", ["importing", "queued", "researching", "done", "failed"]).default("importing").notNull(),
+  /** Progress of the background research queue */
+  researchedCount: int("researchedCount").default(0).notNull(),
+  failedCount: int("failedCount").default(0).notNull(),
+  lastBatchAt: timestamp("lastBatchAt"),
+  finishedAt: timestamp("finishedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type ImportJob = typeof importJobs.$inferSelect;
+export type InsertImportJob = typeof importJobs.$inferInsert;

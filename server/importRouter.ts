@@ -1,0 +1,173 @@
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import * as db from "./db";
+import { protectedProcedure, router } from "./_core/trpc";
+import { companyKey, parseCompanyFile } from "./companyFileParser";
+import { drainImportJob } from "./importQueue";
+
+const MAX_ROWS = 1000;
+
+async function requireProduct(productId: number, userId: number) {
+  const product = await db.getProduct(productId, userId);
+  if (!product) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
+  return product;
+}
+
+/**
+ * Feature 28 — bulk company-name import.
+ *
+ * `analyze` gives the user a dry-run preview (detected column, row count,
+ * how many are duplicates) before anything is written. `run` performs the
+ * import: leads are created immediately with researchStatus=pending, and the
+ * background queue (importQueue.ts) researches them in small batches.
+ */
+export const importsRouter = router({
+  /** Dry run: parse the file and report what would be imported. Writes nothing. */
+  analyze: protectedProcedure.input(z.object({
+    productId: z.number(),
+    filename: z.string().min(1).max(255),
+    /** File bytes: base64 for spreadsheets, plain text for CSV. */
+    content: z.string().min(1),
+    encoding: z.enum(["text", "base64"]).default("text"),
+  })).mutation(async ({ ctx, input }) => {
+    await requireProduct(input.productId, ctx.user.id);
+    const data = input.encoding === "base64" ? Buffer.from(input.content, "base64") : input.content;
+    const parsed = parseCompanyFile(data, input.filename, { maxRows: MAX_ROWS });
+
+    const existing = new Set((await db.listCompanyNamesForProduct(ctx.user.id, input.productId)).map(companyKey));
+    const fresh = parsed.rows.filter(r => !existing.has(companyKey(r.companyName)));
+
+    return {
+      companyColumn: parsed.companyColumn,
+      totalRowsSeen: parsed.totalRowsSeen,
+      parsed: parsed.rows.length,
+      skipped: parsed.skipped,
+      duplicatesInFile: parsed.duplicatesInFile,
+      duplicatesExisting: parsed.rows.length - fresh.length,
+      willImport: fresh.length,
+      preview: fresh.slice(0, 8).map(r => r.companyName),
+      truncated: parsed.totalRowsSeen > MAX_ROWS,
+    };
+  }),
+
+  /** Import the file: creates the job + leads, then queues auto-research. */
+  run: protectedProcedure.input(z.object({
+    productId: z.number(),
+    filename: z.string().min(1).max(255),
+    content: z.string().min(1),
+    encoding: z.enum(["text", "base64"]).default("text"),
+    autoResearch: z.boolean().default(true),
+  })).mutation(async ({ ctx, input }) => {
+    await requireProduct(input.productId, ctx.user.id);
+    const data = input.encoding === "base64" ? Buffer.from(input.content, "base64") : input.content;
+    const parsed = parseCompanyFile(data, input.filename, { maxRows: MAX_ROWS });
+    if (parsed.rows.length === 0) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "No company names found in that file. Make sure one column holds company names.",
+      });
+    }
+
+    const existing = new Set((await db.listCompanyNamesForProduct(ctx.user.id, input.productId)).map(companyKey));
+    const fresh = parsed.rows.filter(r => !existing.has(companyKey(r.companyName)));
+    const duplicatesExisting = parsed.rows.length - fresh.length;
+
+    const jobId = await db.createImportJob({
+      userId: ctx.user.id,
+      productId: input.productId,
+      filename: input.filename,
+      companyColumn: parsed.companyColumn,
+      totalRows: parsed.rows.length,
+      createdCount: fresh.length,
+      duplicateCount: duplicatesExisting + parsed.duplicatesInFile,
+      skippedCount: parsed.skipped,
+      autoResearch: input.autoResearch ? 1 : 0,
+      status: fresh.length === 0 ? "done" : input.autoResearch ? "queued" : "done",
+      ...(fresh.length === 0 ? { finishedAt: new Date() } : {}),
+    });
+
+    if (fresh.length > 0) {
+      await db.createLeadsBulk(fresh.map(r => ({
+        userId: ctx.user.id,
+        productId: input.productId,
+        companyName: r.companyName,
+        contactName: r.contactName,
+        email: r.email,
+        phone: r.phone,
+        website: r.website,
+        industry: r.industry,
+        location: r.location,
+        source: "csv_import" as const,
+        sourceDetail: `Bulk import: ${input.filename}`,
+        importJobId: Number(jobId),
+        researchStatus: "pending" as const,
+      })));
+    }
+
+    await db.logActivity({
+      userId: ctx.user.id,
+      type: "leads_imported",
+      detail: `${fresh.length} companies imported from ${input.filename}` +
+        (duplicatesExisting > 0 ? ` (${duplicatesExisting} duplicates skipped)` : "") +
+        (input.autoResearch && fresh.length > 0 ? " — auto-research queued" : ""),
+    });
+
+    return {
+      jobId: Number(jobId),
+      imported: fresh.length,
+      duplicatesExisting,
+      duplicatesInFile: parsed.duplicatesInFile,
+      skipped: parsed.skipped,
+      companyColumn: parsed.companyColumn,
+      autoResearch: input.autoResearch && fresh.length > 0,
+    };
+  }),
+
+  /** Recent import jobs for the active product. */
+  list: protectedProcedure.input(z.object({ productId: z.number().optional() })).query(({ ctx, input }) =>
+    db.listImportJobs(ctx.user.id, input.productId)),
+
+  /**
+   * Progress for one job. Called on a poll interval by the UI; also nudges the
+   * queue forward one batch so progress advances while the user is watching.
+   */
+  status: protectedProcedure.input(z.object({ jobId: z.number(), drain: z.boolean().default(true) }))
+    .query(async ({ ctx, input }) => {
+      const job = await db.getImportJob(input.jobId, ctx.user.id);
+      if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Import job not found" });
+      const progress = await db.getImportJobProgress(input.jobId);
+      return {
+        job: {
+          id: job.id,
+          filename: job.filename,
+          status: job.status,
+          totalRows: job.totalRows,
+          createdCount: job.createdCount,
+          duplicateCount: job.duplicateCount,
+          skippedCount: job.skippedCount,
+          autoResearch: job.autoResearch === 1,
+          companyColumn: job.companyColumn,
+          createdAt: job.createdAt,
+          finishedAt: job.finishedAt,
+        },
+        progress,
+      };
+    }),
+
+  /** Explicitly process the next batch (used by the UI's progress poller). */
+  drain: protectedProcedure.input(z.object({ jobId: z.number() })).mutation(({ ctx, input }) =>
+    drainImportJob(input.jobId, ctx.user.id)),
+
+  /** Turn the auto-research queue on/off for a job. */
+  setAutoResearch: protectedProcedure.input(z.object({ jobId: z.number(), enabled: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const job = await db.getImportJob(input.jobId, ctx.user.id);
+      if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Import job not found" });
+      const progress = await db.getImportJobProgress(input.jobId);
+      await db.updateImportJob(input.jobId, {
+        autoResearch: input.enabled ? 1 : 0,
+        status: input.enabled ? (progress.pending > 0 ? "queued" : "done") : "done",
+      });
+      return { ok: true };
+    }),
+});

@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { useProducts } from "@/contexts/ProductContext";
 import { PageHeader, EmptyState, ScoreBadge, StageBadge, SourceTag, ProductSelector } from "@/components/leadline/SwissBits";
+import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,50 +44,6 @@ export function extractRating(sourceDetail: string | null | undefined): number |
   return m ? parseFloat(m[1]) : null;
 }
 
-function parseCsv(text: string) {
-  const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-  if (lines.length < 2) return [];
-  const parseLine = (line: string) => {
-    const out: string[] = [];
-    let cur = "";
-    let inQ = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQ) {
-        if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-        else if (ch === '"') inQ = false;
-        else cur += ch;
-      } else if (ch === '"') inQ = true;
-      else if (ch === ",") { out.push(cur); cur = ""; }
-      else cur += ch;
-    }
-    out.push(cur);
-    return out.map(s => s.trim());
-  };
-  const header = parseLine(lines[0]).map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
-  const map: Record<string, string> = {
-    companyname: "companyName", company: "companyName", companynames: "companyName",
-    contactname: "contactName", contact: "contactName", name: "contactName",
-    jobtitle: "jobTitle", title: "jobTitle", role: "jobTitle",
-    email: "email", phone: "phone", phonenumber: "phone",
-    linkedinurl: "linkedinUrl", linkedin: "linkedinUrl",
-    website: "website", url: "website",
-    industry: "industry", companysize: "companySize", size: "companySize",
-    location: "location", city: "location", geography: "location",
-  };
-  const fields = header.map(h => map[h] ?? null);
-  const rows: Record<string, string>[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const vals = parseLine(lines[i]);
-    const row: Record<string, string> = {};
-    fields.forEach((f, idx) => {
-      if (f && vals[idx]) row[f] = vals[idx];
-    });
-    if (row.companyName) rows.push(row);
-  }
-  return rows;
-}
-
 export default function LeadsPage() {
   const utils = trpc.useUtils();
   const { products, activeProductId } = useProducts();
@@ -107,10 +64,10 @@ export default function LeadsPage() {
   const [discoverMode, setDiscoverMode] = useState<"verified" | "ai">("verified");
   const [discoverLocation, setDiscoverLocation] = useState("");
   const [manualForm, setManualForm] = useState({ companyName: "", contactName: "", jobTitle: "", email: "", phone: "", website: "", industry: "", location: "" });
-  const fileRef = useRef<HTMLInputElement>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulkStage, setBulkStage] = useState<string>("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const discoverMutation = trpc.leadgen.leads.discover.useMutation({
     onSuccess: r => {
@@ -136,13 +93,6 @@ export default function LeadsPage() {
       toast.success("Lead added");
       setAddOpen(false);
       setManualForm({ companyName: "", contactName: "", jobTitle: "", email: "", phone: "", website: "", industry: "", location: "" });
-    },
-    onError: e => toast.error(e.message),
-  });
-  const importMutation = trpc.leadgen.leads.importCsv.useMutation({
-    onSuccess: r => {
-      utils.leadgen.leads.list.invalidate();
-      toast.success(`${r.count} leads imported from CSV`);
     },
     onError: e => toast.error(e.message),
   });
@@ -334,20 +284,6 @@ export default function LeadsPage() {
     }
   };
 
-  const handleCsvFile = (file: File) => {
-    if (!activeProductId) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rows = parseCsv(String(reader.result ?? ""));
-      if (rows.length === 0) {
-        toast.error("No valid rows found. CSV needs a header row with at least a Company Name column.");
-        return;
-      }
-      importMutation.mutate({ productId: activeProductId, rows: rows as { companyName: string }[] });
-    };
-    reader.readAsText(file);
-  };
-
   if (products.length === 0) {
     return (
       <div className="container py-6">
@@ -376,20 +312,9 @@ export default function LeadsPage() {
             <Button variant="outline" className="font-mono-label text-xs" onClick={handleExport} disabled={exporting || (leads ?? []).length === 0}>
               <Download className="h-4 w-4 mr-1" /> Export
             </Button>
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => fileRef.current?.click()} disabled={importMutation.isPending}>
-              <Upload className="h-4 w-4 mr-1" /> {importMutation.isPending ? "Importing…" : "CSV"}
+            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setImportOpen(true)}>
+              <Upload className="h-4 w-4 mr-1" /> Import
             </Button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".csv,text/csv"
-              className="hidden"
-              onChange={e => {
-                const f = e.target.files?.[0];
-                if (f) handleCsvFile(f);
-                e.target.value = "";
-              }}
-            />
             <Button variant="outline" className="font-mono-label text-xs" onClick={() => setAddOpen(true)}>
               <Plus className="h-4 w-4 mr-1" /> Add
             </Button>
@@ -841,6 +766,9 @@ export default function LeadsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Feature 28: bulk company-list import with auto-research */}
+      <BulkImportDialog open={importOpen} onOpenChange={setImportOpen} productId={activeProductId ?? null} />
     </div>
   );
 }

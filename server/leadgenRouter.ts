@@ -6,6 +6,7 @@ import { notifyOwner } from "./_core/notification";
 import { protectedProcedure, router } from "./_core/trpc";
 import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
 import { bulkRouter, inboxRouter, templatesRouter } from "./inboxTemplatesRouter";
+import { importsRouter } from "./importRouter";
 import { enrichLeadContacts, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 import { extractVerifiedInfo, type VerifiedExtract } from "./verifiedExtraction";
 
@@ -26,7 +27,7 @@ async function requireProduct(productId: number, userId: number) {
 }
 
 /** Research + score a single lead, update stage, fire Hot alert. Shared by single & bulk actions. */
-async function runResearchAndScore(userId: number, leadId: number) {
+export async function runResearchAndScore(userId: number, leadId: number) {
   const lead = await requireLead(leadId, userId);
   const product = await requireProduct(lead.productId, userId);
   await db.updateLead(leadId, userId, { researchStatus: "researching" });
@@ -691,4 +692,6 @@ export const leadgenRouter = router({
   templates: templatesRouter,
   /* ---------- Feature 18: Bulk lead actions ---------- */
   bulk: bulkRouter,
+  /* ---------- Feature 28: Bulk company-name import + auto-research ---------- */
+  imports: importsRouter,
 });
