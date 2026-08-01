@@ -552,9 +552,12 @@ export const leadgenRouter = router({
           const result = await sendEmail({ to: lead.email, subject, text: body });
           if (!result.ok) {
             const reason = result.reason ?? "unknown error";
-            const friendly = /only send testing emails|verify a domain/i.test(reason)
-              ? "Email delivery blocked: your Resend account can currently only send to your own address. Verify a sending domain at resend.com/domains and set EMAIL_FROM to that domain to email leads."
-              : `Email delivery failed: ${reason}`;
+            // A suppressed address is a deliberate refusal, not a fixable failure.
+            const friendly = result.suppressed
+              ? reason
+              : /only send testing emails|verify a domain/i.test(reason)
+                ? "Email delivery blocked: your Resend account can currently only send to your own address. Verify a sending domain at resend.com/domains and set EMAIL_FROM to that domain to email leads."
+                : `Email delivery failed: ${reason}`;
             throw new TRPCError({ code: "BAD_REQUEST", message: friendly });
           }
           delivery = "resend";

@@ -4,6 +4,7 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import { leadgenRouter } from "./leadgenRouter";
 import { registryRouter } from "./registryRouter";
+import { deliverabilityRouter } from "./deliverabilityRouter";
 
 export const appRouter = router({
     // if you need to use socket.io, read and register route in server/_core/index.ts, all api should start with '/api/' so that the gateway can route correctly
@@ -20,6 +21,7 @@ export const appRouter = router({
   }),
   leadgen: leadgenRouter,
   registry: registryRouter,
+  deliverability: deliverabilityRouter,
 });
 
 export type AppRouter = typeof appRouter;

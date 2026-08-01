@@ -30,14 +30,29 @@ type EnrichedContact = {
 
 type VerificationStatus = "verified" | "risky" | "invalid";
 
+/**
+ * How far verification actually got. Mirrors the server's EmailConfidence.
+ * `domain_only` is the common case here: the domain accepts mail but this
+ * specific mailbox was never confirmed, because mailbox-level SMTP probing
+ * requires outbound port 25 which is blocked in this environment. The UI must
+ * never render that as "Verified".
+ */
+type EmailConfidence = "mailbox_confirmed" | "domain_only" | "catch_all" | "failed";
+
 type VerifiedEmail = {
   value: string;
   status: VerificationStatus;
   reason: string;
   method: string;
+  confidence?: EmailConfidence;
   onCompanyDomain: boolean;
   isRoleAddress: boolean;
   source: string;
+  /** Deliverability grade; `confirmed_*` only ever comes from a real send. */
+  grade?: string;
+  evidenceBasis?: "real_send" | "dns_assessment" | "none";
+  provenStatement?: string;
+  suppressed?: boolean;
 };
 
 type VerifiedPhone = {
@@ -67,7 +82,16 @@ type VerifiedExtract = {
   companyEmails: VerifiedEmail[];
   companyPhones: VerifiedPhone[];
   summary: string;
-  stats: { verifiedEmails: number; riskyEmails: number; verifiedPhones: number; people: number };
+  stats: {
+    verifiedEmails: number;
+    riskyEmails: number;
+    /** Only count that means a mailbox was truly proven to exist. */
+    confirmedMailboxes?: number;
+    /** Domain accepts mail but the mailbox is unproven. */
+    domainOnlyEmails?: number;
+    verifiedPhones: number;
+    people: number;
+  };
   extractedAt: number;
 };
 
@@ -115,6 +139,73 @@ function StatusChip({ status, title }: { status: VerificationStatus; title?: str
   );
 }
 
+/**
+ * Email chip driven by `confidence`, not `status`.
+ *
+ * Only a real send outcome or an SMTP RCPT confirmation can justify the word
+ * "confirmed". A passing DNS/MX check earns "Domain OK" and an explicit tooltip
+ * saying the mailbox itself is unproven — anything stronger would be a lie.
+ */
+function EmailEvidenceChip({ email }: { email: VerifiedEmail }) {
+  // A real send outcome always outranks any DNS-derived label.
+  if (email.grade === "confirmed_deliverable") {
+    return (
+      <span
+        title={email.provenStatement ?? "A real send to this address was delivered."}
+        className="font-mono-label text-[8px] uppercase px-1 py-px align-middle bg-foreground text-background"
+      >
+        Send confirmed
+      </span>
+    );
+  }
+  if (email.suppressed || email.grade === "confirmed_invalid") {
+    return (
+      <span
+        title={email.provenStatement ?? "A real send to this address hard-bounced — do not email it again."}
+        className="font-mono-label text-[8px] uppercase px-1 py-px align-middle bg-primary text-primary-foreground"
+      >
+        Bounced
+      </span>
+    );
+  }
+
+  const confidence: EmailConfidence =
+    email.confidence ?? (email.status === "invalid" ? "failed" : "domain_only");
+
+  const spec: Record<EmailConfidence, { label: string; className: string; note: string }> = {
+    mailbox_confirmed: {
+      label: "Mailbox confirmed",
+      className: "bg-foreground text-background",
+      note: "The receiving mail server confirmed this specific mailbox exists.",
+    },
+    domain_only: {
+      label: "Domain OK",
+      className: "border border-foreground/40 text-foreground/70",
+      note: "The domain accepts mail, but this mailbox itself was not confirmed. Mailbox-level checks are not possible from this server.",
+    },
+    catch_all: {
+      label: "Catch-all",
+      className: "border border-primary text-primary",
+      note: "The domain accepts every address, so nothing specific can be proven about this one.",
+    },
+    failed: {
+      label: "Invalid",
+      className: "bg-primary text-primary-foreground",
+      note: "Syntax or domain check failed — this address cannot receive mail.",
+    },
+  };
+
+  const s = spec[confidence];
+  return (
+    <span
+      title={email.reason ? `${s.note} — ${email.reason}` : s.note}
+      className={`font-mono-label text-[8px] uppercase px-1 py-px align-middle ${s.className}`}
+    >
+      {s.label}
+    </span>
+  );
+}
+
 function CopyBtn({ value, label }: { value: string; label: string }) {
   return (
     <button
@@ -133,11 +224,24 @@ function VerifiedEmailRow({ email }: { email: VerifiedEmail }) {
     <li className="text-xs break-all">
       <a href={`mailto:${email.value}`} className="hover:text-primary transition-colors">{email.value}</a>
       <CopyBtn value={email.value} label="Email" />
-      <span className="ml-1.5"><StatusChip status={email.status} title={email.reason} /></span>
+      <span className="ml-1.5"><EmailEvidenceChip email={email} /></span>
       {email.onCompanyDomain && (
         <span className="ml-1 font-mono-label text-[8px] uppercase text-muted-foreground">own domain</span>
       )}
+      {email.isRoleAddress && (
+        <span
+          className="ml-1 font-mono-label text-[8px] uppercase text-muted-foreground"
+          title="A shared inbox (info@, sales@, etc.) rather than a named person — deliverable, but not a decision-maker's own address."
+        >
+          shared inbox
+        </span>
+      )}
       {email.source && <span className="text-muted-foreground"> — {email.source}</span>}
+      {email.suppressed && (
+        <p className="font-mono-label text-[8px] uppercase text-primary mt-0.5">
+          Suppressed — sending to this address is blocked
+        </p>
+      )}
     </li>
   );
 }
@@ -361,7 +465,7 @@ export default function LeadDetailPage() {
       if (status === "done") {
         const v = parseVerifiedExtract(lead?.verifiedExtract);
         toast.success(v
-          ? `Verified info extracted — ${v.stats.people} decision-maker(s), ${v.stats.verifiedEmails} verified email(s), ${v.stats.verifiedPhones} verified phone(s)`
+          ? `Verified info extracted — ${v.stats.people} decision-maker(s), ${v.stats.verifiedEmails} email(s) on a mail-accepting domain, ${v.stats.verifiedPhones} valid phone(s)`
           : "Verified extraction finished");
       } else if (status === "failed") {
         toast.error("Verified extraction failed — run Find Contact Info first, then try again");
@@ -547,9 +651,14 @@ export default function LeadDetailPage() {
                       <div>
                         <p className="font-mono-label text-[9px] text-foreground">Verified info</p>
                         <p className="font-mono-label text-[8px] text-muted-foreground mt-0.5">
-                          {verified.stats.people} decision-maker(s) · {verified.stats.verifiedEmails} verified email(s)
-                          {verified.stats.riskyEmails > 0 ? ` · ${verified.stats.riskyEmails} risky` : ""} · {verified.stats.verifiedPhones} verified phone(s)
+                          {verified.stats.people} decision-maker(s) · {verified.stats.verifiedEmails} email(s) on a mail-accepting domain
+                          {verified.stats.riskyEmails > 0 ? ` · ${verified.stats.riskyEmails} risky` : ""} · {verified.stats.verifiedPhones} valid phone(s)
                         </p>
+                        {(verified.stats.confirmedMailboxes ?? 0) > 0 && (
+                          <p className="font-mono-label text-[8px] text-foreground mt-0.5">
+                            {verified.stats.confirmedMailboxes} mailbox(es) confirmed to exist
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
@@ -644,7 +753,7 @@ export default function LeadDetailPage() {
                       <p className="text-xs text-muted-foreground leading-relaxed">{verified.summary}</p>
                     )}
                     <p className="font-mono-label text-[8px] text-muted-foreground">
-                      Emails checked live via DNS/MX lookups; phones checked against numbering-plan rules. Masked or partial values are never stored.
+                      What was actually checked: each email's domain was queried live for MX records, plus disposable, role-address and typo checks; phones were validated against numbering-plan rules. Mailbox-level confirmation is not possible from this server (outbound port 25 is blocked), so "Domain OK" means the domain accepts mail while the individual mailbox stays unproven. Only a real send — a delivery or a bounce — upgrades an address to confirmed. Masked or partial values are never stored.
                     </p>
                   </div>
                 )}
@@ -656,7 +765,7 @@ export default function LeadDetailPage() {
                   <>
                     {enrichment.emails.length > 0 && (
                       <div>
-                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Verified emails</p>
+                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Emails found on the web</p>
                         <ul className="space-y-1">
                           {enrichment.emails.map((e, i) => (
                             <li key={i} className="text-xs break-all">

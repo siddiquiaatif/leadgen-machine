@@ -346,3 +346,66 @@ export const companyOfficers = mysqlTable("company_officers", {
 
 export type CompanyOfficer = typeof companyOfficers.$inferSelect;
 export type InsertCompanyOfficer = typeof companyOfficers.$inferInsert;
+
+/**
+ * Durable per-address deliverability evidence.
+ *
+ * Two very different kinds of evidence live here, and keeping them in separate
+ * columns is the entire point of the table:
+ *  - `assessedGrade` is what free DNS/syntax checking concluded. It can never
+ *    exceed "plausible", because no amount of DNS proves a mailbox exists.
+ *  - `sendGrade` is ground truth from a real send outcome reported by the Resend
+ *    webhook, and is the ONLY source of a "confirmed_*" grade.
+ *
+ * A row may hold one, the other, or both. The effective grade always prefers
+ * send evidence, because an actual bounce outranks any inference.
+ */
+export const emailDeliverability = mysqlTable("email_deliverability", {
+  id: int("id").autoincrement().primaryKey(),
+  /** Lower-cased address; unique so evidence accumulates instead of duplicating. */
+  email: varchar("email", { length: 320 }).notNull().unique(),
+  domain: varchar("domain", { length: 255 }).notNull(),
+
+  /* --- free assessment: hard_invalid | risky | plausible (never confirmed_*) --- */
+  assessedGrade: varchar("assessedGrade", { length: 32 }),
+  assessedSummary: text("assessedSummary"),
+  /** JSON array of DeliverabilitySignal */
+  assessedSignals: text("assessedSignals"),
+  provider: varchar("provider", { length: 32 }),
+  hasSpf: int("hasSpf"),
+  hasDmarc: int("hasDmarc"),
+  isRoleAddress: int("isRoleAddress"),
+  isFreeProvider: int("isFreeProvider"),
+  isDisposable: int("isDisposable"),
+  nullMx: int("nullMx"),
+  suggestedDomain: varchar("suggestedDomain", { length: 255 }),
+  assessedAt: timestamp("assessedAt"),
+
+  /* --- ground truth from real sends: confirmed_deliverable | confirmed_invalid --- */
+  sendGrade: varchar("sendGrade", { length: 32 }),
+  /** Why the send verdict was reached, e.g. the provider's bounce reason */
+  sendEvidence: text("sendEvidence"),
+  /** Resend bounce classification: Permanent | Transient | Undetermined */
+  bounceType: varchar("bounceType", { length: 32 }),
+  bounceSubType: varchar("bounceSubType", { length: 64 }),
+  /** Provider message id that produced the verdict, for audit */
+  providerMessageId: varchar("providerMessageId", { length: 128 }),
+  sendEvidenceAt: timestamp("sendEvidenceAt"),
+
+  /* --- running counters; a repeatedly-bouncing address deserves suppression --- */
+  sentCount: int("sentCount").default(0).notNull(),
+  deliveredCount: int("deliveredCount").default(0).notNull(),
+  hardBounceCount: int("hardBounceCount").default(0).notNull(),
+  softBounceCount: int("softBounceCount").default(0).notNull(),
+  complaintCount: int("complaintCount").default(0).notNull(),
+
+  /** Once true, this address must never be sent to again */
+  suppressed: int("suppressed").default(0).notNull(),
+  suppressedReason: varchar("suppressedReason", { length: 255 }),
+
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type EmailDeliverability = typeof emailDeliverability.$inferSelect;
+export type InsertEmailDeliverability = typeof emailDeliverability.$inferInsert;

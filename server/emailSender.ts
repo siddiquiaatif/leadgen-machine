@@ -1,11 +1,20 @@
 /**
  * Real email delivery via Resend (https://resend.com).
  * Uses plain fetch — no SDK dependency. Gracefully reports when not configured.
+ *
+ * Every send passes through the deliverability store, for two reasons:
+ *  1. Addresses proven bad by a previous permanent bounce are refused here, so a
+ *     known-dead address can never be retried and erode sender reputation.
+ *  2. Each accepted send is recorded, giving the Resend webhook a row to attach
+ *     its delivered/bounced verdict to. That verdict is the only real proof of
+ *     deliverability this system has.
  */
+
+import { isSuppressed, recordSent } from "./deliverabilityStore";
 
 export type SendEmailResult =
   | { ok: true; id: string }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; suppressed?: boolean };
 
 export function isEmailConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
@@ -34,12 +43,34 @@ export async function sendEmail(opts: {
   to: string;
   subject: string;
   text: string;
+  /** Skip the suppression check. Only for transactional mail to the app owner. */
+  bypassSuppression?: boolean;
 }): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
   if (!apiKey || !from) {
     return { ok: false, reason: "Email sending not configured (missing RESEND_API_KEY or EMAIL_FROM)" };
   }
+
+  // Refuse addresses a real bounce or complaint already disqualified. Sending
+  // again to a permanently-bounced address is what gets domains blocklisted.
+  if (!opts.bypassSuppression) {
+    try {
+      const s = await isSuppressed(opts.to);
+      if (s.suppressed) {
+        return {
+          ok: false,
+          suppressed: true,
+          reason: `Not sent — this address is suppressed: ${s.reason}`,
+        };
+      }
+    } catch (err) {
+      // A suppression-store outage must not silently disable the guard, but it
+      // also must not block legitimate sending. Log loudly and continue.
+      console.warn("[Email] Suppression check failed, proceeding with send:", err);
+    }
+  }
+
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -63,5 +94,13 @@ export async function sendEmail(opts: {
     return { ok: false, reason: `Resend error: ${detail}` };
   }
   const data = (await res.json()) as { id: string };
+
+  // Record the attempt so the webhook's verdict has somewhere to land.
+  try {
+    await recordSent(opts.to, data.id);
+  } catch (err) {
+    console.warn("[Email] Failed to record send attempt:", err);
+  }
+
   return { ok: true, id: data.id };
 }

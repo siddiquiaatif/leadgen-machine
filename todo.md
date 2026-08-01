@@ -292,7 +292,31 @@
 - [x] Wire `verifyEmailDeep` through verifiedExtraction, with stats split into `confirmedMailboxes` vs `domainOnlyEmails`
 - [x] Verify SMTP capability in this environment: outbound port 25 is BLOCKED (all probes time out at 8s) — probe degrades to `unsupported` + `domain_only` rather than faking a result. scripts/check-smtp-capability.ts
 - [x] Tests: 23 specs incl. one asserting the method string never advertises an SMTP check that did not run
-- [ ] Pending user decision: accept domain-only labelling (free) vs add a paid verifier API (ZeroBounce/NeverBounce) behind the same `confidence` field
+- [x] Pending user decision resolved: user asked why we cannot build our own verifier. Measured the environment — port 25 egress is filtered (TCP connects but no SMTP banner ever arrives; full conversation dies with SMTPServerDisconnected after 10.2s), while port 587 authenticated submission works fine (real 220 banner in 522ms). Cloud Run blocks 25 at VPC level too. So a DIY RCPT probe cannot run in dev or production, and even if it could, major providers do not return honest per-mailbox 550s to unreputable IPs. Building the free-signal stack instead of paying.
+
+## Feature 30: Zero-cost email deliverability assessment (replaces paid verifier)
+
+- [x] Null-MX / no-MX detection (RFC 7505): verified against example.com which publishes `0 .`
+- [x] Disposable/burner domain detection (36 high-volume domains; curated over a stale 100k blob deliberately)
+- [x] Role-account detection (info@, sales@, admin@, support@ ...) incl. separator variants like no-reply/no.reply
+- [x] RFC-compliant syntax: 64-char local part, 254-char total, label rules, numeric-TLD rejection, IDN→punycode conversion
+- [x] Typo detection tuned to zero false positives on 20 real domains (abc.com, growmax.co.in, vmail.com, gmax.com all correctly left alone) while still catching gmial/gmai/gmaill/yahooo/hotmial/outlok/gmail.co
+- [x] SPF / DMARC presence lookup (verified live: microsoft.com has both, growmax.co.in has neither)
+- [x] Mail-provider identification from MX pattern — verified live on Google Workspace, M365, Zoho, self-hosted (tcs.com)
+- [x] Graded assessment (hard_invalid / risky / plausible) with per-signal effect labels; DNS path can never emit a `confirmed_*` grade
+- [x] Test asserts no DNS-only path emits confirmed_deliverable/confirmed_invalid, and no summary contains the word "verified" (48 specs passing)
+- [x] Resend bounce + complaint webhook: hard bounce marks the address confirmed-invalid, successful delivery marks it confirmed-deliverable (ground truth from real sends)
+- [x] Webhook secured with Svix HMAC over the raw body, 5-minute replay window, refuses all requests when no secret is configured
+- [x] Only Permanent bounces condemn an address; Transient/greylist bounces increment a soft counter and never set a confirmed grade
+- [x] Suppression enforced inside sendEmail so no code path can email a hard-bounced or complained address
+- [x] Webhook events attributed to the owning lead/user in the activity feed (no fabricated userId 0)
+- [x] Persist per-address deliverability state and last-checked date so repeat lookups do not re-query DNS needlessly (30-day assessment TTL)
+- [x] Webhook verified end to end against the running server: hard bounce, soft bounce, delivery, complaint all persisted correctly; tampered body and unsigned request both rejected 401
+- [x] UI: show the grade with the specific reason and what was actually checked, on lead detail and in the verified-extraction panel (EmailEvidenceChip: Send confirmed / Bounced / Domain OK / Catch-all / Invalid, with tooltips stating what was proven; shared-inbox + suppressed markers; honest methodology footnote)
+- [x] Vitest coverage for every signal, including a test asserting no code path can emit "verified" without send-proof (server/deliverabilityRouter.test.ts asserts only confirmed_* grades claim proof and no DNS-only grade uses the word "verified")
+- [x] tRPC deliverability namespace (check / peek / suppressed / stats / gradeLabels) mounted on the app router
+- [x] Deliverability grade + evidence basis + proven statement merged into verified extraction; prior hard-bounced addresses are dropped rather than re-offered
+- [x] Analytics page: Email Deliverability panel (proven deliverable / proven invalid / suppressed / domain checked only) with an explanation of why most addresses stay unproven
 - [x] Add SMTP RCPT probe stage to contactVerification.ts to upgrade MX-only to mailbox-confirmed (code in place; blocked by port 25 in this environment, degrades honestly)
 - [x] Fix existing mislabelling: MX-only results are no longer shown as "verified"
 - [x] Build server/registry/lookup.ts + server/registryRouter.ts: single lookup procedure returning entity + one officer + registered contact, each field carrying provenance (`registry` / `derived` / `not_published`) and a dated source label; cache-first with per-jurisdiction TTL (IN 90d, live registers 14d)

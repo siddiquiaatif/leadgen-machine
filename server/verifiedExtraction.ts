@@ -2,6 +2,8 @@ import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
+import type { DeliverabilityGrade } from "./deliverability";
+import { getOrAssess } from "./deliverabilityStore";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 /* ------------------------------------------------------------------ *
@@ -38,6 +40,18 @@ export interface VerifiedEmail {
   onCompanyDomain: boolean;
   isRoleAddress: boolean;
   source: string;
+  /**
+   * Deliverability grade from the free signal stack merged with any real send
+   * outcome. `confirmed_*` values can only come from an actual delivery or
+   * bounce, never from DNS.
+   */
+  grade?: DeliverabilityGrade;
+  /** Where the grade came from, so the UI can state it plainly. */
+  evidenceBasis?: "real_send" | "dns_assessment" | "none";
+  /** One sentence describing exactly what was proven. */
+  provenStatement?: string;
+  /** True when this address hard-bounced or drew a complaint — never email it. */
+  suppressed?: boolean;
 }
 
 export interface VerifiedPhone {
@@ -112,6 +126,25 @@ async function toVerifiedEmail(value: string, source: string, companyDomain: str
   if (!isValidEmail(value)) return null;
   const v = await verifyEmailDeep(value);
   if (v.status === "invalid") return null; // only working addresses are kept
+
+  // Merge in the deliverability verdict: free DNS signals plus, when this
+  // address has been emailed before, the ground truth from that send. A prior
+  // hard bounce means we drop the address entirely rather than offer it again.
+  let grade: DeliverabilityGrade | undefined;
+  let evidenceBasis: "real_send" | "dns_assessment" | "none" | undefined;
+  let provenStatement: string | undefined;
+  let suppressed: boolean | undefined;
+  try {
+    const d = await getOrAssess(v.email);
+    if (d.grade === "confirmed_invalid" || d.grade === "hard_invalid") return null;
+    grade = d.grade;
+    evidenceBasis = d.evidenceBasis;
+    provenStatement = d.provenStatement;
+    suppressed = d.suppressed;
+  } catch {
+    // Assessment is an enhancement, not a gate — fall back to the DNS-level result.
+  }
+
   return {
     value: v.email,
     status: v.status,
@@ -121,6 +154,10 @@ async function toVerifiedEmail(value: string, source: string, companyDomain: str
     onCompanyDomain: !!companyDomain && v.domain === companyDomain,
     isRoleAddress: v.isRoleAddress,
     source: (source || "web research").slice(0, 300),
+    grade,
+    evidenceBasis,
+    provenStatement,
+    suppressed,
   };
 }
 
