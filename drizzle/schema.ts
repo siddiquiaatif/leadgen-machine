@@ -70,6 +70,10 @@ export const leads = mysqlTable("leads", {
   // Contact enrichment (Find Contact Info) — JSON payload with emails/phones/management/sources
   contactEnrichment: text("contactEnrichment"),
   enrichmentStatus: mysqlEnum("enrichmentStatus", ["none", "enriching", "done", "failed"]).default("none").notNull(),
+  // Extract verified info — distilled JSON: founding/current directors + API-verified emails/phones
+  verifiedExtract: text("verifiedExtract"),
+  verifiedExtractStatus: mysqlEnum("verifiedExtractStatus", ["none", "extracting", "done", "failed"]).default("none").notNull(),
+  verifiedExtractAt: timestamp("verifiedExtractAt"),
   // AI scoring — labels exactly: Hot, Warm, Cold
   scoreLabel: mysqlEnum("scoreLabel", ["hot", "warm", "cold"]),
   scoreValue: int("scoreValue"),

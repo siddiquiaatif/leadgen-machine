@@ -29,6 +29,13 @@
       "when": 1785406425916,
       "tag": "0003_wonderful_chronomancer",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1785595667136,
+      "tag": "0004_right_loa",
+      "breakpoints": true
     }
   ]
 }

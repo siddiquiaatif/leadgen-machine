@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, Search, Send, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, Search, Send, ShieldCheck, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
 
@@ -28,6 +28,49 @@ type EnrichedContact = {
   enrichedAt: string;
 };
 
+type VerificationStatus = "verified" | "risky" | "invalid";
+
+type VerifiedEmail = {
+  value: string;
+  status: VerificationStatus;
+  reason: string;
+  method: string;
+  onCompanyDomain: boolean;
+  isRoleAddress: boolean;
+  source: string;
+};
+
+type VerifiedPhone = {
+  value: string;
+  normalized: string;
+  status: VerificationStatus;
+  reason: string;
+  kind: "mobile" | "landline" | "unknown";
+  source: string;
+};
+
+type VerifiedPerson = {
+  name: string;
+  title: string;
+  role: "founder" | "current" | "both";
+  since: string;
+  emails: VerifiedEmail[];
+  phones: VerifiedPhone[];
+  linkedinUrl: string;
+  source: string;
+};
+
+type VerifiedExtract = {
+  companyDomain: string;
+  legalName: string;
+  people: VerifiedPerson[];
+  companyEmails: VerifiedEmail[];
+  companyPhones: VerifiedPhone[];
+  summary: string;
+  stats: { verifiedEmails: number; riskyEmails: number; verifiedPhones: number; people: number };
+  extractedAt: number;
+};
+
 function parseEnrichment(raw: string | null | undefined): EnrichedContact | null {
   if (!raw) return null;
   try {
@@ -37,6 +80,92 @@ function parseEnrichment(raw: string | null | undefined): EnrichedContact | null
   } catch {
     return null;
   }
+}
+
+function parseVerifiedExtract(raw: string | null | undefined): VerifiedExtract | null {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw);
+    if (p && Array.isArray(p.people) && Array.isArray(p.companyEmails) && Array.isArray(p.companyPhones)) {
+      return p as VerifiedExtract;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const ROLE_LABEL: Record<VerifiedPerson["role"], string> = {
+  founder: "Founding director",
+  current: "Current director",
+  both: "Founder & current director",
+};
+
+function StatusChip({ status, title }: { status: VerificationStatus; title?: string }) {
+  const verified = status === "verified";
+  return (
+    <span
+      title={title}
+      className={`font-mono-label text-[8px] uppercase px-1 py-px align-middle ${
+        verified ? "bg-foreground text-background" : "border border-primary text-primary"
+      }`}
+    >
+      {verified ? "Verified" : "Risky"}
+    </span>
+  );
+}
+
+function CopyBtn({ value, label }: { value: string; label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={`Copy ${value}`}
+      className="ml-1.5 text-muted-foreground hover:text-primary transition-colors align-middle"
+      onClick={() => { navigator.clipboard.writeText(value); toast.success(`${label} copied`); }}
+    >
+      <Copy className="h-3 w-3 inline" />
+    </button>
+  );
+}
+
+function VerifiedEmailRow({ email }: { email: VerifiedEmail }) {
+  return (
+    <li className="text-xs break-all">
+      <a href={`mailto:${email.value}`} className="hover:text-primary transition-colors">{email.value}</a>
+      <CopyBtn value={email.value} label="Email" />
+      <span className="ml-1.5"><StatusChip status={email.status} title={email.reason} /></span>
+      {email.onCompanyDomain && (
+        <span className="ml-1 font-mono-label text-[8px] uppercase text-muted-foreground">own domain</span>
+      )}
+      {email.source && <span className="text-muted-foreground"> — {email.source}</span>}
+    </li>
+  );
+}
+
+function VerifiedPhoneRow({ phone }: { phone: VerifiedPhone }) {
+  return (
+    <li className="text-xs break-all">
+      <a href={`tel:${(phone.normalized || phone.value).replace(/[^+\d]/g, "")}`} className="hover:text-primary transition-colors">{phone.value}</a>
+      <CopyBtn value={phone.value} label="Phone" />
+      <span className="ml-1.5"><StatusChip status={phone.status} title={phone.reason} /></span>
+      {phone.kind !== "unknown" && (
+        <span className="ml-1 font-mono-label text-[8px] uppercase text-muted-foreground">{phone.kind}</span>
+      )}
+      {phone.source && <span className="text-muted-foreground"> — {phone.source}</span>}
+    </li>
+  );
+}
+
+function verifiedExtractToText(v: VerifiedExtract): string {
+  const lines: string[] = [];
+  for (const p of v.people) {
+    lines.push(`${p.name}\t${p.title || "—"}\t${ROLE_LABEL[p.role]}${p.since ? ` (since ${p.since})` : ""}`);
+    for (const e of p.emails) lines.push(`\t${e.value}\t${e.status}`);
+    for (const ph of p.phones) lines.push(`\t${ph.value}\t${ph.status}`);
+  }
+  for (const e of v.companyEmails) lines.push(`${e.value}\t${e.status}\t${e.source}`);
+  for (const ph of v.companyPhones) lines.push(`${ph.value}\t${ph.status}\t${ph.source}`);
+  return lines.join("\n");
 }
 
 function OutreachEditor({ msg, onInvalidate }: { msg: OutreachMessage; onInvalidate: () => void }) {
@@ -139,7 +268,10 @@ export default function LeadDetailPage() {
     {
       enabled: !!leadId,
       // Poll while background contact research is running so results appear when done
-      refetchInterval: q => (q.state.data?.enrichmentStatus === "enriching" ? 4000 : false),
+      refetchInterval: q =>
+        q.state.data?.enrichmentStatus === "enriching" || q.state.data?.verifiedExtractStatus === "extracting"
+          ? 4000
+          : false,
     },
   );
   const { data: messages } = trpc.leadgen.outreach.list.useQuery({ leadId }, { enabled: !!leadId });
@@ -193,6 +325,13 @@ export default function LeadDetailPage() {
     },
     onError: e => { invalidateAll(); toast.error(e.message); },
   });
+  const extractMutation = trpc.leadgen.enrichment.extractVerified.useMutation({
+    onSuccess: () => {
+      invalidateAll();
+      toast.success("Verified extraction started — checking registry records and testing each contact");
+    },
+    onError: e => { invalidateAll(); toast.error(e.message); },
+  });
 
   // Fire a completion/failure toast when background enrichment finishes
   const prevEnrichStatus = useRef<string | null | undefined>(undefined);
@@ -213,6 +352,25 @@ export default function LeadDetailPage() {
     prevEnrichStatus.current = status;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lead?.enrichmentStatus]);
+
+  // Fire a completion/failure toast when background verified extraction finishes
+  const prevExtractStatus = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const status = lead?.verifiedExtractStatus;
+    if (prevExtractStatus.current === "extracting" && status && status !== "extracting") {
+      if (status === "done") {
+        const v = parseVerifiedExtract(lead?.verifiedExtract);
+        toast.success(v
+          ? `Verified info extracted — ${v.stats.people} decision-maker(s), ${v.stats.verifiedEmails} verified email(s), ${v.stats.verifiedPhones} verified phone(s)`
+          : "Verified extraction finished");
+      } else if (status === "failed") {
+        toast.error("Verified extraction failed — run Find Contact Info first, then try again");
+      }
+      invalidateAll();
+    }
+    prevExtractStatus.current = status;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lead?.verifiedExtractStatus]);
 
   if (isLoading) {
     return (
@@ -235,6 +393,8 @@ export default function LeadDetailPage() {
   const researched = lead.researchStatus === "done";
   const enrichment = parseEnrichment(lead.contactEnrichment);
   const enriching = enrichMutation.isPending || lead.enrichmentStatus === "enriching";
+  const verified = parseVerifiedExtract(lead.verifiedExtract);
+  const extracting = extractMutation.isPending || lead.verifiedExtractStatus === "extracting";
 
   return (
     <div className="container py-6">
@@ -343,6 +503,14 @@ export default function LeadDetailPage() {
                 <div className="flex items-center justify-between">
                   <p className="font-mono-label text-[9px] text-muted-foreground">Web research findings</p>
                   <div className="flex items-center gap-2">
+                    <Button
+                      size="sm" variant="outline" className="font-mono-label text-[9px] h-6 px-2"
+                      disabled={extracting}
+                      onClick={() => extractMutation.mutate({ leadId: lead.id })}
+                    >
+                      <ShieldCheck className="h-3 w-3 mr-1" />
+                      {extracting ? "Extracting…" : verified ? "Re-extract verified info" : "Extract verified info"}
+                    </Button>
                     {(enrichment.emails.length > 0 || enrichment.phones.length > 0 || enrichment.management.length > 0) && (
                       <button
                         type="button"
@@ -365,6 +533,121 @@ export default function LeadDetailPage() {
                     </span>
                   </div>
                 </div>
+                {extracting && (
+                  <p className="text-xs text-muted-foreground animate-pulse">
+                    Resolving founding vs current directors from registry records and testing every email/phone for deliverability… up to a minute.
+                  </p>
+                )}
+                {!extracting && lead.verifiedExtractStatus === "failed" && !verified && (
+                  <p className="text-xs text-primary">Verified extraction failed — please try again.</p>
+                )}
+                {!extracting && verified && (
+                  <div className="border border-foreground p-3 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono-label text-[9px] text-foreground">Verified info</p>
+                        <p className="font-mono-label text-[8px] text-muted-foreground mt-0.5">
+                          {verified.stats.people} decision-maker(s) · {verified.stats.verifiedEmails} verified email(s)
+                          {verified.stats.riskyEmails > 0 ? ` · ${verified.stats.riskyEmails} risky` : ""} · {verified.stats.verifiedPhones} verified phone(s)
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          className="font-mono-label text-[8px] text-muted-foreground hover:text-primary transition-colors uppercase"
+                          onClick={() => {
+                            navigator.clipboard.writeText(verifiedExtractToText(verified));
+                            toast.success("Verified info copied");
+                          }}
+                        >
+                          Copy all
+                        </button>
+                        <span className="font-mono-label text-[8px] text-muted-foreground">
+                          {new Date(verified.extractedAt).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    {(verified.legalName || verified.companyDomain) && (
+                      <div className="text-xs text-muted-foreground break-words">
+                        {verified.legalName && <span>{verified.legalName}</span>}
+                        {verified.legalName && verified.companyDomain && <span> · </span>}
+                        {verified.companyDomain && (
+                          <a href={`https://${verified.companyDomain}`} target="_blank" rel="noreferrer" className="hover:text-primary transition-colors">
+                            {verified.companyDomain}
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    {verified.people.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        No founding or current director could be confirmed from public registry records.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {verified.people.map((p, i) => (
+                          <div key={i} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                              <span className="text-sm font-medium break-words">{p.name}</span>
+                              <span className={`font-mono-label text-[8px] uppercase px-1 py-px ${
+                                p.role === "both" ? "bg-primary text-primary-foreground"
+                                : p.role === "current" ? "bg-foreground text-background"
+                                : "border border-border text-muted-foreground"
+                              }`}>
+                                {ROLE_LABEL[p.role]}
+                              </span>
+                              {p.since && <span className="font-mono-label text-[8px] text-muted-foreground">since {p.since}</span>}
+                            </div>
+                            {p.title && <p className="text-xs text-muted-foreground break-words">{p.title}</p>}
+                            {p.emails.length > 0 && (
+                              <ul className="mt-1 space-y-1">
+                                {p.emails.map((e, j) => <VerifiedEmailRow key={j} email={e} />)}
+                              </ul>
+                            )}
+                            {p.phones.length > 0 && (
+                              <ul className="mt-1 space-y-1">
+                                {p.phones.map((ph, j) => <VerifiedPhoneRow key={j} phone={ph} />)}
+                              </ul>
+                            )}
+                            {p.emails.length === 0 && p.phones.length === 0 && (
+                              <p className="text-xs text-muted-foreground mt-1">No direct contact published — use the company channels below.</p>
+                            )}
+                            {p.linkedinUrl && (
+                              <a href={p.linkedinUrl} target="_blank" rel="noreferrer" className="text-xs text-muted-foreground hover:text-primary transition-colors break-all">
+                                {p.linkedinUrl}
+                              </a>
+                            )}
+                            {p.source && <p className="font-mono-label text-[8px] text-muted-foreground mt-1 break-words">{p.source}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {verified.companyEmails.length > 0 && (
+                      <div>
+                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Company emails (working)</p>
+                        <ul className="space-y-1">
+                          {verified.companyEmails.map((e, i) => <VerifiedEmailRow key={i} email={e} />)}
+                        </ul>
+                      </div>
+                    )}
+                    {verified.companyPhones.length > 0 && (
+                      <div>
+                        <p className="font-mono-label text-[9px] text-muted-foreground mb-1">Company phones (working)</p>
+                        <ul className="space-y-1">
+                          {verified.companyPhones.map((p, i) => <VerifiedPhoneRow key={i} phone={p} />)}
+                        </ul>
+                      </div>
+                    )}
+                    {verified.summary && (
+                      <p className="text-xs text-muted-foreground leading-relaxed">{verified.summary}</p>
+                    )}
+                    <p className="font-mono-label text-[8px] text-muted-foreground">
+                      Emails checked live via DNS/MX lookups; phones checked against numbering-plan rules. Masked or partial values are never stored.
+                    </p>
+                  </div>
+                )}
                 {enrichment.emails.length === 0 && enrichment.phones.length === 0 && enrichment.management.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
                     No complete, verified contact details were found publicly. Masked or partial data (e.g. numbers ending in XXXXXX) is never saved.

@@ -1,0 +1,401 @@
+import { invokeLLM } from "./_core/llm";
+import type { Lead } from "../drizzle/schema";
+import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
+import { verifyEmail, verifyPhone, type VerificationStatus } from "./contactVerification";
+
+function textContent(raw: unknown): string {
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw)) {
+    return raw
+      .map(p => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p ? (p as { text: string }).text : ""))
+      .join("");
+  }
+  return "";
+}
+
+/* ------------------------------------------------------------------ *
+ * "Extract verified info": distills the raw research findings into the
+ * decision-maker picture — who founded the company, who currently runs
+ * it (deduplicated when the same person) — plus only those emails and
+ * phones that pass live verification.
+ * ------------------------------------------------------------------ */
+
+export interface VerifiedPerson {
+  name: string;
+  title: string;
+  /** "founder" = established the company, "current" = currently in charge, "both" = same person */
+  role: "founder" | "current" | "both";
+  /** Appointment/incorporation year when known */
+  since: string;
+  emails: VerifiedEmail[];
+  phones: VerifiedPhone[];
+  linkedinUrl: string;
+  source: string;
+}
+
+export interface VerifiedEmail {
+  value: string;
+  status: VerificationStatus;
+  reason: string;
+  method: string;
+  /** true when the address sits on the company's own domain */
+  onCompanyDomain: boolean;
+  isRoleAddress: boolean;
+  source: string;
+}
+
+export interface VerifiedPhone {
+  value: string;
+  normalized: string;
+  status: VerificationStatus;
+  reason: string;
+  kind: "mobile" | "landline" | "unknown";
+  source: string;
+}
+
+export interface VerifiedExtract {
+  companyDomain: string;
+  /** Legal/registered company name if the research clarified it */
+  legalName: string;
+  people: VerifiedPerson[];
+  /** Company-level (non person-specific) verified emails */
+  companyEmails: VerifiedEmail[];
+  /** Company-level verified phones */
+  companyPhones: VerifiedPhone[];
+  summary: string;
+  /** Counts for quick UI display */
+  stats: { verifiedEmails: number; riskyEmails: number; verifiedPhones: number; people: number };
+  extractedAt: number;
+}
+
+interface RawPerson {
+  name: string;
+  title: string;
+  role: string;
+  since: string;
+  emails: string[];
+  phones: string[];
+  linkedinUrl: string;
+  source: string;
+}
+
+interface RawExtract {
+  companyDomain: string;
+  legalName: string;
+  people: RawPerson[];
+  companyEmails: { value: string; source: string }[];
+  companyPhones: { value: string; source: string }[];
+  summary: string;
+}
+
+function normalizeRole(role: string): "founder" | "current" | "both" {
+  const r = (role || "").toLowerCase();
+  if (r.includes("both")) return "both";
+  if (r.includes("found") || r.includes("establish") || r.includes("promoter") || r.includes("original")) return "founder";
+  return "current";
+}
+
+function domainOf(url: string): string {
+  const cleaned = (url || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
+  return cleaned.split(/[/?#]/)[0] ?? "";
+}
+
+/** Verify one email and shape it for storage. */
+async function toVerifiedEmail(value: string, source: string, companyDomain: string): Promise<VerifiedEmail | null> {
+  if (!isValidEmail(value)) return null;
+  const v = await verifyEmail(value);
+  if (v.status === "invalid") return null; // only working addresses are kept
+  return {
+    value: v.email,
+    status: v.status,
+    reason: v.reason,
+    method: v.method,
+    onCompanyDomain: !!companyDomain && v.domain === companyDomain,
+    isRoleAddress: v.isRoleAddress,
+    source: (source || "web research").slice(0, 300),
+  };
+}
+
+function toVerifiedPhone(value: string, source: string): VerifiedPhone | null {
+  if (!isValidPhone(value)) return null;
+  const v = verifyPhone(value);
+  if (v.status === "invalid") return null;
+  return {
+    value: v.phone,
+    normalized: v.normalized,
+    status: v.status,
+    reason: v.reason,
+    kind: v.kind,
+    source: (source || "web research").slice(0, 300),
+  };
+}
+
+/**
+ * Merge duplicate people: the same human appearing as both founder and current
+ * director collapses into a single entry with role "both" (no redundant rows).
+ */
+export function dedupePeople(people: VerifiedPerson[]): VerifiedPerson[] {
+  const byName = new Map<string, VerifiedPerson>();
+  for (const p of people) {
+    const key = p.name.trim().toLowerCase().replace(/\s+/g, " ").replace(/^(mr|mrs|ms|dr)\.?\s+/i, "");
+    const existing = byName.get(key);
+    if (!existing) {
+      byName.set(key, p);
+      continue;
+    }
+    // Same person found in both capacities → single entry, role "both"
+    existing.role = existing.role === p.role ? existing.role : "both";
+    existing.title = [existing.title, p.title]
+      .map(t => t.trim()).filter(Boolean)
+      .filter((t, i, arr) => arr.findIndex(x => x.toLowerCase() === t.toLowerCase()) === i)
+      .join(" / ").slice(0, 200);
+    existing.since = existing.since || p.since;
+    existing.linkedinUrl = existing.linkedinUrl || p.linkedinUrl;
+    const seenE = new Set(existing.emails.map(e => e.value));
+    for (const e of p.emails) if (!seenE.has(e.value)) { existing.emails.push(e); seenE.add(e.value); }
+    const seenP = new Set(existing.phones.map(x => x.normalized || x.value));
+    for (const ph of p.phones) if (!seenP.has(ph.normalized || ph.value)) { existing.phones.push(ph); seenP.add(ph.normalized || ph.value); }
+    if (p.source && !existing.source.includes(p.source)) {
+      existing.source = `${existing.source}; ${p.source}`.slice(0, 300);
+    }
+  }
+  return Array.from(byName.values());
+}
+
+/** Order: people who both founded and still run the company first, then current, then founders. */
+function rolePriority(role: VerifiedPerson["role"]): number {
+  return role === "both" ? 0 : role === "current" ? 1 : 2;
+}
+
+/**
+ * Runs a focused research pass on leadership history, then verifies every
+ * email/phone through the free verification layer. Existing enrichment
+ * findings are used as input context so nothing already discovered is lost.
+ */
+export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContact | null): Promise<VerifiedExtract> {
+  const identity = [
+    `Company: ${lead.companyName}`,
+    lead.location ? `Location: ${lead.location}` : "",
+    lead.industry ? `Industry: ${lead.industry}` : "",
+    lead.website ? `Website: ${lead.website}` : "",
+  ].filter(Boolean).join("\n");
+
+  const priorFindings = enrichment
+    ? [
+        enrichment.summary ? `Summary: ${enrichment.summary}` : "",
+        enrichment.emails.length ? `Emails already found:\n${enrichment.emails.map(e => `- ${e.value} (${e.source})`).join("\n")}` : "",
+        enrichment.phones.length ? `Phones already found:\n${enrichment.phones.map(p => `- ${p.value} (${p.source})`).join("\n")}` : "",
+        enrichment.management.length ? `People already found:\n${enrichment.management.map(m => `- ${m.name} — ${m.title} (${m.source})`).join("\n")}` : "",
+      ].filter(Boolean).join("\n\n")
+    : "";
+
+  // Leadership-history research: who established the company, who runs it now.
+  const research = await Promise.allSettled([
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{
+        role: "user",
+        content: `Research the leadership history of the company below and determine two things precisely:
+1. FOUNDER(S)/PROMOTER(S): who originally established/incorporated the company, and in which year.
+2. CURRENT DIRECTOR(S)/MANAGEMENT: who is in charge TODAY (active directors, managing director, CEO, proprietor, partners) with appointment year if available. Explicitly note anyone who has resigned or is no longer active — those must be excluded.
+If the founder is still the current director, say so explicitly.
+
+For Indian companies use MCA / Zauba Corp / Tofler / IndiaFilings registry records (they list directors with appointment dates and status), plus the company website's about/team page, LinkedIn, and news.
+Also report each person's direct email and phone if published anywhere, and their LinkedIn profile URL.
+Report the company's real official website domain.
+Never report masked or partial contact values.
+
+${identity}
+
+${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`,
+      }],
+      tools: [{ type: "web_search" } as never],
+    }),
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{
+        role: "user",
+        content: `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
+
+${identity}
+
+${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
+      }],
+      tools: [{ type: "web_search" } as never],
+    }),
+  ]);
+
+  const notes = research
+    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeLLM>>> => r.status === "fulfilled")
+    .map(r => textContent(r.value.choices[0]?.message?.content).trim())
+    .filter(Boolean);
+
+  if (notes.length === 0 && !priorFindings) {
+    throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
+  }
+
+  const response = await invokeLLM({
+    messages: [
+      {
+        role: "system",
+        content: `You distill company research into a verified decision-maker record. Rules:
+- companyDomain: the company's real official domain (e.g. "acme.co.in"), lowercase, no protocol/www. Empty string if genuinely unknown.
+- legalName: registered legal name if the notes state it, else empty string.
+- people: only REAL named individuals who founded the company or currently run it. role must be exactly "founder" (established it but is no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). If the same person founded and still runs the company, emit ONE entry with role "both" — never duplicate the person. EXCLUDE resigned/former/inactive directors. since = year as a 4-digit string when known, else "".
+- Each person's emails/phones: only values explicitly attributed to that person in the notes. Never invent pattern-based addresses.
+- companyEmails/companyPhones: general company channels not tied to a specific person, each with source.
+- Copy every contact value EXACTLY as it appears. Omit anything masked, partial, placeholder, or guessed.
+- summary: 2-4 sentences covering who founded the company, who runs it now, and which sources confirmed it.
+Return empty arrays rather than guesses.`,
+      },
+      { role: "user", content: `RESEARCH NOTES:\n\n${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}` },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "verified_extract",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            companyDomain: { type: "string" },
+            legalName: { type: "string" },
+            people: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  title: { type: "string" },
+                  role: { type: "string", enum: ["founder", "current", "both"] },
+                  since: { type: "string" },
+                  emails: { type: "array", items: { type: "string" } },
+                  phones: { type: "array", items: { type: "string" } },
+                  linkedinUrl: { type: "string" },
+                  source: { type: "string" },
+                },
+                required: ["name", "title", "role", "since", "emails", "phones", "linkedinUrl", "source"],
+                additionalProperties: false,
+              },
+            },
+            companyEmails: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { value: { type: "string" }, source: { type: "string" } },
+                required: ["value", "source"],
+                additionalProperties: false,
+              },
+            },
+            companyPhones: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { value: { type: "string" }, source: { type: "string" } },
+                required: ["value", "source"],
+                additionalProperties: false,
+              },
+            },
+            summary: { type: "string" },
+          },
+          required: ["companyDomain", "legalName", "people", "companyEmails", "companyPhones", "summary"],
+          additionalProperties: false,
+        },
+      },
+    },
+  });
+
+  let raw: RawExtract;
+  try {
+    raw = JSON.parse(textContent(response.choices[0]?.message?.content)) as RawExtract;
+  } catch {
+    throw new Error("Verified extraction returned an unexpected response — please try again.");
+  }
+
+  const companyDomain = domainOf(raw.companyDomain || lead.website || "");
+
+  // Verify people's contacts
+  const people: VerifiedPerson[] = [];
+  for (const p of (raw.people || []).slice(0, 15)) {
+    if (!isValidName(p.name)) continue;
+    const emails = (await Promise.all(
+      (p.emails || []).slice(0, 6).map(e => toVerifiedEmail(e, p.source || "leadership research", companyDomain)),
+    )).filter((e): e is VerifiedEmail => !!e);
+    const phones = (p.phones || []).slice(0, 6)
+      .map(ph => toVerifiedPhone(ph, p.source || "leadership research"))
+      .filter((x): x is VerifiedPhone => !!x);
+    people.push({
+      name: p.name.trim(),
+      title: (p.title || "").trim().slice(0, 200),
+      role: normalizeRole(p.role),
+      since: /^\d{4}$/.test((p.since || "").trim()) ? p.since.trim() : "",
+      emails,
+      phones,
+      linkedinUrl: /^https?:\/\/(www\.)?linkedin\.com\//i.test((p.linkedinUrl || "").trim()) ? p.linkedinUrl.trim() : "",
+      source: (p.source || "leadership research").slice(0, 300),
+    });
+  }
+
+  const dedupedPeople = dedupePeople(people).sort((a, b) => rolePriority(a.role) - rolePriority(b.role));
+
+  // Verify company-level channels, folding in anything already enriched so
+  // nothing genuine is lost (the user asked to keep multiple data points).
+  const emailCandidates: { value: string; source: string }[] = [
+    ...(raw.companyEmails || []),
+    ...(enrichment?.emails || []),
+  ];
+  const phoneCandidates: { value: string; source: string }[] = [
+    ...(raw.companyPhones || []),
+    ...(enrichment?.phones || []),
+  ];
+
+  const peopleEmails = new Set(dedupedPeople.flatMap(p => p.emails.map(e => e.value.toLowerCase())));
+  const seenEmail = new Set<string>();
+  const companyEmails: VerifiedEmail[] = [];
+  for (const cand of emailCandidates.slice(0, 40)) {
+    const key = cand.value.trim().toLowerCase();
+    if (seenEmail.has(key) || peopleEmails.has(key)) continue;
+    seenEmail.add(key);
+    const v = await toVerifiedEmail(cand.value, cand.source, companyDomain);
+    if (v) companyEmails.push(v);
+    if (companyEmails.length >= 20) break;
+  }
+
+  const peoplePhones = new Set(dedupedPeople.flatMap(p => p.phones.map(x => x.normalized || x.value)));
+  const seenPhone = new Set<string>();
+  const companyPhones: VerifiedPhone[] = [];
+  for (const cand of phoneCandidates.slice(0, 40)) {
+    const v = toVerifiedPhone(cand.value, cand.source);
+    if (!v) continue;
+    const key = v.normalized || v.value;
+    if (seenPhone.has(key) || peoplePhones.has(key)) continue;
+    seenPhone.add(key);
+    companyPhones.push(v);
+    if (companyPhones.length >= 20) break;
+  }
+
+  // Company-domain, non-role addresses first — most useful for outreach.
+  companyEmails.sort((a, b) => {
+    const score = (e: VerifiedEmail) => (e.status === "verified" ? 0 : 1) * 4 + (e.onCompanyDomain ? 0 : 2) + (e.isRoleAddress ? 1 : 0);
+    return score(a) - score(b);
+  });
+
+  const allEmails = [...dedupedPeople.flatMap(p => p.emails), ...companyEmails];
+  const allPhones = [...dedupedPeople.flatMap(p => p.phones), ...companyPhones];
+
+  return {
+    companyDomain,
+    legalName: (raw.legalName || "").trim().slice(0, 300),
+    people: dedupedPeople,
+    companyEmails,
+    companyPhones,
+    summary: (raw.summary || "").slice(0, 2000),
+    stats: {
+      verifiedEmails: allEmails.filter(e => e.status === "verified").length,
+      riskyEmails: allEmails.filter(e => e.status === "risky").length,
+      verifiedPhones: allPhones.filter(p => p.status === "verified").length,
+      people: dedupedPeople.length,
+    },
+    extractedAt: Date.now(),
+  };
+}

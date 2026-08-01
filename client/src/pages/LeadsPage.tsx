@@ -34,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Download, ListChecks, Plus, Search, SearchCheck, Send, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
+import { Download, ListChecks, Plus, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
 
 /** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
 export function extractRating(sourceDetail: string | null | undefined): number | null {
@@ -197,6 +197,14 @@ export default function LeadsPage() {
     },
     onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
   });
+  const bulkExtractMutation = trpc.leadgen.enrichment.extractVerifiedBulk.useMutation({
+    onSuccess: r => {
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`Verified extraction started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — open each lead to see the verified block`);
+      setSelectedIds(new Set());
+    },
+    onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
+  });
 
   const filtered = useMemo(() => {
     let list = leads ?? [];
@@ -261,7 +269,7 @@ export default function LeadsPage() {
       return next;
     });
   };
-  const bulkBusy = bulkResearchMutation.isPending || bulkSequenceMutation.isPending || bulkMoveStageMutation.isPending || bulkRemoveMutation.isPending || bulkEnrichMutation.isPending;
+  const bulkBusy = bulkResearchMutation.isPending || bulkSequenceMutation.isPending || bulkMoveStageMutation.isPending || bulkRemoveMutation.isPending || bulkEnrichMutation.isPending || bulkExtractMutation.isPending;
 
   const handleExportSelected = () => {
     if (selCount === 0) return;
@@ -497,6 +505,17 @@ export default function LeadsPage() {
           >
             <SearchCheck className="h-3 w-3 mr-1" />
             {bulkEnrichMutation.isPending ? "Finding contacts…" : `Find contacts (${selCount})`}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy || selCount > 8}
+            title={selCount > 8 ? "Max 8 leads per verified-extraction batch — each contact is tested individually" : "Resolve founder vs current director and verify every email/phone"}
+            onClick={() => bulkExtractMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+          >
+            <ShieldCheck className="h-3 w-3 mr-1" />
+            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})`}
           </Button>
           <Button
             size="sm"

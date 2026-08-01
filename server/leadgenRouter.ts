@@ -7,6 +7,7 @@ import { protectedProcedure, router } from "./_core/trpc";
 import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
 import { bulkRouter, inboxRouter, templatesRouter } from "./inboxTemplatesRouter";
 import { enrichLeadContacts, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
+import { extractVerifiedInfo, type VerifiedExtract } from "./verifiedExtraction";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -97,6 +98,63 @@ async function startContactEnrichment(userId: number, leadId: number) {
   await db.updateLead(leadId, userId, { enrichmentStatus: "enriching" });
   void runContactEnrichment(userId, leadId).catch(() => {
     /* enrichmentStatus is set to "failed" inside runContactEnrichment */
+  });
+  return { started: true as const, leadId };
+}
+
+/**
+ * Distils raw research findings into the verified decision-maker record:
+ * founding vs current director (deduped when the same person), plus emails and
+ * phones that pass live verification (DNS/MX for mail, numbering-plan checks).
+ */
+export async function runVerifiedExtraction(userId: number, leadId: number) {
+  const lead = await requireLead(leadId, userId);
+  try {
+    let enrichment: EnrichedContact | null = null;
+    if (lead.contactEnrichment) {
+      try {
+        enrichment = JSON.parse(lead.contactEnrichment) as EnrichedContact;
+      } catch {
+        enrichment = null;
+      }
+    }
+    const result: VerifiedExtract = await extractVerifiedInfo(lead, enrichment);
+    const updates: Record<string, unknown> = {
+      verifiedExtractStatus: "done",
+      verifiedExtract: JSON.stringify(result),
+      verifiedExtractAt: new Date(),
+    };
+    // Promote the strongest verified contact into empty lead fields only.
+    const primaryPerson = result.people[0];
+    const bestEmail = result.people.flatMap(p => p.emails).find(e => e.status === "verified")
+      ?? result.companyEmails.find(e => e.status === "verified")
+      ?? result.companyEmails[0];
+    const bestPhone = result.people.flatMap(p => p.phones).find(p => p.status === "verified")
+      ?? result.companyPhones.find(p => p.status === "verified")
+      ?? result.companyPhones[0];
+    if (!lead.email && bestEmail) updates.email = bestEmail.value;
+    if (!lead.phone && bestPhone) updates.phone = bestPhone.value;
+    if (!lead.contactName && primaryPerson) {
+      updates.contactName = primaryPerson.name;
+      if (!lead.jobTitle && primaryPerson.title) updates.jobTitle = primaryPerson.title;
+    }
+    if (!lead.website && result.companyDomain) updates.website = `https://${result.companyDomain}`;
+    await db.updateLead(leadId, userId, updates);
+    const detail = `Verified info extracted for ${lead.companyName}: ${result.stats.people} decision-maker(s), ${result.stats.verifiedEmails} verified email(s), ${result.stats.verifiedPhones} verified phone(s)`;
+    await db.logActivity({ userId, leadId, type: "verified_extracted", detail });
+    return { ok: true as const, leadId, ...result.stats };
+  } catch (err) {
+    await db.updateLead(leadId, userId, { verifiedExtractStatus: "failed" });
+    throw err;
+  }
+}
+
+/** Fast-return wrapper for verified extraction (same async pattern as enrichment). */
+async function startVerifiedExtraction(userId: number, leadId: number) {
+  await requireLead(leadId, userId);
+  await db.updateLead(leadId, userId, { verifiedExtractStatus: "extracting" });
+  void runVerifiedExtraction(userId, leadId).catch(() => {
+    /* verifiedExtractStatus is set to "failed" inside runVerifiedExtraction */
   });
   return { started: true as const, leadId };
 }
@@ -422,7 +480,24 @@ export const leadgenRouter = router({
       return rows.filter((l): l is NonNullable<typeof l> => Boolean(l)).map(l => ({
         leadId: l.id,
         enrichmentStatus: l.enrichmentStatus,
+        verifiedExtractStatus: l.verifiedExtractStatus,
       }));
+    }),
+    /* ---------- Feature 27: Extract verified info ---------- */
+    // Returns immediately; extraction continues in the background. Poll `status`.
+    extractVerified: protectedProcedure.input(z.object({ leadId: z.number() })).mutation(({ ctx, input }) => startVerifiedExtraction(ctx.user.id, input.leadId)),
+    extractVerifiedBulk: protectedProcedure.input(z.object({ leadIds: z.array(z.number()).min(1).max(8) })).mutation(async ({ ctx, input }) => {
+      let started = 0;
+      const failed: number[] = [];
+      for (const leadId of input.leadIds) {
+        try {
+          await startVerifiedExtraction(ctx.user.id, leadId);
+          started++;
+        } catch {
+          failed.push(leadId);
+        }
+      }
+      return { started, failed };
     }),
   }),
 

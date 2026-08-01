@@ -188,6 +188,25 @@
 - [x] Lead detail "Web research findings": show all emails/phones/people with copy-to-clipboard buttons (per-item copy + Copy all)
 - [x] Vitest coverage for expanded findings handling (raised-cap + completeness tests; 92 tests passing overall)
 
+## Feature 27: "Extract verified info" — distilled, API-verified management + contacts
+- [x] Email verification helper: free verification (syntax + MX/domain DNS lookup + disposable/role-address detection), no paid API keys required
+- [x] Phone normalization/validation helper (India + international, reject masked/incomplete)
+- [x] DB: verifiedExtract JSON column on leads (founding directors, current directors, verified emails/phones with status + method) + verifiedExtractAt
+- [x] Backend procedure leadgen.enrichment.extractVerified: resolve founding vs current director from registry data, dedup when same person, attach their verified working emails/phones, verify company emails
+- [x] Backend: enrichment.extractVerifiedBulk + status now reports verifiedExtractStatus (async background pattern, no 524 risk)
+- [x] Non-destructive: keeps all existing multi-contact findings intact (additive block only)
+- [x] UI: "Extract verified info" button in the Web research findings section (with extracting/failed states + polling)
+- [x] UI: verified block renders founding/current directors (dedup noted as "Founder & current director"), verified emails/phones with VERIFIED / RISKY badges, own-domain + mobile/landline tags, per-item copy + copy-all
+- [x] Tests: verification helper (syntax/masked/role/disposable/free-mail/no-MX, Indian mobile+landline, E.164, placeholders) and director dedupe (server/verifiedExtraction.test.ts)
+- [x] Tests: non-destructive/additive router behaviour — fast return + extracting status, verified block stored, existing enrichment JSON untouched, user-entered contacts never overwritten, failure path, bulk start (server/verifiedExtractRouter.test.ts — 116 tests passing overall)
+
+## Feature 28: CSV/Excel import of company names with auto-research (Option A)
+- [ ] Upload UI on Leads page accepting .csv/.xlsx containing company names (single column or auto-detected company column)
+- [ ] Parse file server-side, dedup against existing leads, create leads immediately with source=csv_import
+- [ ] Background batch research queue: auto-runs enrichment for imported leads in small batches with rate limiting, safe for a few hundred rows
+- [ ] Progress tracking: import job status (queued/researching/done counts) visible in UI; leads table shows researching state
+- [ ] Tests: file parsing (csv + xlsx, header/no-header, messy rows), dedup, queue batching
+
 ## Feature 24: Generate with AI (product auto-fill)
 
 ## Bug report: 524 gateway timeout on enrichment.run in production (HTML error page → "Unexpected token '<'" JSON parse error)
