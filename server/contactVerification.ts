@@ -1,14 +1,34 @@
 import { promises as dns } from "node:dns";
+import { probeMailbox, type SmtpProbeResult } from "./smtpProbe";
 
 /* ------------------------------------------------------------------ *
  * Free contact verification: no paid API keys required.
  *  - Email: syntax → domain MX/A records (DNS) → disposable/role checks
+ *           → optional SMTP RCPT probe to confirm the mailbox itself
  *  - Phone: normalization + plausibility (India-aware) + masked rejection
  * DNS MX lookup is the same first-stage check commercial verifiers use,
  * and it is free and unlimited from the server.
+ *
+ * IMPORTANT labelling rule: an MX-only result proves the DOMAIN accepts mail,
+ * NOT that the mailbox exists. Those results are reported as
+ * confidence "domain_only" and must never be presented as a verified mailbox.
  * ------------------------------------------------------------------ */
 
 export type VerificationStatus = "verified" | "risky" | "invalid";
+
+/**
+ * How far verification actually got. This is the field the UI must use for
+ * wording, because `status` alone overstates an MX-only check.
+ */
+export type EmailConfidence =
+  /** SMTP RCPT confirmed this specific mailbox. */
+  | "mailbox_confirmed"
+  /** Domain accepts mail; this individual mailbox was not confirmed. */
+  | "domain_only"
+  /** Domain accepts all addresses, so nothing specific can be proven. */
+  | "catch_all"
+  /** Syntax or domain check failed outright. */
+  | "failed";
 
 export interface EmailVerification {
   email: string;
@@ -21,6 +41,11 @@ export interface EmailVerification {
   isRoleAddress: boolean;
   isFreeProvider: boolean;
   mxFound: boolean;
+  /** What was actually proven. Drives all UI wording. */
+  confidence: EmailConfidence;
+  /** Result of the SMTP stage, when it was attempted. */
+  smtpResult?: SmtpProbeResult;
+  smtpDetail?: string;
 }
 
 export interface PhoneVerification {
@@ -61,7 +86,10 @@ const SYNTAX_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const MASK_RE = /[x*•#]{2,}/i;
 
 /** Pure (no network) email checks. Used standalone in tests and as stage 1. */
-export function inspectEmail(rawEmail: string): Omit<EmailVerification, "status" | "method" | "reason" | "mxFound"> & {
+export function inspectEmail(rawEmail: string): Omit<
+  EmailVerification,
+  "status" | "method" | "reason" | "mxFound" | "confidence" | "smtpResult" | "smtpDetail"
+> & {
   syntaxOk: boolean;
   isDisposable: boolean;
 } {
@@ -108,15 +136,15 @@ export async function verifyEmail(rawEmail: string): Promise<EmailVerification> 
   };
 
   if (!base.syntaxOk) {
-    return { ...common, status: "invalid", method: "syntax", reason: "Invalid or masked email format", mxFound: false };
+    return { ...common, status: "invalid", method: "syntax", reason: "Invalid or masked email format", mxFound: false, confidence: "failed" };
   }
   if (base.isDisposable) {
-    return { ...common, status: "invalid", method: "syntax+disposable", reason: "Disposable/temporary mailbox domain", mxFound: false };
+    return { ...common, status: "invalid", method: "syntax+disposable", reason: "Disposable/temporary mailbox domain", mxFound: false, confidence: "failed" };
   }
 
   const mxFound = await domainHasMailExchanger(base.domain);
   if (!mxFound) {
-    return { ...common, status: "invalid", method: "syntax+mx", reason: "Domain has no mail server (undeliverable)", mxFound: false };
+    return { ...common, status: "invalid", method: "syntax+mx", reason: "Domain has no mail server (undeliverable)", mxFound: false, confidence: "failed" };
   }
 
   if (base.isFreeProvider) {
@@ -126,18 +154,80 @@ export async function verifyEmail(rawEmail: string): Promise<EmailVerification> 
       method: "syntax+mx+provider",
       reason: "Deliverable, but a personal free-mail address (not on a company domain)",
       mxFound: true,
+      confidence: "domain_only",
     };
   }
 
   return {
     ...common,
-    status: "verified",
+    // MX-only cannot claim "verified" — the mailbox itself was never checked.
+    status: "risky",
     method: "syntax+mx",
     reason: base.isRoleAddress
-      ? "Deliverable company-domain role address"
-      : "Deliverable company-domain address",
+      ? "Company-domain role address on a domain that accepts mail — the mailbox itself was not confirmed"
+      : "Company-domain address on a domain that accepts mail — the mailbox itself was not confirmed",
     mxFound: true,
+    confidence: "domain_only",
   };
+}
+
+/**
+ * Full verification including the SMTP mailbox probe.
+ *
+ * Only this function can return confidence "mailbox_confirmed". When the probe
+ * cannot run (port 25 blocked, provider accepts all), the DNS-stage result is
+ * returned unchanged so we never overstate what was checked.
+ */
+export async function verifyEmailDeep(rawEmail: string): Promise<EmailVerification> {
+  const dnsStage = await verifyEmail(rawEmail);
+  if (dnsStage.confidence === "failed") return dnsStage;
+
+  const probe = await probeMailbox(dnsStage.email);
+  const withProbe = {
+    ...dnsStage,
+    smtpResult: probe.result,
+    smtpDetail: probe.detail,
+    method: `${dnsStage.method}+smtp`,
+  };
+
+  switch (probe.result) {
+    case "mailbox_exists":
+      return {
+        ...withProbe,
+        status: dnsStage.isFreeProvider ? "risky" : "verified",
+        confidence: "mailbox_confirmed",
+        reason: dnsStage.isFreeProvider
+          ? "Mailbox confirmed by the mail server, but it is a personal free-mail address"
+          : "Mailbox confirmed by the company's mail server",
+      };
+    case "mailbox_rejected":
+      return {
+        ...withProbe,
+        status: "invalid",
+        confidence: "failed",
+        reason: "The company's mail server rejected this mailbox as non-existent",
+      };
+    case "catch_all":
+      return {
+        ...withProbe,
+        status: "risky",
+        confidence: "catch_all",
+        reason: "The domain accepts mail for any address, so this specific mailbox cannot be confirmed",
+      };
+    default:
+      // inconclusive / unsupported — keep the honest DNS-stage wording.
+      return { ...withProbe, method: dnsStage.method };
+  }
+}
+
+/** Deep-verify several emails with bounded concurrency, preserving order. */
+export async function verifyEmailsDeep(emails: string[], concurrency = 3): Promise<EmailVerification[]> {
+  const out: EmailVerification[] = [];
+  for (let i = 0; i < emails.length; i += concurrency) {
+    const chunk = emails.slice(i, i + concurrency);
+    out.push(...await Promise.all(chunk.map(e => verifyEmailDeep(e))));
+  }
+  return out;
 }
 
 /** Verify several emails concurrently (bounded), preserving input order. */

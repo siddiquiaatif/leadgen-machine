@@ -265,3 +265,41 @@
 - [x] Leads page: the four AI bulk buttons stay enabled at any selection size — selections above the instant-run limit are queued instead of blocked, tooltips explain which path will run
 - [x] `BulkJobProgress` strip above the leads table: live per-job progress bar (done/skipped/failed), pause/resume/dismiss, poller that also nudges the queue forward, and it reappears after a page reload
 - [x] Vitest coverage for the queue (12 cases: batching, cursor resume, per-lead failure isolation, deleted-lead skip, existing-sequence skip, pause/resume, listing, cross-user access denial, dismiss) — 181 tests passing overall
+
+## Feature: Verified Company Lookup (single-entity, single-contact)
+- [x] Phase 0: resolve MCA public-access question in a real browser — MCA blocks all server-side calls (403 WAF) and its V3 Master Data Services page is labelled "for testing purposes only"; the V2 public URL no longer resolves. No scraping per user constraint. Official alternative found and verified live: data.gov.in MCA "Company Master Data" API (101 per-state resources, exact-name filter, includes registered email; NO director fields; snapshots dated up to 31 Mar 2021). Notes in /home/ubuntu/mca-access-check-2026-08-01.md + /home/ubuntu/mca-datagov-state-map.md
+- [x] Registry adapter contract (server/registry/types.ts): RegistryEntity/RegistryOfficer/RegistryAdapter, name normalisation stripping legal-form suffixes, seniority ranking, excluded-role list (auditors, company secretary, nominee, liquidator)
+- [x] `registeredEmail` field added to the adapter contract + company_entities schema (India-only field)
+- [x] Obtain free Companies House API key via webdev_request_secrets (UK officers need it; unauthenticated calls return 401) — plus DATA_GOV_IN_API_KEY; both validated live by scripts/verify-registry-keys.ts
+- [x] Create `company_entities` table: jurisdiction, registryNumber (CIN/companyNumber/SIREN), legalName, status, incorporationDate, registeredAddress, activityCodes, sizeSignals, registeredEmail, sourceRegister, sourceAsOf, capturedAt, rawPayload — applied to the live DB
+- [x] Create `company_officers` table: entityId, name, role, seniorityRank, appointedOn, resignedOn (null = current), isCurrent, isCorporate, source — applied to the live DB
+- [x] Build server/registry/franceAdapter.ts (recherche-entreprises.api.gouv.fr — live, no key, returns present officers, employee bands, filed revenue, VAT, geo)
+- [x] Build server/registry/ukAdapter.ts (Companies House REST API: /company, paginated /officers, /persons-with-significant-control) with a token-overlap relevance guard so nonsense queries return nothing
+- [x] Build server/registry/indiaAdapter.ts on data.gov.in MCA (37-state resource map, city→state resolution, legal-form name variants, registered email, per-state snapshot date, short timeout + retry)
+- [x] India honesty rules: never claim a director from MCA (dataset has none, officers always empty) and always surface that state file's own snapshot date
+- [x] Adapter vitest coverage incl. live integration: server/registry/ukAdapter.test.ts and server/registry/indiaAdapter.test.ts
+- [x] Build server/registry/resolve.ts: name normalisation, multi-signal scoring, auto-accept (>=72) vs needs-review vs no-match, plus an ambiguity margin so near-ties never auto-accept
+- [x] Penalise address agreement for high-density addresses (WeWork/Regus/Awfis/c-o/virtual office) in scoring, with the reason shown to the user
+- [x] Build server/registry/index.ts: adapter registry, availability reporting, and jurisdiction inference from a free-text location (returns undefined rather than guessing)
+- [x] Build server/registry/decisionMaker.ts: pick ONE current decision-maker by role seniority, exclude resignedOn, excluded roles and corporate officers; per-register confidence label + caveat
+- [x] Tests: resolver + jurisdiction inference (22 cases) and decision-maker selection (16 cases) — server/registry/resolve.test.ts, server/registry/decisionMaker.test.ts
+
+## Contact verification honesty fix
+
+- [x] Fix mislabelling: MX-only checks no longer report "verified" — they report confidence `domain_only` with wording "the mailbox itself was not confirmed"
+- [x] Add `EmailConfidence` (`mailbox_confirmed` | `domain_only` | `catch_all` | `failed`) as the field all UI wording must use
+- [x] Build server/smtpProbe.ts: SMTP RCPT mailbox probe that stops before DATA (never sends mail), with catch-all detection via a random-address control probe and an accept-all provider list (M365/Yahoo/Proofpoint/Mimecast)
+- [x] Wire `verifyEmailDeep` through verifiedExtraction, with stats split into `confirmedMailboxes` vs `domainOnlyEmails`
+- [x] Verify SMTP capability in this environment: outbound port 25 is BLOCKED (all probes time out at 8s) — probe degrades to `unsupported` + `domain_only` rather than faking a result. scripts/check-smtp-capability.ts
+- [x] Tests: 23 specs incl. one asserting the method string never advertises an SMTP check that did not run
+- [ ] Pending user decision: accept domain-only labelling (free) vs add a paid verifier API (ZeroBounce/NeverBounce) behind the same `confidence` field
+- [x] Add SMTP RCPT probe stage to contactVerification.ts to upgrade MX-only to mailbox-confirmed (code in place; blocked by port 25 in this environment, degrades honestly)
+- [x] Fix existing mislabelling: MX-only results are no longer shown as "verified"
+- [x] Build server/registry/lookup.ts + server/registryRouter.ts: single lookup procedure returning entity + one officer + registered contact, each field carrying provenance (`registry` / `derived` / `not_published`) and a dated source label; cache-first with per-jurisdiction TTL (IN 90d, live registers 14d)
+- [x] Registry lookup refuses to guess the country: returns `jurisdiction_unknown` and asks, and reports register failures as `unavailable` rather than a false `no_match`
+- [x] Tests: 19 lookup specs — provenance labelling, staleness wording, India no-director honesty, unavailable-vs-no-match, needs-review candidate passthrough (server/registry/lookup.test.ts)
+- [x] Build client/src/pages/CompanyLookupPage.tsx: search box (name + city/state + register selector), single result card, REGISTRY/DERIVED/NOT PUBLISHED provenance chips, freshness banner, candidate picker for needs-review, "what this register does not publish" panel, register-unavailable notice
+- [x] Route `/lookup` registered in App.tsx and "Registry Lookup" added to the sidebar nav
+- [x] Show explicit staleness warning when a record's snapshot date is older than 45 days, worded in months/years, plus a distinct warning when a register publishes no date at all
+- [x] Vitest coverage: resolution scoring, officer currency filter, decision-maker selection, adapter parsing, lookup provenance — full suite 298 tests / 23 files green
+- [x] Verify end-to-end against real companies: UK Monzo Bank Limited matched at 100 with a current director and resigned officers excluded; India AKG EXIM LIMITED matched with the 5-year-old snapshot warning, registered email, and no-director honesty; unknown country asks instead of guessing; nonsense name returns no_match with zero candidates

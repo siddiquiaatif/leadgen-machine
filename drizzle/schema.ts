@@ -260,3 +260,89 @@ export const bulkJobs = mysqlTable("bulk_jobs", {
 
 export type BulkJob = typeof bulkJobs.$inferSelect;
 export type InsertBulkJob = typeof bulkJobs.$inferInsert;
+
+/**
+ * A legally real company, identified by the number a government register gave it.
+ * One row = one entity in one jurisdiction. Facts here come only from official
+ * registers — never from AI inference — and every row records where it came from
+ * and how fresh that source was.
+ */
+export const companyEntities = mysqlTable("company_entities", {
+  id: int("id").autoincrement().primaryKey(),
+  /** ISO country code of the register: IN, GB, FR */
+  jurisdiction: varchar("jurisdiction", { length: 2 }).notNull(),
+  /** CIN (India), company number (UK), SIREN (France). Unique within jurisdiction. */
+  registryNumber: varchar("registryNumber", { length: 64 }).notNull(),
+  /** Exact legal name as filed */
+  legalName: varchar("legalName", { length: 500 }).notNull(),
+  /** Normalised name used for matching (lowercase, suffixes/punctuation stripped) */
+  normalizedName: varchar("normalizedName", { length: 500 }).notNull(),
+  /** Register status mapped to a common vocabulary */
+  status: mysqlEnum("status", ["active", "dormant", "dissolved", "struck_off", "liquidation", "unknown"]).default("unknown").notNull(),
+  /** Verbatim status string from the register, for display and audit */
+  statusRaw: varchar("statusRaw", { length: 120 }),
+  incorporationDate: varchar("incorporationDate", { length: 20 }),
+  dissolutionDate: varchar("dissolutionDate", { length: 20 }),
+  registeredAddress: text("registeredAddress"),
+  postalCode: varchar("postalCode", { length: 20 }),
+  region: varchar("region", { length: 120 }),
+  /** JSON array of activity codes (SIC for UK, NAF for FR, principal activity for IN) */
+  activityCodes: text("activityCodes"),
+  /** Size signals as filed: capital, employee band, accounts category, revenue */
+  paidUpCapital: varchar("paidUpCapital", { length: 60 }),
+  employeeBand: varchar("employeeBand", { length: 120 }),
+  sizeCategory: varchar("sizeCategory", { length: 60 }),
+  reportedRevenue: varchar("reportedRevenue", { length: 60 }),
+  vatNumber: varchar("vatNumber", { length: 40 }),
+  /** Contact email the company filed with the register (India publishes this; UK/FR do not) */
+  registeredEmail: varchar("registeredEmail", { length: 320 }),
+  latitude: varchar("latitude", { length: 32 }),
+  longitude: varchar("longitude", { length: 32 }),
+  /** Which register this came from, e.g. "INSEE/RNE", "Companies House", "MCA" */
+  sourceRegister: varchar("sourceRegister", { length: 120 }).notNull(),
+  /** Date the SOURCE data is current as of (may be far older than capturedAt for snapshots) */
+  sourceAsOf: varchar("sourceAsOf", { length: 40 }),
+  /** When we fetched it */
+  capturedAt: timestamp("capturedAt").defaultNow().notNull(),
+  /** Full source payload for audit, so we never have to guess what the register said */
+  rawPayload: text("rawPayload"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type CompanyEntity = typeof companyEntities.$inferSelect;
+export type InsertCompanyEntity = typeof companyEntities.$inferInsert;
+
+/**
+ * Officers/directors of an entity, as filed.
+ *
+ * Officer currency works differently per register, so `isCurrent` is set by the
+ * adapter rather than inferred here:
+ *  - UK: resignedOn is published, so isCurrent = (resignedOn is null)
+ *  - FR: the register publishes only present officers, so isCurrent = true
+ *  - IN: snapshot only — isCurrent reflects the snapshot date, not today
+ */
+export const companyOfficers = mysqlTable("company_officers", {
+  id: int("id").autoincrement().primaryKey(),
+  entityId: int("entityId").notNull(),
+  name: varchar("name", { length: 300 }).notNull(),
+  /** Role verbatim from the register, e.g. "Directeur Général", "Managing Director" */
+  role: varchar("role", { length: 200 }),
+  /** Seniority rank computed from role: lower = more senior. 999 = not a decision-maker. */
+  seniorityRank: int("seniorityRank").default(999).notNull(),
+  /** Officer identifier where the register issues one (DIN in India) */
+  officerNumber: varchar("officerNumber", { length: 64 }),
+  appointedOn: varchar("appointedOn", { length: 20 }),
+  resignedOn: varchar("resignedOn", { length: 20 }),
+  isCurrent: int("isCurrent").default(1).notNull(),
+  /** True when the officer is an organisation rather than a person */
+  isCorporate: int("isCorporate").default(0).notNull(),
+  birthYear: varchar("birthYear", { length: 8 }),
+  nationality: varchar("nationality", { length: 80 }),
+  sourceRegister: varchar("sourceRegister", { length: 120 }).notNull(),
+  sourceAsOf: varchar("sourceAsOf", { length: 40 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type CompanyOfficer = typeof companyOfficers.$inferSelect;
+export type InsertCompanyOfficer = typeof companyOfficers.$inferInsert;

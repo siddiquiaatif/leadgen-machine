@@ -1,0 +1,1 @@
+ALTER TABLE `company_entities` ADD `registeredEmail` varchar(320);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { inspectEmail, verifyPhone, verifyEmail } from "./contactVerification";
+import { inspectEmail, verifyPhone, verifyEmail, verifyEmailDeep } from "./contactVerification";
 import { dedupePeople, type VerifiedPerson } from "./verifiedExtraction";
 
 vi.mock("node:dns", () => ({
@@ -14,6 +14,19 @@ vi.mock("node:dns", () => ({
       return ["203.0.113.10"];
     },
   },
+}));
+
+// SMTP probing is stubbed: real port-25 conversations are not available in CI,
+// and firing them at third-party mail servers from a test suite is not okay.
+let probeResult: { result: string; detail: string; mxHost?: string } = { result: "unsupported", detail: "stub" };
+let probeCalls = 0;
+vi.mock("./smtpProbe", () => ({
+  probeMailbox: async () => {
+    probeCalls += 1;
+    return probeResult;
+  },
+  primaryMxHost: async () => "mail.example.com",
+  isAcceptAllProvider: () => false,
 }));
 
 function person(partial: Partial<VerifiedPerson>): VerifiedPerson {
@@ -61,29 +74,84 @@ describe("inspectEmail (pure syntax/classification stage)", () => {
   });
 });
 
-describe("verifyEmail (DNS-backed, no paid API)", () => {
-  it("marks a deliverable company-domain address verified", async () => {
+describe("verifyEmail (DNS stage only — must not overstate)", () => {
+  it("does NOT claim a company-domain address is verified from an MX check alone", async () => {
+    // MX proves the DOMAIN accepts mail; it says nothing about this mailbox.
     const r = await verifyEmail("director@acme.co.in");
-    expect(r.status).toBe("verified");
+    expect(r.status).toBe("risky");
+    expect(r.confidence).toBe("domain_only");
     expect(r.mxFound).toBe(true);
     expect(r.method).toContain("mx");
+    expect(r.reason).toMatch(/mailbox itself was not confirmed/i);
   });
 
   it("marks a domain with no mail server invalid", async () => {
     const r = await verifyEmail("director@nomx-company.com");
     expect(r.status).toBe("invalid");
     expect(r.mxFound).toBe(false);
+    expect(r.confidence).toBe("failed");
   });
 
   it("marks personal free-mail addresses risky rather than verified", async () => {
     const r = await verifyEmail("someone@gmail.com");
     expect(r.status).toBe("risky");
     expect(r.isFreeProvider).toBe(true);
+    expect(r.confidence).toBe("domain_only");
   });
 
   it("rejects disposable mailboxes and bad syntax without DNS", async () => {
     expect((await verifyEmail("x@mailinator.com")).status).toBe("invalid");
     expect((await verifyEmail("not-an-email")).status).toBe("invalid");
+  });
+});
+
+describe("verifyEmailDeep (SMTP mailbox stage)", () => {
+  it("only claims 'verified' when the mail server confirmed the mailbox", async () => {
+    probeResult = { result: "mailbox_exists", detail: "250 OK", mxHost: "mail.acme.co.in" };
+    const r = await verifyEmailDeep("director@acme.co.in");
+    expect(r.status).toBe("verified");
+    expect(r.confidence).toBe("mailbox_confirmed");
+    expect(r.method).toContain("smtp");
+    expect(r.reason).toMatch(/confirmed by the company's mail server/i);
+  });
+
+  it("marks a mailbox the server rejected as invalid", async () => {
+    probeResult = { result: "mailbox_rejected", detail: "550 no such user" };
+    const r = await verifyEmailDeep("nobody@acme.co.in");
+    expect(r.status).toBe("invalid");
+    expect(r.confidence).toBe("failed");
+  });
+
+  it("never claims a catch-all domain proves a mailbox", async () => {
+    probeResult = { result: "catch_all", detail: "accepts everything" };
+    const r = await verifyEmailDeep("anything@acme.co.in");
+    expect(r.status).toBe("risky");
+    expect(r.confidence).toBe("catch_all");
+    expect(r.reason).toMatch(/cannot be confirmed/i);
+  });
+
+  it("falls back to honest domain-only wording when port 25 is blocked", async () => {
+    probeResult = { result: "unsupported", detail: "Probe could not run: ETIMEDOUT" };
+    const r = await verifyEmailDeep("director@acme.co.in");
+    expect(r.confidence).toBe("domain_only");
+    expect(r.status).toBe("risky");
+    // The method must not advertise an SMTP check that never completed.
+    expect(r.method).not.toContain("smtp");
+    expect(r.smtpResult).toBe("unsupported");
+  });
+
+  it("keeps a confirmed mailbox on a free provider risky, not verified", async () => {
+    probeResult = { result: "mailbox_exists", detail: "250 OK" };
+    const r = await verifyEmailDeep("someone@gmail.com");
+    expect(r.confidence).toBe("mailbox_confirmed");
+    expect(r.status).toBe("risky");
+  });
+
+  it("does not attempt SMTP on an address that already failed", async () => {
+    probeCalls = 0;
+    const r = await verifyEmailDeep("not-an-email");
+    expect(r.status).toBe("invalid");
+    expect(probeCalls).toBe(0);
   });
 });
 
@@ -142,7 +210,16 @@ describe("dedupePeople (founder vs current director)", () => {
   });
 
   it("merges contacts and sources without duplicating values", () => {
-    const email = { value: "a@acme.co.in", status: "verified" as const, reason: "", method: "", onCompanyDomain: true, isRoleAddress: false, source: "site" };
+    const email = {
+      value: "a@acme.co.in",
+      status: "verified" as const,
+      reason: "",
+      method: "",
+      confidence: "mailbox_confirmed" as const,
+      onCompanyDomain: true,
+      isRoleAddress: false,
+      source: "site",
+    };
     const phone = { value: "+91 98765 43210", normalized: "+919876543210", status: "verified" as const, reason: "", kind: "mobile" as const, source: "site" };
     const out = dedupePeople([
       person({ name: "Asha Rao", role: "founder", emails: [email], phones: [phone], source: "MCA" }),

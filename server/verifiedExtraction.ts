@@ -1,7 +1,7 @@
 import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
-import { verifyEmail, verifyPhone, type VerificationStatus } from "./contactVerification";
+import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 /* ------------------------------------------------------------------ *
@@ -29,6 +29,11 @@ export interface VerifiedEmail {
   status: VerificationStatus;
   reason: string;
   method: string;
+  /**
+   * What was actually proven. "domain_only" means the domain accepts mail but
+   * this mailbox was never confirmed — the UI must not call that verified.
+   */
+  confidence: EmailConfidence;
   /** true when the address sits on the company's own domain */
   onCompanyDomain: boolean;
   isRoleAddress: boolean;
@@ -54,8 +59,19 @@ export interface VerifiedExtract {
   /** Company-level verified phones */
   companyPhones: VerifiedPhone[];
   summary: string;
-  /** Counts for quick UI display */
-  stats: { verifiedEmails: number; riskyEmails: number; verifiedPhones: number; people: number };
+  /**
+   * Counts for quick UI display. `confirmedMailboxes` is the only count that
+   * means a specific mailbox was proven to exist; `domainOnlyEmails` are
+   * addresses whose domain accepts mail but whose mailbox is unproven.
+   */
+  stats: {
+    verifiedEmails: number;
+    riskyEmails: number;
+    confirmedMailboxes: number;
+    domainOnlyEmails: number;
+    verifiedPhones: number;
+    people: number;
+  };
   extractedAt: number;
 }
 
@@ -94,13 +110,14 @@ function domainOf(url: string): string {
 /** Verify one email and shape it for storage. */
 async function toVerifiedEmail(value: string, source: string, companyDomain: string): Promise<VerifiedEmail | null> {
   if (!isValidEmail(value)) return null;
-  const v = await verifyEmail(value);
+  const v = await verifyEmailDeep(value);
   if (v.status === "invalid") return null; // only working addresses are kept
   return {
     value: v.email,
     status: v.status,
     reason: v.reason,
     method: v.method,
+    confidence: v.confidence,
     onCompanyDomain: !!companyDomain && v.domain === companyDomain,
     isRoleAddress: v.isRoleAddress,
     source: (source || "web research").slice(0, 300),
@@ -374,9 +391,12 @@ Return empty arrays rather than guesses.`,
     if (companyPhones.length >= 20) break;
   }
 
-  // Company-domain, non-role addresses first — most useful for outreach.
+  // Confirmed mailboxes first, then company-domain, then non-role addresses.
   companyEmails.sort((a, b) => {
-    const score = (e: VerifiedEmail) => (e.status === "verified" ? 0 : 1) * 4 + (e.onCompanyDomain ? 0 : 2) + (e.isRoleAddress ? 1 : 0);
+    const score = (e: VerifiedEmail) =>
+      (e.confidence === "mailbox_confirmed" ? 0 : 8) +
+      (e.onCompanyDomain ? 0 : 2) +
+      (e.isRoleAddress ? 1 : 0);
     return score(a) - score(b);
   });
 
@@ -393,6 +413,8 @@ Return empty arrays rather than guesses.`,
     stats: {
       verifiedEmails: allEmails.filter(e => e.status === "verified").length,
       riskyEmails: allEmails.filter(e => e.status === "risky").length,
+      confirmedMailboxes: allEmails.filter(e => e.confidence === "mailbox_confirmed").length,
+      domainOnlyEmails: allEmails.filter(e => e.confidence === "domain_only").length,
       verifiedPhones: allPhones.filter(p => p.status === "verified").length,
       people: dedupedPeople.length,
     },

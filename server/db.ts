@@ -10,6 +10,10 @@ import {
   appSettings,
 } from "../drizzle/schema";
 import { InsertImportJob, importJobs, InsertBulkJob, bulkJobs } from "../drizzle/schema";
+import {
+  InsertCompanyEntity, companyEntities,
+  InsertCompanyOfficer, companyOfficers,
+} from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -499,4 +503,68 @@ export async function getAnalytics(userId: number, productId?: number) {
   const msgCounts = await countMessagesByStatus(userId, productId);
 
   return { allLeads, msgCounts };
+}
+
+/* ---------- Registry cache (official company registers) ---------- */
+
+/**
+ * Cache of register lookups. This is a cache, not a source of truth: every row
+ * keeps the register's own `sourceAsOf` alongside our `capturedAt`, so a stale
+ * row can always be identified and the UI can date what it shows.
+ */
+export async function findCachedEntity(jurisdiction: string, registryNumber: string) {
+  const db = await getDb();
+  if (!db) return null;
+  const rows = await db.select().from(companyEntities)
+    .where(and(
+      eq(companyEntities.jurisdiction, jurisdiction),
+      eq(companyEntities.registryNumber, registryNumber),
+    ))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/** Cached entities whose normalised name matches, for repeat searches. */
+export async function findCachedEntitiesByName(jurisdiction: string, normalizedName: string, limit = 10) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(companyEntities)
+    .where(and(
+      eq(companyEntities.jurisdiction, jurisdiction),
+      eq(companyEntities.normalizedName, normalizedName),
+    ))
+    .limit(limit);
+}
+
+/** Insert or refresh a cached entity, returning its row id. */
+export async function upsertCompanyEntity(data: InsertCompanyEntity): Promise<number | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const existing = await findCachedEntity(data.jurisdiction, data.registryNumber);
+  if (existing) {
+    await db.update(companyEntities)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(companyEntities.id, existing.id));
+    return existing.id;
+  }
+  const res = await db.insert(companyEntities).values(data);
+  const insertId = (res as unknown as { insertId?: number })?.insertId
+    ?? (Array.isArray(res) ? (res[0] as { insertId?: number })?.insertId : undefined);
+  return insertId ?? null;
+}
+
+/** Replace the officer set for an entity (registers are authoritative, so full replace). */
+export async function replaceCompanyOfficers(entityId: number, rows: InsertCompanyOfficer[]) {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete(companyOfficers).where(eq(companyOfficers.entityId, entityId));
+  if (rows.length) await db.insert(companyOfficers).values(rows);
+}
+
+export async function listCompanyOfficers(entityId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(companyOfficers)
+    .where(eq(companyOfficers.entityId, entityId))
+    .orderBy(companyOfficers.seniorityRank);
 }
