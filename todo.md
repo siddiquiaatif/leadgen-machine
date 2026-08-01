@@ -228,11 +228,11 @@
 - [x] Add DRAIN_BUDGET_MS=100s guard so a slow batch stops early instead of being killed mid-lead by the 180s request timeout (covered by a frozen-clock test; 169 total passing)
 
 ## Bug report: bulk action buttons disabled for large selections (user report, live site)
-- [ ] Root cause: hard client-side caps disable Research (>15), Start sequence (>10), Find contacts (>8) and Extract verified (>8) — selecting all 68 leads leaves the user with no way to run them
-- [ ] Generalise the background job queue to cover bulk lead actions of any size (research, enrich, extract verified, sequence)
-- [ ] Remove the hard caps: queue large selections instead of disabling, with visible progress and cron-backed continuation
-- [ ] Register the cron drain for bulk action jobs against the published site
-- [ ] Tests for bulk job creation, batched drain, budget guard and cron auth
+- [x] Root cause: hard client-side caps disable Research (>15), Start sequence (>10), Find contacts (>8) and Extract verified (>8) — selecting all 68 leads leaves the user with no way to run them
+- [x] Generalise the background job queue to cover bulk lead actions of any size (research, enrich, extract verified, sequence) — server/bulkQueue.ts + bulk_jobs table
+- [x] Remove the hard caps: queue large selections instead of disabling, with visible progress and cron-backed continuation
+- [x] Register the cron drain for bulk action jobs against the published site — POST /api/scheduled/bulkActions, every 3 minutes (task ZdgGQQi4qWRTYPhbogHpAT)
+- [x] Tests for bulk job creation, batched drain, budget guard and cron auth — server/bulkQueue.test.ts (12 cases; 181 total passing)
 
 ## Bug report: "Verified extraction failed" on lead detail (user report, live site)
 - [x] Reproduce and find the actual error from production logs / a local run — reproduced on lead "BALAJI WAFERS PRIVATE LIMITED": the structured-extraction LLM response came back with finish_reason "length" at ~16.5 KB, i.e. valid-looking JSON cut off mid-token, so JSON.parse threw and the procedure reported a generic failure
