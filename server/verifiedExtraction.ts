@@ -2,16 +2,7 @@ import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmail, verifyPhone, type VerificationStatus } from "./contactVerification";
-
-function textContent(raw: unknown): string {
-  if (typeof raw === "string") return raw;
-  if (Array.isArray(raw)) {
-    return raw
-      .map(p => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p ? (p as { text: string }).text : ""))
-      .join("");
-  }
-  return "";
-}
+import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 /* ------------------------------------------------------------------ *
  * "Extract verified info": distills the raw research findings into the
@@ -235,6 +226,7 @@ ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
   }
 
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -306,10 +298,18 @@ Return empty arrays rather than guesses.`,
   });
 
   let raw: RawExtract;
-  try {
-    raw = JSON.parse(textContent(response.choices[0]?.message?.content)) as RawExtract;
-  } catch {
+  const parsed = parseLLMJson<RawExtract>(response.choices[0]?.message?.content);
+  if (!parsed) {
+    console.warn(
+      "[verifiedExtraction] unparseable response",
+      "finish=", response.choices?.[0]?.finish_reason,
+      "len=", textContent(response.choices[0]?.message?.content).length,
+    );
     throw new Error("Verified extraction returned an unexpected response — please try again.");
+  }
+  raw = parsed.data;
+  if (parsed.repaired) {
+    console.warn("[verifiedExtraction] recovered a truncated response for", lead.companyName);
   }
 
   const companyDomain = domainOf(raw.companyDomain || lead.website || "");

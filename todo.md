@@ -209,6 +209,14 @@
 - [x] Tests: file parsing (csv + xlsx, header/no-header, messy rows, quoted, delimiters, caps), dedupe key normalisation, queue batching/failure/concurrency, cron auth (server/companyImport.test.ts — 144 tests passing overall)
 - [ ] Provision the Heartbeat cron for /api/scheduled/importResearch (requires the site to be published first)
 
+## Bug report: "Verified extraction failed" on lead detail (user report, live site)
+- [x] Reproduce and find the actual error from production logs / a local run — reproduced on lead "BALAJI WAFERS PRIVATE LIMITED": the structured-extraction LLM response came back with finish_reason "length" at ~16.5 KB, i.e. valid-looking JSON cut off mid-token, so JSON.parse threw and the procedure reported a generic failure
+- [x] Root cause 1 — completion budget: the proxy default (~4k completion tokens) is far too small for a rich leadership/contacts extraction. Added shared `JSON_MAX_TOKENS = 32768` (server/llmJson.ts) and applied it to every JSON-schema call (verifiedExtraction, contactEnrichment, all 7 aiEngine structured calls)
+- [x] Root cause 2 — brittle parsing: replaced every raw `JSON.parse(textContent(...))` with shared `parseLLMJson`, which strips markdown fences/prose and salvages a truncated document by cutting back to the last completed array element and closing open brackets, so a partially returned extraction is kept instead of discarded. Partial trailing objects are never kept (avoids half-built records)
+- [x] Diagnostics: unparseable responses now log finish_reason + length, and recovered-truncation cases log a warning naming the company
+- [x] Regression test covering the failure path (server/llmJson.test.ts — truncation mid-object, mid-string, after-comma, escaped quotes/braces, fenced JSON, prose prefix, non-JSON, budget floor; 156 tests passing overall)
+- [x] Verified fix end-to-end: same lead now extracts 9 people, 6 verified + 1 risky email, 13 verified phones
+
 ## Feature 24: Generate with AI (product auto-fill)
 
 ## Bug report: 524 gateway timeout on enrichment.run in production (HTML error page → "Unexpected token '<'" JSON parse error)

@@ -1,15 +1,6 @@
 import { invokeLLM } from "./_core/llm";
 import type { Lead, Product } from "../drizzle/schema";
-
-function textContent(raw: unknown): string {
-  if (typeof raw === "string") return raw;
-  if (Array.isArray(raw)) {
-    return raw
-      .map(p => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p ? (p as { text: string }).text : ""))
-      .join("");
-  }
-  return "";
-}
+import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 function icpSummary(product: Product): string {
   return [
@@ -87,6 +78,7 @@ export async function generateProductDetails(productName: string, hints?: string
 
   // Step 2: structured extraction into product fields.
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -125,18 +117,18 @@ If research was not found, infer sensible values from what the product name impl
       },
     },
   });
-  const raw = textContent(response.choices[0]?.message?.content);
-  let parsed: Omit<GeneratedProductDetails, "researchSummary" | "foundOnWeb">;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
+  const result = parseLLMJson<Omit<GeneratedProductDetails, "researchSummary" | "foundOnWeb">>(
+    response.choices[0]?.message?.content,
+  );
+  if (!result) {
     throw new Error("AI returned an unexpected response — please try Generate with AI again.");
   }
-  return { ...parsed, researchSummary, foundOnWeb };
+  return { ...result.data, researchSummary, foundOnWeb };
 }
 
 export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -184,8 +176,9 @@ export async function discoverLeads(product: Product, query: string, count: numb
     },
   });
 
-  const parsed = JSON.parse(textContent(response.choices[0]?.message?.content)) as { leads: DiscoveredLead[] };
-  return parsed.leads.slice(0, count);
+  const parsed = parseLLMJson<{ leads: DiscoveredLead[] }>(response.choices[0]?.message?.content);
+  if (!parsed) throw new Error("Lead discovery returned an unexpected response — please try again.");
+  return (parsed.data.leads || []).slice(0, count);
 }
 
 /* ---------- Research + Scoring (single pass) ---------- */
@@ -201,6 +194,7 @@ export interface ResearchResult {
 
 export async function researchAndScoreLead(product: Product, lead: Lead): Promise<ResearchResult> {
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -241,7 +235,9 @@ export async function researchAndScoreLead(product: Product, lead: Lead): Promis
     },
   });
 
-  return JSON.parse(textContent(response.choices[0]?.message?.content)) as ResearchResult;
+  const parsed = parseLLMJson<ResearchResult>(response.choices[0]?.message?.content);
+  if (!parsed) throw new Error("Research returned an unexpected response — please try again.");
+  return parsed.data;
 }
 
 /* ---------- Outreach generation ---------- */
@@ -259,6 +255,7 @@ export async function generateOutreach(product: Product, lead: Lead): Promise<Ou
   ].filter(Boolean).join("\n");
 
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -307,7 +304,9 @@ Never invent statistics. Sign off as the team behind the product.`,
     },
   });
 
-  return JSON.parse(textContent(response.choices[0]?.message?.content)) as OutreachResult;
+  const parsed = parseLLMJson<OutreachResult>(response.choices[0]?.message?.content);
+  if (!parsed) throw new Error("Outreach generation returned an unexpected response — please try again.");
+  return parsed.data;
 }
 
 /* ---------- Follow-up generation ---------- */
@@ -317,6 +316,7 @@ export interface FollowUpResult {
 
 export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -359,12 +359,15 @@ Return exactly two steps with dayLabel "Day 3" and "Day 7". Subjects under 60 ch
     },
   });
 
-  return JSON.parse(textContent(response.choices[0]?.message?.content)) as FollowUpResult;
+  const parsed = parseLLMJson<FollowUpResult>(response.choices[0]?.message?.content);
+  if (!parsed) throw new Error("Follow-up generation returned an unexpected response — please try again.");
+  return parsed.data;
 }
 
 /* ---------- Meeting request generation ---------- */
 export async function generateMeetingRequest(product: Product, lead: Lead): Promise<string> {
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -392,6 +395,7 @@ export async function generateReplySuggestion(product: Product, lead: Lead, repl
   ].filter(Boolean).join("\n");
 
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -423,5 +427,7 @@ Rules:
     },
   });
 
-  return JSON.parse(textContent(response.choices[0]?.message?.content)) as ReplySuggestion;
+  const parsed = parseLLMJson<ReplySuggestion>(response.choices[0]?.message?.content);
+  if (!parsed) throw new Error("Reply suggestion returned an unexpected response — please try again.");
+  return parsed.data;
 }

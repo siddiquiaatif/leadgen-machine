@@ -1,15 +1,6 @@
 import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
-
-function textContent(raw: unknown): string {
-  if (typeof raw === "string") return raw;
-  if (Array.isArray(raw)) {
-    return raw
-      .map(p => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p ? (p as { text: string }).text : ""))
-      .join("");
-  }
-  return "";
-}
+import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 /* ---------- Validation: reject masked/partial/junk contact data ---------- */
 
@@ -186,6 +177,7 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
 
   // Structured extraction with strict anti-masking instructions
   const response = await invokeLLM({
+    max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
         role: "system",
@@ -243,10 +235,18 @@ Return empty arrays when nothing complete was found. Report everything genuine t
   });
 
   let raw: RawEnrichment;
-  try {
-    raw = JSON.parse(textContent(response.choices[0]?.message?.content)) as RawEnrichment;
-  } catch {
+  const parsed = parseLLMJson<RawEnrichment>(response.choices[0]?.message?.content);
+  if (!parsed) {
+    console.warn(
+      "[contactEnrichment] unparseable response",
+      "finish=", response.choices?.[0]?.finish_reason,
+      "len=", textContent(response.choices[0]?.message?.content).length,
+    );
     throw new Error("Contact extraction returned an unexpected response — please try again.");
+  }
+  raw = parsed.data;
+  if (parsed.repaired) {
+    console.warn("[contactEnrichment] recovered a truncated response for", lead.companyName);
   }
 
   return sanitizeEnrichment(raw, anyFound);
