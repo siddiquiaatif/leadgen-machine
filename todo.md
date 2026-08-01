@@ -207,7 +207,8 @@
 - [x] Progress tracking: import_jobs table + imports.status procedure; dialog shows percent bar with total/researched/pending/failed and can be closed while work continues
 - [x] Owner notification + activity log when an import's auto-research finishes
 - [x] Tests: file parsing (csv + xlsx, header/no-header, messy rows, quoted, delimiters, caps), dedupe key normalisation, queue batching/failure/concurrency, cron auth (server/companyImport.test.ts — 144 tests passing overall)
-- [ ] Provision the Heartbeat cron for /api/scheduled/importResearch (requires the site to be published first)
+- [x] Provision the Heartbeat cron for /api/scheduled/importResearch — registered against the published site as `import-auto-research`, every 5 minutes (`0 */5 * * * *`), task_uid YQf7qp2ivmBaXDzbwguJfR; first live run verified 200 `{"ok":true,"jobs":0,"researched":0,"failed":0}` in 1.4s
+- [x] Also provisioned the missing Feature 12 cron: `outreach-followups`, daily 04:00 UTC / 09:30 IST (`0 0 4 * * *`), task_uid iAEVDCPd3nNB4z3hoJp7Pw — no follow-up cron existed on the platform before this, so Day 3 / Day 7 steps had never been firing automatically
 
 ## Bug report: "Verified extraction failed" on lead detail (user report, live site)
 - [x] Reproduce and find the actual error from production logs / a local run — reproduced on lead "BALAJI WAFERS PRIVATE LIMITED": the structured-extraction LLM response came back with finish_reason "length" at ~16.5 KB, i.e. valid-looking JSON cut off mid-token, so JSON.parse threw and the procedure reported a generic failure
