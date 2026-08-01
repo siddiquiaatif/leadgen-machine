@@ -12,7 +12,18 @@ import {
 } from "@/components/ui/select";
 import { PageHeader, EmptyState } from "@/components/leadline/SwissBits";
 import { toast } from "sonner";
-import { AlertTriangle, Check, Copy, Landmark, RefreshCw, Search, ShieldAlert } from "lucide-react";
+import {
+  AlertTriangle,
+  Ban,
+  Check,
+  Copy,
+  History as HistoryIcon,
+  Landmark,
+  RefreshCw,
+  Scale,
+  Search,
+  ShieldAlert,
+} from "lucide-react";
 
 /* ------------------------------------------------------------------ *
  * Verified Company Lookup
@@ -32,7 +43,73 @@ const JURISDICTIONS = [
   { value: "IN", label: "India — MCA" },
   { value: "GB", label: "United Kingdom — Companies House" },
   { value: "FR", label: "France — INSEE / RNE" },
+  { value: "NO", label: "Norway — Brønnøysund" },
+  { value: "FI", label: "Finland — PRH" },
+  { value: "CZ", label: "Czech Republic — ARES" },
 ] as const;
+
+type Jur = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ";
+
+/**
+ * The licence verdict for one record.
+ *
+ * Placed directly beneath the company identity, before any contact detail, so
+ * that whether the record may lawfully be marketed to is read BEFORE the name
+ * of a person is read — not discovered afterwards in a footnote.
+ */
+function MarketabilityPanel({ profile }: { profile: Profile }) {
+  const m = profile.marketability;
+  if (!m) return null;
+  const blocked = !m.marketable;
+  return (
+    <div className={`border ${blocked ? "border-primary/50 bg-primary/5" : "border-border"}`}>
+      <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2">
+        <p className="font-mono-label text-[10px]">OUTBOUND USE</p>
+        <span
+          className={`font-mono-label text-[9px] px-1.5 py-0.5 ${
+            blocked ? "bg-primary text-primary-foreground" : "bg-foreground text-background"
+          }`}
+        >
+          {blocked ? "DO NOT MARKET" : "MARKETABLE"}
+        </span>
+      </div>
+      <div className="p-4 space-y-3">
+        <div className="flex gap-2.5">
+          {blocked ? (
+            <Ban className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+          ) : (
+            <Scale className="h-4 w-4 shrink-0 mt-0.5" />
+          )}
+          <p className="text-sm leading-relaxed">{m.basis}</p>
+        </div>
+        {m.suppressed ? (
+          <p className="text-xs leading-relaxed border-l-2 border-primary pl-3">
+            This record carries the register's own marketing-protection flag. It must not enter a prospect list, be
+            exported, or be emailed, regardless of any other field on this page.
+          </p>
+        ) : null}
+        <div className="pt-2 border-t border-border space-y-1">
+          <p className="font-mono-label text-[10px] text-muted-foreground">LICENCE</p>
+          <p className="text-xs">
+            {m.licenceUrl ? (
+              <a
+                href={m.licenceUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="underline hover:text-primary transition-colors"
+              >
+                {m.licence}
+              </a>
+            ) : (
+              m.licence
+            )}
+          </p>
+          <p className="text-[11px] text-muted-foreground leading-relaxed pt-1">{m.attribution}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function ProvenanceChip({ provenance }: { provenance: string }) {
   const map: Record<string, { label: string; cls: string }> = {
@@ -198,6 +275,20 @@ function ProfileCard({
             </span>
           </div>
 
+          {profile.matchWording ? (
+            <p className="text-[11px] text-muted-foreground mt-2">{profile.matchWording}</p>
+          ) : null}
+
+          {profile.matchedFormerName ? (
+            <div className="flex gap-2.5 mt-4 border border-border p-3">
+              <HistoryIcon className="h-4 w-4 shrink-0 mt-0.5" />
+              <p className="text-xs leading-relaxed">
+                Matched on the former name <span className="font-medium">{profile.matchedFormerName}</span>. The name
+                currently on the register is <span className="font-medium">{profile.legalName}</span>.
+              </p>
+            </div>
+          ) : null}
+
           {profile.freshnessWarning ? (
             <div className="flex gap-2.5 mt-4 border border-primary/40 bg-primary/5 p-3">
               <AlertTriangle className="h-4 w-4 text-primary shrink-0 mt-0.5" />
@@ -222,8 +313,26 @@ function ProfileCard({
               </ul>
             </div>
           ) : null}
+
+          {profile.formerNames?.length ? (
+            <div className="mt-4 pt-3 border-t border-border">
+              <p className="font-mono-label text-[10px] text-muted-foreground mb-1.5">
+                FORMER NAMES ON THE REGISTER ({profile.formerNames.length})
+              </p>
+              <ul className="space-y-1">
+                {profile.formerNames.map(n => (
+                  <li key={`${n.name}-${n.from ?? ""}`} className="text-xs text-muted-foreground">
+                    — {n.name}
+                    {n.from || n.to ? ` (${n.from ?? "?"} → ${n.to ?? "present"})` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       </div>
+
+      <MarketabilityPanel profile={profile} />
 
       <DecisionMakerPanel profile={profile} />
 
@@ -287,7 +396,7 @@ export default function CompanyLookupPage() {
   });
 
   const picked = trpc.registry.getByNumber.useQuery(
-    { jurisdiction: (result?.jurisdiction || "GB") as "IN" | "GB" | "FR", registryNumber: pickedNumber || "" },
+    { jurisdiction: (result?.jurisdiction || "GB") as Jur, registryNumber: pickedNumber || "" },
     { enabled: !!pickedNumber && !!result?.jurisdiction },
   );
 
@@ -300,7 +409,7 @@ export default function CompanyLookupPage() {
     lookup.mutate({
       companyName: name,
       region: region.trim() || undefined,
-      jurisdiction: jurisdiction === "auto" ? undefined : (jurisdiction as "IN" | "GB" | "FR"),
+      jurisdiction: jurisdiction === "auto" ? undefined : (jurisdiction as Jur),
       refresh,
     });
   }

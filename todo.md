@@ -327,3 +327,28 @@
 - [x] Show explicit staleness warning when a record's snapshot date is older than 45 days, worded in months/years, plus a distinct warning when a register publishes no date at all
 - [x] Vitest coverage: resolution scoring, officer currency filter, decision-maker selection, adapter parsing, lookup provenance — full suite 298 tests / 23 files green
 - [x] Verify end-to-end against real companies: UK Monzo Bank Limited matched at 100 with a current director and resigned officers excluded; India AKG EXIM LIMITED matched with the 5-year-old snapshot warning, registered email, and no-director honesty; unknown country asks instead of guessing; nonsense name returns no_match with zero candidates
+
+## Interactive UI test on the dev URL (user request)
+- [x] Bug: `/registry` rendered the 404 page because the lookup page was only registered at `/lookup` — added a `/registry` alias route
+- [x] Drive the Registry Lookup page in the browser with a real UK company and confirm provenance chips render
+- [ ] Drive the Registry Lookup page with a real India company and confirm the snapshot-date warning and no-director notice render
+- [ ] Confirm the lead detail email evidence chips render the honest wording (no "Verified" claim without send proof)
+- [ ] Confirm the Analytics Email Deliverability panel counts match the deliverability store
+
+## CSV batch registry lookup (user request, 2026-08-02)
+- [ ] Look up all 11 companies from contacts-Contacts.csv in the browser Registry Lookup page
+- [ ] Report per-company registry results, including no-match and no-director cases
+
+## 19-Registry Expansion (build prompt, 02 Aug 2026)
+- [x] Registry licence/provenance model for all 19 jurisdictions (licence, licenceUrl, attribution, marketingStatus, countBasis, dataUtility)
+- [x] marketable() gate: prospect paths filter marketingStatus='ok' AND suppressed=0
+- [x] Norway adapter (Brønnøysund, keyless, name search + /roller officers)
+- [x] Finland adapter (PRH v3, keyless, name search)
+- [x] Czech adapter (ARES /ekonomicke-subjekty-v-be/rest/, keyless, POST name search)
+- [x] Bulk-only + credential-blocked jurisdictions declared with honest unavailable reasons
+- [x] Tests: licence completeness, marketing enforcement, suppression blocks officers, status mapping
+- [x] MANIFEST.md + ATTRIBUTION.md generated from the registry metadata
+- [x] Fix Norway region filter: `kommune=<name>` is rejected with HTTP 400; use the supported postcode/region parameter
+- [x] Fix country detection: Czech city names fell through to "country not established"; error copy now derived from the adapter table
+- [x] Fix Czech STATUS leaking the raw 16-key ARES `stavZdroje*` payload; now a readable active-source summary + 3 regression tests
+- [x] Live UI verification of Norway, Finland and Czech lookups (docs/ui-test-wave1-2026-08-02.md)

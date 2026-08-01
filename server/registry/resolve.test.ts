@@ -197,17 +197,21 @@ describe("inferJurisdiction", () => {
 });
 
 describe("registryAvailability", () => {
-  it("reports all three registers with a reason when unavailable", () => {
+  it("reports every live register, with a reason whenever one is unavailable", () => {
     const rows = registryAvailability();
-    expect(rows.map(r => r.jurisdiction).sort()).toEqual(["FR", "GB", "IN"]);
+    expect(rows.map(r => r.jurisdiction).sort()).toEqual(["CZ", "FI", "FR", "GB", "IN", "NO"]);
     for (const r of rows) {
       expect(r.sourceRegister.length).toBeGreaterThan(0);
       if (!r.available) expect(r.reason).toBeTruthy();
     }
   });
 
-  it("always has France available because it needs no key", () => {
-    const fr = registryAvailability().find(r => r.jurisdiction === "FR")!;
-    expect(fr.available).toBe(true);
+  it("keeps the keyless registers available, since they need no credentials", () => {
+    // France, Norway, Finland and the Czech Republic are all open endpoints;
+    // if any of these ever reports unavailable, an adapter has regressed.
+    const rows = registryAvailability();
+    for (const j of ["FR", "NO", "FI", "CZ"]) {
+      expect(rows.find(r => r.jurisdiction === j)!.available, `${j} available`).toBe(true);
+    }
   });
 });

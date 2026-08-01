@@ -28,6 +28,7 @@ function Router() {
           <Route path={"/leads"} component={LeadsPage} />
           <Route path={"/leads/:id"} component={LeadDetailPage} />
           <Route path={"/lookup"} component={CompanyLookupPage} />
+          <Route path={"/registry"} component={CompanyLookupPage} />
           <Route path={"/imports"} component={ImportHistoryPage} />
           <Route path={"/pipeline"} component={PipelinePage} />
           <Route path={"/inbox"} component={InboxPage} />

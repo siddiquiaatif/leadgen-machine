@@ -3,6 +3,13 @@ import { ADAPTERS, JURISDICTION_LABEL, inferJurisdiction, registryAvailability }
 import { pickDecisionMaker, type DecisionMakerPick, type NoDecisionMaker } from "./decisionMaker";
 import { resolveEntity, type ResolutionResult, type ScoredCandidate } from "./resolve";
 import {
+  isRecordMarketable,
+  matchWording,
+  requireProvenance,
+  type MarketingStatus,
+  type ProvJurisdiction,
+} from "./provenance";
+import {
   normalizeCompanyName,
   seniorityRank,
   type Jurisdiction,
@@ -84,6 +91,27 @@ export interface DecisionMakerView {
   registryVerified: boolean;
 }
 
+/**
+ * The licence answer for a single lookup result.
+ *
+ * This travels WITH the record rather than being looked up separately by the
+ * UI, because the whole point is that a record can never be displayed without
+ * its marketing status attached.
+ */
+export interface MarketabilityView {
+  /** Whether this specific record may be used for outbound marketing. */
+  marketable: boolean;
+  status: MarketingStatus;
+  /** Why — in the register's own terms, shown to the user verbatim. */
+  basis: string;
+  licence: string;
+  licenceUrl: string;
+  attribution: string;
+  /** Set when the register flagged THIS record as protected. */
+  suppressed: boolean;
+  suppressionReason?: string;
+}
+
 export interface CompanyProfileView {
   jurisdiction: Jurisdiction;
   jurisdictionLabel: string;
@@ -94,6 +122,14 @@ export interface CompanyProfileView {
   sourceLabel: string;
   freshnessWarning?: string;
   officerCurrency: string;
+  /** Defensible match wording — never the word "verified". */
+  matchWording: string;
+  /** Licence + suppression answer for this record. */
+  marketability: MarketabilityView;
+  /** Former filed names, when the register publishes them. */
+  formerNames: { name: string; from?: string; to?: string }[];
+  /** Set when the CSV/query name matched a FORMER name, not the current one. */
+  matchedFormerName?: string;
   fields: {
     status: ProvenancedField<string>;
     incorporationDate: ProvenancedField<string>;
@@ -110,6 +146,25 @@ export interface CompanyProfileView {
   decisionMaker: DecisionMakerView;
   /** Everything this register structurally cannot tell you. */
   registerLimitations: string[];
+}
+
+/** Build the licence/suppression answer for one entity. */
+export function toMarketabilityView(entity: RegistryEntity): MarketabilityView {
+  const p = requireProvenance(entity.jurisdiction as ProvJurisdiction);
+  const suppressed = entity.suppressed === true;
+  return {
+    marketable: isRecordMarketable(entity.jurisdiction as ProvJurisdiction, suppressed),
+    status: p.marketingStatus,
+    basis: suppressed
+      ? entity.suppressionReason ||
+        `${p.register} flags this record as protected from marketing use.`
+      : p.marketingBasis,
+    licence: p.licence,
+    licenceUrl: p.licenceUrl,
+    attribution: p.attribution,
+    suppressed,
+    suppressionReason: entity.suppressionReason,
+  };
 }
 
 /** What a given register structurally does not publish — stated up front, not discovered later. */
@@ -129,9 +184,27 @@ export function registerLimitations(entity: RegistryEntity): string[] {
       out.push("The French register publishes present officers only, with no resignation history.");
       out.push("It does not publish officer email addresses or phone numbers.");
       break;
+    case "NO":
+      out.push("The Brønnøysund entity record publishes no contact email or phone number.");
+      out.push("Roles come from a separate roles endpoint; where it returns nothing, no officer can be established.");
+      break;
+    case "FI":
+      out.push("The Finnish PRH open data publishes no officer or director names at all, so no decision-maker can be registry-sourced.");
+      out.push("It publishes no contact email or phone number.");
+      break;
+    case "CZ":
+      out.push("The ARES economic-subjects endpoint publishes no officer names; those sit in the separate court register.");
+      out.push("It publishes no contact email or phone number.");
+      break;
   }
   if (!entity.officers.length && entity.jurisdiction !== "IN") {
     out.push("This particular company returned no officers from the register.");
+  }
+  const prov = requireProvenance(entity.jurisdiction as ProvJurisdiction);
+  if (prov.supportsSuppression) {
+    out.push(
+      `${prov.register} lets individuals suppress their details from marketing use, so absence of a suppression flag is not proof of consent.`,
+    );
   }
   return out;
 }
@@ -175,6 +248,10 @@ export function toProfileView(entity: RegistryEntity): CompanyProfileView {
     sourceLabel: src,
     freshnessWarning: freshnessWarning(entity),
     officerCurrency: entity.officerCurrency,
+    matchWording: matchWording(entity.jurisdiction as ProvJurisdiction, entity.sourceAsOf),
+    marketability: toMarketabilityView(entity),
+    formerNames: entity.formerNames ?? [],
+    matchedFormerName: entity.matchedFormerName,
     fields: {
       status: field(entity.statusRaw || entity.status, "registry", src),
       incorporationDate: field(entity.incorporationDate, "registry", src),
@@ -205,7 +282,7 @@ export function toProfileView(entity: RegistryEntity): CompanyProfileView {
  * so cache aggressively but never hide the cache age from the user.
  * ------------------------------------------------------------------ */
 
-/** Live registers (UK/FR) go stale quickly; India's snapshot does not change at all. */
+/** Live registers go stale quickly; India's snapshot does not change at all. */
 function cacheTtlDays(j: Jurisdiction): number {
   return j === "IN" ? 90 : 14;
 }
@@ -234,6 +311,9 @@ export async function cacheEntity(entity: RegistryEntity): Promise<number | null
     longitude: entity.longitude,
     sourceRegister: entity.sourceRegister,
     sourceAsOf: entity.sourceAsOf,
+    suppressed: entity.suppressed ? 1 : 0,
+    suppressionReason: entity.suppressionReason,
+    formerNames: entity.formerNames?.length ? JSON.stringify(entity.formerNames) : null,
     capturedAt: new Date(),
     rawPayload: entity.rawPayload ? JSON.stringify(entity.rawPayload).slice(0, 60_000) : null,
   });
@@ -271,8 +351,21 @@ function fromCache(
   } catch {
     activityCodes = undefined;
   }
+  let formerNames: RegistryEntity["formerNames"];
+  try {
+    formerNames = row.formerNames ? (JSON.parse(row.formerNames) as RegistryEntity["formerNames"]) : undefined;
+  } catch {
+    formerNames = undefined;
+  }
+  // Officer currency is a property of the REGISTER, not of the row, so it is
+  // restated here rather than stored — a stored copy could contradict the
+  // adapter after a register changes what it publishes.
   const officerCurrency =
-    row.jurisdiction === "GB" ? "resignations_published" : row.jurisdiction === "FR" ? "current_only" : "snapshot";
+    row.jurisdiction === "GB"
+      ? "resignations_published"
+      : row.jurisdiction === "FR" || row.jurisdiction === "NO" || row.jurisdiction === "CZ" || row.jurisdiction === "FI"
+        ? "current_only"
+        : "snapshot";
   return {
     jurisdiction: row.jurisdiction as Jurisdiction,
     registryNumber: row.registryNumber,
@@ -295,6 +388,9 @@ function fromCache(
     longitude: row.longitude ?? undefined,
     sourceRegister: row.sourceRegister,
     sourceAsOf: row.sourceAsOf ?? undefined,
+    formerNames,
+    suppressed: row.suppressed === 1,
+    suppressionReason: row.suppressionReason ?? undefined,
     officers: officers.map((o): RegistryOfficer => ({
       name: o.name,
       role: o.role ?? undefined,
@@ -384,10 +480,16 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
 
   const jurisdiction = input.jurisdiction || inferJurisdiction(input.region) || inferJurisdiction(name);
   if (!jurisdiction) {
+    // Derived from the adapter table so this copy can never drift out of date as
+    // registers are added.
+    const choices = (Object.keys(ADAPTERS) as Jurisdiction[])
+      .map(j => JURISDICTION_LABEL[j])
+      .join(", ");
     return {
       outcome: "jurisdiction_unknown",
       explanation:
-        "The country could not be established from the name or location given, and guessing risks searching the wrong national register. Choose India, the United Kingdom, or France.",
+        "The country could not be established from the name or location given, and guessing risks searching the wrong national register. " +
+        `Choose one of: ${choices}.`,
       candidates: [],
       fromCache: false,
       unavailableRegisters: unavailableList(),

@@ -2,8 +2,15 @@ import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
 import { registryAvailability } from "./registry";
 import { lookupCompany, lookupByRegistryNumber } from "./registry/lookup";
+import {
+  REGISTRY_PROVENANCE,
+  marketableEntityCount,
+  marketableJurisdictions,
+  nonMarketableJurisdictions,
+  totalEntityCount,
+} from "./registry/provenance";
 
-const jurisdictionEnum = z.enum(["IN", "GB", "FR"]);
+const jurisdictionEnum = z.enum(["IN", "GB", "FR", "NO", "FI", "CZ"]);
 
 /**
  * Official-register lookups.
@@ -15,6 +22,27 @@ const jurisdictionEnum = z.enum(["IN", "GB", "FR"]);
 export const registryRouter = router({
   /** Which registers can be queried right now, and why not if they cannot. */
   availability: protectedProcedure.query(() => registryAvailability()),
+
+  /**
+   * The licence position across the whole programme.
+   *
+   * Deliberately reports BOTH counts: the total the registers publish, and the
+   * subset that may lawfully be used for outbound. Quoting only the former is
+   * how coverage claims become misleading.
+   */
+  provenance: protectedProcedure.query(() => ({
+    registries: Object.values(REGISTRY_PROVENANCE),
+    marketable: marketableJurisdictions().map(p => p.jurisdiction),
+    nonMarketable: nonMarketableJurisdictions().map(p => ({
+      jurisdiction: p.jurisdiction,
+      country: p.country,
+      register: p.register,
+      status: p.marketingStatus,
+      basis: p.marketingBasis,
+    })),
+    totalEntityCount: totalEntityCount(),
+    marketableEntityCount: marketableEntityCount(),
+  })),
 
   /** Look up one company by name (+ optional location) in its national register. */
   lookup: protectedProcedure

@@ -302,6 +302,17 @@ export const companyEntities = mysqlTable("company_entities", {
   sourceRegister: varchar("sourceRegister", { length: 120 }).notNull(),
   /** Date the SOURCE data is current as of (may be far older than capturedAt for snapshots) */
   sourceAsOf: varchar("sourceAsOf", { length: 40 }),
+  /**
+   * Marketing suppression, persisted rather than recomputed.
+   *
+   * If this were derived on read, a cached row could be served as marketable
+   * after the register had already flagged the person as protected. The legal
+   * answer has to survive a cache hit, so it is stored with the record.
+   */
+  suppressed: int("suppressed").default(0).notNull(),
+  suppressionReason: varchar("suppressionReason", { length: 300 }),
+  /** Former/historic filed names, as a JSON array of { name, from, to }. */
+  formerNames: text("formerNames"),
   /** When we fetched it */
   capturedAt: timestamp("capturedAt").defaultNow().notNull(),
   /** Full source payload for audit, so we never have to guess what the register said */

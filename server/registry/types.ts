@@ -7,7 +7,16 @@
  * instead of showing a guess.
  * ------------------------------------------------------------------ */
 
-export type Jurisdiction = "IN" | "GB" | "FR";
+/**
+ * Jurisdictions with a live adapter in this application.
+ *
+ * This is deliberately narrower than `ProvJurisdiction` in `provenance.ts`,
+ * which declares licence metadata for all 19 registers in the programme —
+ * including the ones that are bulk-only or credential-blocked and therefore
+ * cannot be queried from a web request. Keeping the two types separate stops
+ * us from advertising a register we cannot actually search.
+ */
+export type Jurisdiction = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ";
 
 export type EntityStatus =
   | "active"
@@ -66,6 +75,22 @@ export interface RegistryEntity {
   sourceRegister: string;
   /** Date the source data is current as of — ISO string. */
   sourceAsOf?: string;
+  /**
+   * Names this entity previously traded under, as filed. Kept because a CSV of
+   * old names is one of the main reasons a lookup "fails" — matching a former
+   * name and saying so is far more useful than reporting no match.
+   */
+  formerNames?: { name: string; from?: string; to?: string }[];
+  /** True when the matched name is a former name rather than the current one. */
+  matchedFormerName?: string;
+  /**
+   * True when the register itself flags this record as protected from
+   * marketing use (e.g. Danish Reklamebeskyttelse, French opposition list).
+   * Any record with this set must never enter a prospect list.
+   */
+  suppressed?: boolean;
+  /** Why the record is suppressed, in the register's own terms. */
+  suppressionReason?: string;
   officers: RegistryOfficer[];
   officerCurrency: OfficerCurrency;
   rawPayload?: unknown;
