@@ -5,6 +5,7 @@ import { trpc } from "@/lib/trpc";
 import { useProducts } from "@/contexts/ProductContext";
 import { PageHeader, EmptyState, ScoreBadge, StageBadge, SourceTag, ProductSelector } from "@/components/leadline/SwissBits";
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
+import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -156,6 +157,22 @@ export default function LeadsPage() {
     onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
   });
 
+  /**
+   * Queued bulk actions. Selections above the synchronous limit for a given
+   * action are handed to the background queue instead of being blocked: the job
+   * is created instantly, drained in batches, and continues via the scheduler
+   * even if this tab is closed.
+   */
+  const queueBulkMutation = trpc.leadgen.bulkActions.create.useMutation({
+    onSuccess: job => {
+      utils.leadgen.bulkActions.listActive.invalidate();
+      utils.leadgen.leads.list.invalidate();
+      toast.success(`${job.label} queued for ${job.total} leads — progress shows above the table, and it keeps running if you close the tab`);
+      setSelectedIds(new Set());
+    },
+    onError: e => toast.error(e.message),
+  });
+
   const filtered = useMemo(() => {
     let list = leads ?? [];
     if (scoreFilter !== "all") {
@@ -220,6 +237,37 @@ export default function LeadsPage() {
     });
   };
   const bulkBusy = bulkResearchMutation.isPending || bulkSequenceMutation.isPending || bulkMoveStageMutation.isPending || bulkRemoveMutation.isPending || bulkEnrichMutation.isPending || bulkExtractMutation.isPending;
+
+  /**
+   * Selection sizes each action can still finish inside one request. Anything
+   * larger is routed to the background queue rather than disabling the button.
+   */
+  const SYNC_LIMIT = { research: 15, sequence: 10, enrich: 8, extract: 8 } as const;
+
+  const runBulkAction = (kind: "research" | "sequence" | "enrich" | "extract") => {
+    const leadIds = selectedLeads.map(l => l.id);
+    if (leadIds.length === 0) return;
+    if (leadIds.length > SYNC_LIMIT[kind]) {
+      if (!activeProductId) {
+        toast.error("Select a product first");
+        return;
+      }
+      queueBulkMutation.mutate({ kind, productId: activeProductId, leadIds });
+      return;
+    }
+    switch (kind) {
+      case "research": bulkResearchMutation.mutate({ leadIds }); break;
+      case "sequence": bulkSequenceMutation.mutate({ leadIds }); break;
+      case "enrich": bulkEnrichMutation.mutate({ leadIds }); break;
+      case "extract": bulkExtractMutation.mutate({ leadIds }); break;
+    }
+  };
+
+  /** Tooltip explaining what pressing the button will do for the current selection. */
+  const actionHint = (kind: keyof typeof SYNC_LIMIT, verb: string) =>
+    selCount > SYNC_LIMIT[kind]
+      ? `${selCount} leads is more than one request can handle — this will run in the background and keep going after you close the tab`
+      : verb;
 
   const handleExportSelected = () => {
     if (selCount === 0) return;
@@ -392,6 +440,8 @@ export default function LeadsPage() {
       </div>
 
       {/* Bulk action toolbar */}
+      <BulkJobProgress productId={activeProductId ?? undefined} />
+
       {selCount > 0 && (
         <div className="flex flex-wrap items-center gap-2 mb-4 border border-primary bg-primary/5 px-3 py-2">
           <span className="font-mono-label text-[10px] text-primary flex items-center gap-1.5">
@@ -402,45 +452,45 @@ export default function LeadsPage() {
             size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
-            disabled={bulkBusy || selCount > 15}
-            title={selCount > 15 ? "Max 15 leads per research batch" : undefined}
-            onClick={() => bulkResearchMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+            disabled={bulkBusy || queueBulkMutation.isPending}
+            title={actionHint("research", "Research and score every selected lead")}
+            onClick={() => runBulkAction("research")}
           >
             <Wand2 className="h-3 w-3 mr-1" />
-            {bulkResearchMutation.isPending ? "Researching…" : `Research (${selCount})`}
+            {bulkResearchMutation.isPending ? "Researching…" : `Research (${selCount})${selCount > SYNC_LIMIT.research ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
-            disabled={bulkBusy || selCount > 10}
-            title={selCount > 10 ? "Max 10 leads per sequence batch" : undefined}
-            onClick={() => bulkSequenceMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+            disabled={bulkBusy || queueBulkMutation.isPending}
+            title={actionHint("sequence", "Start the Day 1/3/7 follow-up sequence for every selected lead")}
+            onClick={() => runBulkAction("sequence")}
           >
             <Send className="h-3 w-3 mr-1" />
-            {bulkSequenceMutation.isPending ? "Starting…" : `Start sequence (${selCount})`}
+            {bulkSequenceMutation.isPending ? "Starting…" : `Start sequence (${selCount})${selCount > SYNC_LIMIT.sequence ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
-            disabled={bulkBusy || selCount > 8}
-            title={selCount > 8 ? "Max 8 leads per contact research batch — deep web research takes time" : undefined}
-            onClick={() => bulkEnrichMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+            disabled={bulkBusy || queueBulkMutation.isPending}
+            title={actionHint("enrich", "Deep web research for emails, phones and management")}
+            onClick={() => runBulkAction("enrich")}
           >
             <SearchCheck className="h-3 w-3 mr-1" />
-            {bulkEnrichMutation.isPending ? "Finding contacts…" : `Find contacts (${selCount})`}
+            {bulkEnrichMutation.isPending ? "Finding contacts…" : `Find contacts (${selCount})${selCount > SYNC_LIMIT.enrich ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
-            disabled={bulkBusy || selCount > 8}
-            title={selCount > 8 ? "Max 8 leads per verified-extraction batch — each contact is tested individually" : "Resolve founder vs current director and verify every email/phone"}
-            onClick={() => bulkExtractMutation.mutate({ leadIds: selectedLeads.map(l => l.id) })}
+            disabled={bulkBusy || queueBulkMutation.isPending}
+            title={actionHint("extract", "Resolve founder vs current director and verify every email/phone")}
+            onClick={() => runBulkAction("extract")}
           >
             <ShieldCheck className="h-3 w-3 mr-1" />
-            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})`}
+            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})${selCount > SYNC_LIMIT.extract ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"

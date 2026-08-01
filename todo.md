@@ -219,12 +219,20 @@
 - [x] Tests: 12 new specs — history listing/scoping/live counters, ownership isolation, re-run resets only failed rows, reactivates the job, logs activity, no-op when nothing failed, idempotent on repeat press (168 total passing)
 
 ## Resend sending-domain verification (user guidance)
-- [ ] Check current Resend key/from-address state and produce a step-by-step domain verification walkthrough
+- [x] Check current Resend key/from-address state and produce a step-by-step domain verification walkthrough (docs/resend-sending-domain-setup.md — key is send-only restricted so setup must be done in the dashboard; DKIM/SPF/bounce-MX records, subdomain recommendation, DMARC, EMAIL_FROM switch-over)
 
 ## Background queue validation (20-company test import)
-- [ ] Build a realistic 20-company test file and run it through the import flow
-- [ ] Monitor cron execution logs across runs, measure per-batch duration and throughput
-- [ ] Tune BATCH_SIZE / cron interval based on measurements, or confirm current settings are right
+- [x] Build a realistic 20-company test file and run it through the import flow (scripts/test-import-20.csv — 20 rows parsed, column auto-detected, 0 skipped, 0 dupes)
+- [x] Monitor cron execution logs across runs, measure per-batch duration and throughput (avg 4.6s/lead, 13.7s/batch of 3; live cron tick at 16:42 UTC picked up the pending job unprompted: 200, 9.1s, researched=3)
+- [x] Tune BATCH_SIZE / cron interval based on measurements — BATCH_SIZE 3 → 10 (~46s/batch, ~120 leads/hour vs ~36 before), cron interval kept at 5 min
+- [x] Add DRAIN_BUDGET_MS=100s guard so a slow batch stops early instead of being killed mid-lead by the 180s request timeout (covered by a frozen-clock test; 169 total passing)
+
+## Bug report: bulk action buttons disabled for large selections (user report, live site)
+- [ ] Root cause: hard client-side caps disable Research (>15), Start sequence (>10), Find contacts (>8) and Extract verified (>8) — selecting all 68 leads leaves the user with no way to run them
+- [ ] Generalise the background job queue to cover bulk lead actions of any size (research, enrich, extract verified, sequence)
+- [ ] Remove the hard caps: queue large selections instead of disabling, with visible progress and cron-backed continuation
+- [ ] Register the cron drain for bulk action jobs against the published site
+- [ ] Tests for bulk job creation, batched drain, budget guard and cron auth
 
 ## Bug report: "Verified extraction failed" on lead detail (user report, live site)
 - [x] Reproduce and find the actual error from production logs / a local run — reproduced on lead "BALAJI WAFERS PRIVATE LIMITED": the structured-extraction LLM response came back with finish_reason "length" at ~16.5 KB, i.e. valid-looking JSON cut off mid-token, so JSON.parse threw and the procedure reported a generic failure
@@ -247,3 +255,13 @@
 - [x] Tests: vitest coverage for generateProductDetails (web-found, not-found, research-failure fallback, hints propagation) — 68 tests passing overall
 - [x] Deep-link: /products?new=1 opens the create dialog
 - [x] Hardened JSON parsing with friendly retry error message
+
+## Bug report: bulk action buttons disabled when many leads are selected (68 selected -> Research / Find contacts / Extract / Start sequence greyed out)
+- [x] Root cause: the buttons were hard-capped client-side (research 15, sequence 10, contacts 8, extract 8) because each lead needs a slow web-grounded AI call and a large selection cannot finish inside one HTTP request
+- [x] `bulk_jobs` table (kind, leadIds JSON, cursor, per-outcome counters, status, lastError) applied to the live DB + db helpers (create/get/update/list/listActive/listUnfinished)
+- [x] `server/bulkQueue.ts` worker: drains a job in per-kind batches (research 10, sequence 6, contacts/extract 4), persists the cursor after every lead, in-flight guard against double-processing, 100s drain budget, owner notification + activity log on completion
+- [x] `server/bulkActionsRouter.ts`: create / status / listActive / drain / pause / resume / dismiss, all scoped to the owning user (max 500 leads per job)
+- [x] Cron `POST /api/scheduled/bulkActions` registered every 3 minutes so queued jobs keep progressing after the tab is closed
+- [x] Leads page: the four AI bulk buttons stay enabled at any selection size — selections above the instant-run limit are queued instead of blocked, tooltips explain which path will run
+- [x] `BulkJobProgress` strip above the leads table: live per-job progress bar (done/skipped/failed), pause/resume/dismiss, poller that also nudges the queue forward, and it reappears after a page reload
+- [x] Vitest coverage for the queue (12 cases: batching, cursor resume, per-lead failure isolation, deleted-lead skip, existing-sequence skip, pause/resume, listing, cross-user access denial, dismiss) — 181 tests passing overall

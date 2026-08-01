@@ -306,6 +306,29 @@ describe("importQueue — batched auto-research", () => {
     mockDb.getImportJob.mockResolvedValue(undefined);
     await expect(drainImportJob(7, 999)).rejects.toThrow(/not found/i);
   });
+
+  it("stops early when the drain time budget is exceeded, leaving the rest pending", async () => {
+    const { drainImportJob, DRAIN_BUDGET_MS } = await import("./importQueue");
+    mockDb.getImportJob.mockResolvedValue(job({ status: "researching" }));
+    mockDb.listImportJobPendingLeads.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    mockDb.getImportJobProgress.mockResolvedValue({ total: 3, pending: 2, researching: 0, done: 1, failed: 0 });
+
+    // The clock is frozen for the start marker and the first loop check, then
+    // jumps past the budget — so lead 1 is researched and leads 2 and 3 are
+    // left pending rather than risking the platform's request timeout.
+    const t0 = Date.now();
+    const nowSpy = vi.spyOn(Date, "now");
+    let calls = 0;
+    nowSpy.mockImplementation(() => (calls++ < 2 ? t0 : t0 + DRAIN_BUDGET_MS + 1));
+
+    const r = await drainImportJob(7, 1);
+    nowSpy.mockRestore();
+
+    expect(mockResearch.runResearchAndScore).toHaveBeenCalledTimes(1);
+    expect(r.researched).toBe(1);
+    expect(r.remaining).toBe(2);
+    expect(r.status).toBe("researching");
+  });
 });
 
 describe("importQueue — cron callback auth", () => {

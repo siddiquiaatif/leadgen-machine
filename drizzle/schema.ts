@@ -226,3 +226,37 @@ export const importJobs = mysqlTable("import_jobs", {
 
 export type ImportJob = typeof importJobs.$inferSelect;
 export type InsertImportJob = typeof importJobs.$inferInsert;
+
+/**
+ * Queued bulk lead actions — research / find contacts / extract verified /
+ * start sequence — for selections of any size.
+ *
+ * Each lead is a slow web-grounded AI call (~5-25s), so a large selection
+ * cannot be processed in one request without exceeding the platform's 180s
+ * budget. A job stores the selected lead ids and a cursor; workers drain it in
+ * server-safe batches, driven by the cron and by the UI's progress poller.
+ */
+export const bulkJobs = mysqlTable("bulk_jobs", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(),
+  productId: int("productId").notNull(),
+  kind: mysqlEnum("kind", ["research", "enrich", "extract", "sequence"]).notNull(),
+  /** JSON array of lead ids, in the order the user selected them */
+  leadIds: text("leadIds").notNull(),
+  /** How many of leadIds have been handed to a worker so far */
+  cursor: int("cursor").default(0).notNull(),
+  totalCount: int("totalCount").default(0).notNull(),
+  doneCount: int("doneCount").default(0).notNull(),
+  failedCount: int("failedCount").default(0).notNull(),
+  /** Leads the action did not apply to (e.g. a sequence was already running) */
+  skippedCount: int("skippedCount").default(0).notNull(),
+  status: mysqlEnum("status", ["queued", "running", "paused", "done", "failed"]).default("queued").notNull(),
+  lastError: varchar("lastError", { length: 500 }),
+  lastBatchAt: timestamp("lastBatchAt"),
+  finishedAt: timestamp("finishedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type BulkJob = typeof bulkJobs.$inferSelect;
+export type InsertBulkJob = typeof bulkJobs.$inferInsert;

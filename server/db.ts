@@ -9,7 +9,7 @@ import {
   InsertActivity, activities,
   appSettings,
 } from "../drizzle/schema";
-import { InsertImportJob, importJobs } from "../drizzle/schema";
+import { InsertImportJob, importJobs, InsertBulkJob, bulkJobs } from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -290,6 +290,56 @@ export async function resetFailedImportJobLeads(importJobId: number, userId: num
       eq(leads.researchStatus, "failed"),
     ));
   return failed.length;
+}
+
+/* ---------- Bulk action jobs (queued bulk lead actions) ---------- */
+export async function createBulkJob(data: InsertBulkJob) {
+  const db = await requireDb();
+  const [res] = await db.insert(bulkJobs).values(data);
+  return res.insertId;
+}
+
+export async function updateBulkJob(id: number, data: Partial<InsertBulkJob>) {
+  const db = await requireDb();
+  await db.update(bulkJobs).set(data).where(eq(bulkJobs.id, id));
+}
+
+export async function getBulkJob(id: number, userId: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(bulkJobs)
+    .where(and(eq(bulkJobs.id, id), eq(bulkJobs.userId, userId))).limit(1);
+  return rows[0];
+}
+
+/** Recent bulk jobs for a user, newest first. */
+export async function listBulkJobs(userId: number, productId?: number, limit = 20) {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(bulkJobs.userId, userId), eq(bulkJobs.productId, productId))
+    : eq(bulkJobs.userId, userId);
+  return db.select().from(bulkJobs).where(cond).orderBy(desc(bulkJobs.createdAt)).limit(limit);
+}
+
+/**
+ * Jobs still owing work, across all users — the cron drains these.
+ * Oldest first so a queue never starves behind newer submissions.
+ */
+export async function listActiveBulkJobs(limit = 25) {
+  const db = await requireDb();
+  return db.select().from(bulkJobs)
+    .where(inArray(bulkJobs.status, ["queued", "running"]))
+    .orderBy(bulkJobs.createdAt)
+    .limit(limit);
+}
+
+/** Unfinished jobs of one user, used to surface live progress in the UI. */
+export async function listUnfinishedBulkJobs(userId: number, productId?: number) {
+  const db = await requireDb();
+  const base = inArray(bulkJobs.status, ["queued", "running", "paused"]);
+  const cond = productId
+    ? and(eq(bulkJobs.userId, userId), eq(bulkJobs.productId, productId), base)
+    : and(eq(bulkJobs.userId, userId), base);
+  return db.select().from(bulkJobs).where(cond).orderBy(bulkJobs.createdAt);
 }
 
 /* ---------- Outreach messages ---------- */

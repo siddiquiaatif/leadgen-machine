@@ -7,6 +7,7 @@ import { protectedProcedure, router } from "./_core/trpc";
 import { SEQUENCE_TEMPLATE } from "../shared/leadgen";
 import { bulkRouter, inboxRouter, templatesRouter } from "./inboxTemplatesRouter";
 import { importsRouter } from "./importRouter";
+import { bulkActionsRouter } from "./bulkActionsRouter";
 import { enrichLeadContacts, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 import { extractVerifiedInfo, type VerifiedExtract } from "./verifiedExtraction";
 
@@ -62,7 +63,7 @@ export async function runResearchAndScore(userId: number, leadId: number) {
 }
 
 /** Deep contact enrichment for one lead. Fills only empty contact fields; never overwrites existing data. */
-async function runContactEnrichment(userId: number, leadId: number) {
+export async function runContactEnrichment(userId: number, leadId: number) {
   const lead = await requireLead(leadId, userId);
   await db.updateLead(leadId, userId, { enrichmentStatus: "enriching" });
   try {
@@ -151,7 +152,7 @@ export async function runVerifiedExtraction(userId: number, leadId: number) {
 }
 
 /** Fast-return wrapper for verified extraction (same async pattern as enrichment). */
-async function startVerifiedExtraction(userId: number, leadId: number) {
+export async function startVerifiedExtraction(userId: number, leadId: number) {
   await requireLead(leadId, userId);
   await db.updateLead(leadId, userId, { verifiedExtractStatus: "extracting" });
   void runVerifiedExtraction(userId, leadId).catch(() => {
@@ -161,7 +162,7 @@ async function startVerifiedExtraction(userId: number, leadId: number) {
 }
 
 /** Start the Day 1/3/7 follow-up sequence for a lead. Shared by single & bulk actions. */
-async function startSequenceForLead(userId: number, leadId: number) {
+export async function startSequenceForLead(userId: number, leadId: number) {
   const lead = await requireLead(leadId, userId);
   const product = await requireProduct(lead.productId, userId);
   // First touch: use generated email if available, else generate now
@@ -694,4 +695,6 @@ export const leadgenRouter = router({
   bulk: bulkRouter,
   /* ---------- Feature 28: Bulk company-name import + auto-research ---------- */
   imports: importsRouter,
+  /* ---------- Feature 30: Queued bulk lead actions (no selection cap) ---------- */
+  bulkActions: bulkActionsRouter,
 });

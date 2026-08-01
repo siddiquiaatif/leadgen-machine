@@ -18,10 +18,24 @@ import { runResearchAndScore } from "./leadgenRouter";
  *     user is watching the progress bar)
  */
 
-/** Leads researched per drain call. Kept small: each lead is a web-grounded LLM call. */
-export const BATCH_SIZE = 3;
+/**
+ * Leads researched per drain call.
+ *
+ * Tuned against measured production timings (see docs/import-queue-tuning-notes.md):
+ * a web-grounded research + score call averages ~4.6s per lead, so 10 leads is
+ * ~46-50s — comfortably inside the 180s Cloud Run request budget while still
+ * leaving room for a slow outlier. At the 5-minute cron cadence this drains
+ * ~120 leads/hour instead of the ~36/hour the previous value of 3 allowed.
+ */
+export const BATCH_SIZE = 10;
 /** Pause between leads inside a batch, to stay friendly to the upstream LLM API. */
 export const BATCH_DELAY_MS = 400;
+/**
+ * Hard stop for a single drain call. If a batch is running unusually slow we
+ * stop early and leave the rest pending rather than risk the request being
+ * killed mid-lead by the platform's 180s timeout.
+ */
+export const DRAIN_BUDGET_MS = 100_000;
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -59,6 +73,7 @@ export async function drainImportJob(jobId: number, userId: number, batchSize = 
   inFlight.add(jobId);
   let researched = 0;
   let failed = 0;
+  const startedAt = Date.now();
   try {
     const batch = await db.listImportJobPendingLeads(jobId, batchSize);
     if (batch.length > 0 && job.status === "queued") {
@@ -66,6 +81,8 @@ export async function drainImportJob(jobId: number, userId: number, batchSize = 
     }
 
     for (const lead of batch) {
+      // Stop early rather than risk the platform killing the request mid-lead.
+      if (Date.now() - startedAt > DRAIN_BUDGET_MS) break;
       try {
         await runResearchAndScore(userId, lead.id);
         researched++;
