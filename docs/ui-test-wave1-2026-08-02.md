@@ -114,3 +114,76 @@ STATUS now reads:
 
 No `stavZdroje*` keys, no ZANIKLY next to an active headline. Three regression tests
 pin this in `server/registryProvenance.test.ts`. Full suite: 390 passed.
+
+## India — MCA (live UI, verifies snapshot + no-director honesty)
+
+Query: `Kohler India Corporation Private Limited` / `Delhi` (auto-detected IN).
+Result: MATCH 100, CIN U31101DL1999PTC330570.
+
+All three honesty behaviours render correctly:
+1. **Staleness warning:** "This record is from a register snapshot about 5 years old
+   (2021-03-31). Details may have changed since." Plus cache disclosure: "Served from our
+   stored copy of the register, fetched 8/1/2026, 9:39:43 PM. Use RE-CHECK for a live call."
+2. **No-director notice:** DECISION-MAKER = NONE ESTABLISHED — "The Indian company master
+   data published by MCA contains no director names, so no decision-maker can be
+   registry-verified here."
+3. **Marketing gate fires:** OUTBOUND USE = **DO NOT MARKET** — "GODL-India permits
+   commercial reuse, but MCA publishes registered email addresses without consent to
+   marketing, and India's DPDP Act 2023 constrains use of personal contact data."
+   Note this is the correct outcome even though a registered email IS present
+   (infoindia@kohler.com) — presence of an address does not imply permission to mail it.
+
+Registered email is additionally qualified: "Filed with the register by the company
+itself. It is a company inbox, not a named person's mailbox."
+
+Fields correctly marked NOT PUBLISHED for India: postcode, employee band, revenue, VAT.
+
+## Lead detail — email evidence chip wording
+
+Page checked live: `/leads/270010` (Becton Dickinson India Pvt Ltd), 14 web-found emails and
+15 phones rendered with per-item source attribution ("Official Website", "MCA/ZaubaCorp
+Records", "bdbiosciences.com - India Contact", …).
+
+Code path confirmed in `client/src/pages/LeadDetailPage.tsx`: emails render through
+`EmailEvidenceChip` only (line 227) and phones through `StatusChip` only (line 254). The word
+"Verified" cannot appear on an email chip — `EmailEvidenceChip` emits exactly one of five
+labels, none of which claims verification without proof:
+
+| Chip label | Condition | Claim made |
+| --- | --- | --- |
+| Send confirmed | `grade = confirmed_deliverable` (real delivered send) | Actual send proof |
+| Bounced | hard bounce via Resend webhook, or suppressed | Actual send proof |
+| Mailbox confirmed | receiving server confirmed the mailbox | SMTP RCPT proof |
+| Domain OK | DNS/MX only | Tooltip: "the domain accepts mail, but this mailbox itself was not confirmed" |
+| Catch-all | domain accepts everything | Tooltip: "nothing specific can be proven about this one" |
+| Invalid | syntax/domain failure | Negative claim only |
+
+Role addresses additionally carry a `shared inbox` marker ("deliverable, but not a
+decision-maker's own address") and suppressed addresses print "Suppressed — sending to this
+address is blocked". The residual `StatusChip` "Verified"/"Risky" wording applies to phone
+numbers, where the claim is numbering-plan validity rather than reachability.
+
+Conclusion: the honest-wording requirement holds — no email is labelled Verified on DNS
+evidence alone.
+
+## Analytics — Email Deliverability panel reconciliation
+
+Panel read live at `/analytics`:
+
+| Panel tile | Value shown | Store query | DB value |
+| --- | --- | --- | --- |
+| Proven Deliverable | 0 | `sendGrade = 'confirmed_deliverable'` | 0 |
+| Proven Invalid | 0 | `sendGrade = 'confirmed_invalid'` | 0 |
+| Suppressed | 0 | `suppressed = 1` | 0 |
+| Domain Checked Only | 7 | `sendGrade IS NULL` | 7 |
+
+Direct check: `SELECT COUNT(*) total, COUNT(sendGrade) graded, SUM(suppressed), SUM(sendGrade IS NULL)`
+on `email_deliverability` returns `total=7 graded=0 suppressed=0 assessedOnly=7`, which matches
+the panel exactly. The four tiles partition the table (0 + 0 + 7 = 7 rows, suppression being an
+overlay flag rather than a fifth bucket).
+
+The panel's explanatory copy is also accurate for this environment: "Mailbox-level SMTP probing
+is blocked on this host, so an address starts as 'domain checked only' and is upgraded to proven
+once a delivery or bounce comes back from your actual outreach." With one outreach email sent so
+far and no Resend webhook event yet recorded, zero proven rows is the expected state — not a
+missing-data bug.

@@ -331,13 +331,14 @@
 ## Interactive UI test on the dev URL (user request)
 - [x] Bug: `/registry` rendered the 404 page because the lookup page was only registered at `/lookup` — added a `/registry` alias route
 - [x] Drive the Registry Lookup page in the browser with a real UK company and confirm provenance chips render
-- [ ] Drive the Registry Lookup page with a real India company and confirm the snapshot-date warning and no-director notice render
-- [ ] Confirm the lead detail email evidence chips render the honest wording (no "Verified" claim without send proof)
-- [ ] Confirm the Analytics Email Deliverability panel counts match the deliverability store
+- [x] Drive the Registry Lookup page with a real India company and confirm the snapshot-date warning and no-director notice render
+- [x] Confirm the lead detail email evidence chips render the honest wording (no "Verified" claim without send proof)
+- [x] Confirm the Analytics Email Deliverability panel counts match the deliverability store
 
 ## CSV batch registry lookup (user request, 2026-08-02)
-- [ ] Look up all 11 companies from contacts-Contacts.csv in the browser Registry Lookup page
-- [ ] Report per-company registry results, including no-match and no-director cases
+- [x] Look up all 11 companies from contacts-Contacts.csv in the browser Registry Lookup page
+- [x] Report per-company registry results, including no-match and no-director cases
+      (docs/csv-batch-lookup-2026-08-02.md + .csv — 9 verified matches, 2 no-match, 0 registry-verified decision-makers)
 
 ## 19-Registry Expansion (build prompt, 02 Aug 2026)
 - [x] Registry licence/provenance model for all 19 jurisdictions (licence, licenceUrl, attribution, marketingStatus, countBasis, dataUtility)
