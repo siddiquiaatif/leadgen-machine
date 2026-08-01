@@ -210,6 +210,22 @@
 - [x] Provision the Heartbeat cron for /api/scheduled/importResearch — registered against the published site as `import-auto-research`, every 5 minutes (`0 */5 * * * *`), task_uid YQf7qp2ivmBaXDzbwguJfR; first live run verified 200 `{"ok":true,"jobs":0,"researched":0,"failed":0}` in 1.4s
 - [x] Also provisioned the missing Feature 12 cron: `outreach-followups`, daily 04:00 UTC / 09:30 IST (`0 0 4 * * *`), task_uid iAEVDCPd3nNB4z3hoJp7Pw — no follow-up cron existed on the platform before this, so Day 3 / Day 7 steps had never been firing automatically
 
+## Feature 29: Import history view with re-run of failed research
+- [x] Backend: imports.history procedure listing past import jobs (filename, counts, status, created/finished, auto-research flag) newest first, with live progress counters recomputed from leads so stale stored counts never show
+- [x] Backend: per-job lead breakdown via imports.jobLeads (company, research status, score, stage) with ownership check
+- [x] Backend: imports.rerunFailed resets only researchStatus="failed" leads to pending, clears failedCount/finishedAt, sets status=queued + autoResearch=1 so both the cron and UI poller resume; logs import_research_retried
+- [x] Frontend: /imports page with sidebar entry, status badges (QUEUED/RESEARCHING/COMPLETE/FAILED), two-tone progress bar (done vs failed) and six counters per job
+- [x] Frontend: expandable per-job lead list linking to lead detail, plus RE-RUN N FAILED and PAUSE/RESUME auto-research buttons; polls every 8s only while a job is active
+- [x] Tests: 12 new specs — history listing/scoping/live counters, ownership isolation, re-run resets only failed rows, reactivates the job, logs activity, no-op when nothing failed, idempotent on repeat press (168 total passing)
+
+## Resend sending-domain verification (user guidance)
+- [ ] Check current Resend key/from-address state and produce a step-by-step domain verification walkthrough
+
+## Background queue validation (20-company test import)
+- [ ] Build a realistic 20-company test file and run it through the import flow
+- [ ] Monitor cron execution logs across runs, measure per-batch duration and throughput
+- [ ] Tune BATCH_SIZE / cron interval based on measurements, or confirm current settings are right
+
 ## Bug report: "Verified extraction failed" on lead detail (user report, live site)
 - [x] Reproduce and find the actual error from production logs / a local run — reproduced on lead "BALAJI WAFERS PRIVATE LIMITED": the structured-extraction LLM response came back with finish_reason "length" at ~16.5 KB, i.e. valid-looking JSON cut off mid-token, so JSON.parse threw and the procedure reported a generic failure
 - [x] Root cause 1 — completion budget: the proxy default (~4k completion tokens) is far too small for a rich leadership/contacts extraction. Added shared `JSON_MAX_TOKENS = 32768` (server/llmJson.ts) and applied it to every JSON-schema call (verifiedExtraction, contactEnrichment, all 7 aiEngine structured calls)

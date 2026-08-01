@@ -31,6 +31,7 @@ import {
   LogOut,
   Package,
   PanelLeft,
+  Upload,
   Users,
 } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
@@ -43,6 +44,7 @@ const menuItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
   { icon: Package, label: "Products", path: "/products" },
   { icon: Users, label: "Leads", path: "/leads" },
+  { icon: Upload, label: "Imports", path: "/imports" },
   { icon: Columns3, label: "Pipeline", path: "/pipeline" },
   { icon: Inbox, label: "Inbox", path: "/inbox" },
   { icon: FileText, label: "Templates", path: "/templates" },

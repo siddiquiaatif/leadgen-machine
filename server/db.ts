@@ -248,6 +248,50 @@ export async function getImportJobProgress(importJobId: number) {
   return { total: rows.length, pending, researching, done, failed };
 }
 
+/**
+ * Leads created by one import job, with just the fields the history view needs.
+ * Ordered so the rows that still need attention (failed, then pending) surface
+ * first, since that is what the user acts on.
+ */
+export async function listImportJobLeads(importJobId: number, limit = 200) {
+  const db = await requireDb();
+  return db.select({
+    id: leads.id,
+    companyName: leads.companyName,
+    researchStatus: leads.researchStatus,
+    scoreValue: leads.scoreValue,
+    scoreLabel: leads.scoreLabel,
+    stage: leads.stage,
+    email: leads.email,
+    phone: leads.phone,
+  }).from(leads)
+    .where(eq(leads.importJobId, importJobId))
+    .orderBy(leads.id)
+    .limit(limit);
+}
+
+/**
+ * Reset every failed lead of an import job back to `pending` so the research
+ * queue picks them up again. Returns how many rows were reset.
+ */
+export async function resetFailedImportJobLeads(importJobId: number, userId: number) {
+  const db = await requireDb();
+  const failed = await db.select({ id: leads.id }).from(leads).where(and(
+    eq(leads.importJobId, importJobId),
+    eq(leads.userId, userId),
+    eq(leads.researchStatus, "failed"),
+  ));
+  if (failed.length === 0) return 0;
+  await db.update(leads)
+    .set({ researchStatus: "pending" })
+    .where(and(
+      eq(leads.importJobId, importJobId),
+      eq(leads.userId, userId),
+      eq(leads.researchStatus, "failed"),
+    ));
+  return failed.length;
+}
+
 /* ---------- Outreach messages ---------- */
 export async function upsertOutreachMessage(data: InsertOutreachMessage) {
   const db = await requireDb();

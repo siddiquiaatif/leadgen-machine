@@ -128,6 +128,71 @@ export const importsRouter = router({
     db.listImportJobs(ctx.user.id, input.productId)),
 
   /**
+   * Feature 29 — import history. Each job is returned with live research
+   * counters recomputed from its leads, so the numbers stay correct even if a
+   * job's stored counts were written before the last batch finished.
+   */
+  history: protectedProcedure.input(z.object({
+    productId: z.number().optional(),
+    limit: z.number().min(1).max(50).default(20),
+  })).query(async ({ ctx, input }) => {
+    const jobs = await db.listImportJobs(ctx.user.id, input.productId, input.limit);
+    return Promise.all(jobs.map(async job => {
+      const progress = await db.getImportJobProgress(job.id);
+      return {
+        id: job.id,
+        productId: job.productId,
+        filename: job.filename,
+        companyColumn: job.companyColumn,
+        status: job.status,
+        autoResearch: job.autoResearch === 1,
+        totalRows: job.totalRows,
+        createdCount: job.createdCount,
+        duplicateCount: job.duplicateCount,
+        skippedCount: job.skippedCount,
+        createdAt: job.createdAt,
+        finishedAt: job.finishedAt,
+        lastBatchAt: job.lastBatchAt,
+        progress,
+      };
+    }));
+  }),
+
+  /** Leads created by one import job — the expandable detail of a history row. */
+  jobLeads: protectedProcedure.input(z.object({ jobId: z.number() })).query(async ({ ctx, input }) => {
+    const job = await db.getImportJob(input.jobId, ctx.user.id);
+    if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Import job not found" });
+    return db.listImportJobLeads(input.jobId);
+  }),
+
+  /**
+   * Re-queue the failed leads of a job. Only rows with researchStatus="failed"
+   * are touched — already-researched leads keep their research and score, so
+   * this is safe to press repeatedly.
+   */
+  rerunFailed: protectedProcedure.input(z.object({ jobId: z.number() })).mutation(async ({ ctx, input }) => {
+    const job = await db.getImportJob(input.jobId, ctx.user.id);
+    if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Import job not found" });
+
+    const requeued = await db.resetFailedImportJobLeads(input.jobId, ctx.user.id);
+    if (requeued === 0) return { requeued: 0 };
+
+    // Reactivate the job so both the cron and the UI poller pick it up again.
+    await db.updateImportJob(input.jobId, {
+      status: "queued",
+      autoResearch: 1,
+      failedCount: 0,
+      finishedAt: null,
+    });
+    await db.logActivity({
+      userId: ctx.user.id,
+      type: "import_research_retried",
+      detail: `Re-queued ${requeued} failed ${requeued === 1 ? "company" : "companies"} from ${job.filename}`,
+    });
+    return { requeued };
+  }),
+
+  /**
    * Progress for one job. Called on a poll interval by the UI; also nudges the
    * queue forward one batch so progress advances while the user is watching.
    */

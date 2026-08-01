@@ -15,6 +15,7 @@ import AnalyticsPage from "./pages/AnalyticsPage";
 import ActivityPage from "./pages/ActivityPage";
 import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
+import ImportHistoryPage from "./pages/ImportHistoryPage";
 
 function Router() {
   return (
@@ -25,6 +26,7 @@ function Router() {
           <Route path={"/products"} component={ProductsPage} />
           <Route path={"/leads"} component={LeadsPage} />
           <Route path={"/leads/:id"} component={LeadDetailPage} />
+          <Route path={"/imports"} component={ImportHistoryPage} />
           <Route path={"/pipeline"} component={PipelinePage} />
           <Route path={"/inbox"} component={InboxPage} />
           <Route path={"/templates"} component={TemplatesPage} />
