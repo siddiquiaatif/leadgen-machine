@@ -6,6 +6,43 @@ import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
+/**
+ * How many addresses to verify at once.
+ *
+ * Verification is network-bound (DNS, and an SMTP conversation where port 25 is
+ * actually usable), so a small pool cuts wall-clock time substantially without
+ * looking like abuse to any single mail host. Kept modest deliberately: the
+ * point is to remove idle waiting, not to hammer anyone.
+ */
+export const EMAIL_VERIFY_CONCURRENCY = 6;
+
+/**
+ * Run `fn` over `items` with a bounded worker pool, returning results in the
+ * SAME order as the input. Order matters here because downstream code picks
+ * "the first verified address" — reordering would silently change which
+ * contact gets promoted onto the lead.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const width = Math.max(1, Math.min(limit, items.length));
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: width }, async () => {
+      while (true) {
+        const i = next++;
+        if (i >= items.length) return;
+        results[i] = await fn(items[i], i);
+      }
+    }),
+  );
+  return results;
+}
+
 /* ------------------------------------------------------------------ *
  * "Extract verified info": distills the raw research findings into the
  * decision-maker picture — who founded the company, who currently runs
@@ -273,6 +310,12 @@ function rolePriority(role: VerifiedPerson["role"]): number {
  * findings are used as input context so nothing already discovered is lost.
  */
 export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContact | null): Promise<VerifiedExtract> {
+  const stageStart = Date.now();
+  const stageTimings: Record<string, number> = {};
+  const mark = (name: string, from: number) => {
+    stageTimings[name] = Date.now() - from;
+  };
+
   const identity = [
     `Company: ${lead.companyName}`,
     lead.location ? `Location: ${lead.location}` : "",
@@ -290,6 +333,7 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
     : "";
 
   // Leadership-history research: who established the company, who runs it now.
+  const researchStart = Date.now();
   const research = await Promise.allSettled([
     invokeLLM({
       model: "gemini-3-flash-preview",
@@ -329,6 +373,7 @@ ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
       tools: [{ type: "web_search" } as never],
     }),
   ]);
+  mark("research", researchStart);
 
   const notes = research
     .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeLLM>>> => r.status === "fulfilled")
@@ -339,6 +384,7 @@ ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
     throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
   }
 
+  const distillStart = Date.now();
   const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
@@ -419,6 +465,7 @@ Return empty arrays rather than guesses.`,
 
   let raw: RawExtract;
   const parsed = parseLLMJson<RawExtract>(response.choices[0]?.message?.content);
+  mark("distill", distillStart);
   if (!parsed) {
     console.warn(
       "[verifiedExtraction] unparseable response",
@@ -435,6 +482,7 @@ Return empty arrays rather than guesses.`,
   const companyDomain = domainOf(raw.companyDomain || lead.website || "");
 
   // Verify people's contacts
+  const verifyStart = Date.now();
   const people: VerifiedPerson[] = [];
   for (const p of (raw.people || []).slice(0, 15)) {
     if (!isValidName(p.name)) continue;
@@ -471,15 +519,26 @@ Return empty arrays rather than guesses.`,
 
   const peopleEmails = new Set(dedupedPeople.flatMap(p => p.emails.map(e => e.value.toLowerCase())));
   const seenEmail = new Set<string>();
-  const companyEmails: VerifiedEmail[] = [];
+  // Dedupe first (cheap, synchronous), then verify what survives concurrently.
+  // Verification is network-bound and each address is independent, so running
+  // them sequentially only added latency. Order is preserved by verifying an
+  // ordered list, and the 20-address cap is applied after verification so the
+  // kept set is identical to the sequential version.
+  const uniqueEmailCandidates: { value: string; source: string }[] = [];
   for (const cand of emailCandidates.slice(0, 40)) {
     const key = cand.value.trim().toLowerCase();
     if (seenEmail.has(key) || peopleEmails.has(key)) continue;
     seenEmail.add(key);
-    const v = await toVerifiedEmail(cand.value, cand.source, companyDomain);
-    if (v) companyEmails.push(v);
-    if (companyEmails.length >= 20) break;
+    uniqueEmailCandidates.push(cand);
   }
+  const verifiedCompanyEmails = await mapWithConcurrency(
+    uniqueEmailCandidates,
+    EMAIL_VERIFY_CONCURRENCY,
+    (cand: { value: string; source: string }) => toVerifiedEmail(cand.value, cand.source, companyDomain),
+  );
+  const companyEmails: VerifiedEmail[] = verifiedCompanyEmails
+    .filter((e): e is VerifiedEmail => !!e)
+    .slice(0, 20);
 
   const peoplePhones = new Set(dedupedPeople.flatMap(p => p.phones.map(x => x.normalized || x.value)));
   const seenPhone = new Set<string>();
@@ -505,6 +564,15 @@ Return empty arrays rather than guesses.`,
 
   const allEmails = [...dedupedPeople.flatMap(p => p.emails), ...companyEmails];
   const allPhones = [...dedupedPeople.flatMap(p => p.phones), ...companyPhones];
+  mark("verify", verifyStart);
+
+  // One line per lead so a slow run can be attributed to a stage from the logs
+  // instead of being re-profiled by hand.
+  console.log(
+    `[verifiedExtraction] ${lead.companyName}: total=${Date.now() - stageStart}ms ` +
+      `research=${stageTimings.research ?? 0}ms distill=${stageTimings.distill ?? 0}ms verify=${stageTimings.verify ?? 0}ms ` +
+      `(${allEmails.length} email(s), ${allPhones.length} phone(s))`,
+  );
 
   return {
     companyDomain,

@@ -54,6 +54,78 @@ const PROBE_TIMEOUT_MS = 8_000;
 const HELO_DOMAIN = "example.com";
 const PROBE_FROM = "verify@example.com";
 
+/**
+ * How long to wait for the SMTP greeting when only testing whether port 25
+ * egress works at all. Short on purpose: a reachable mail server greets in
+ * well under a second, so anything slower is a filtered route, not a slow host.
+ */
+const REACHABILITY_TIMEOUT_MS = 3_000;
+
+/** Re-test egress this often, so a hosting change is picked up without a redeploy. */
+const REACHABILITY_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Cached answer to "can this process talk SMTP at all?".
+ *
+ * This exists purely to avoid burning the full probe timeout per address on
+ * hosts where outbound port 25 is filtered — which is the norm on managed and
+ * serverless runtimes, and is the case here (the TCP handshake completes but
+ * the greeting never arrives, so every probe died at the 8s timeout and
+ * returned `unsupported`).
+ *
+ * It NEVER changes a verdict: when egress is blocked the probe could only ever
+ * have returned `unsupported`, so returning `unsupported` immediately is the
+ * same answer, just without the wait. When egress works, every probe runs in
+ * full exactly as before.
+ */
+let egress: { ok: boolean; checkedAt: number; detail: string } | undefined;
+
+/** Test helper: forget the cached egress verdict. */
+export function __resetSmtpEgressCache() {
+  egress = undefined;
+}
+
+/** Test/diagnostic helper: what do we currently believe about port 25? */
+export function smtpEgressStatus(): { known: boolean; ok?: boolean; detail?: string } {
+  if (!egress) return { known: false };
+  return { known: true, ok: egress.ok, detail: egress.detail };
+}
+
+/**
+ * Does this host actually get an SMTP greeting on port 25?
+ *
+ * Waits for the greeting rather than just the TCP connect, because a filtered
+ * route still completes the handshake and then silently drops everything.
+ */
+export async function canReachSmtp(mxHost: string, timeoutMs = REACHABILITY_TIMEOUT_MS): Promise<boolean> {
+  if (egress && Date.now() - egress.checkedAt < REACHABILITY_TTL_MS) return egress.ok;
+
+  const detail = await new Promise<string>(resolve => {
+    const socket = net.createConnection({ host: mxHost, port: 25 });
+    let settled = false;
+    const finish = (d: string) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(d);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.on("data", chunk => {
+      const line = chunk.toString("utf8").trim().slice(0, 120);
+      // A 2xx greeting is the only proof the conversation can actually start.
+      finish(/^2\d\d/.test(line) ? "" : `greeting refused: ${line}`);
+    });
+    socket.on("timeout", () => finish("no SMTP greeting before timeout (port 25 egress appears filtered)"));
+    socket.on("error", e => finish(`connection failed: ${e instanceof Error ? e.message : String(e)}`));
+  });
+
+  egress = { ok: detail === "", checkedAt: Date.now(), detail };
+  if (!egress.ok) {
+    console.warn(`[smtpProbe] port 25 unusable from this host (${detail}). Mailbox probes will be skipped; DNS-level verdicts are unaffected.`);
+  }
+  return egress.ok;
+}
+
 interface SmtpSession {
   send(line: string): Promise<string>;
   close(): void;
@@ -162,6 +234,16 @@ export async function probeMailbox(email: string, timeoutMs = PROBE_TIMEOUT_MS):
       result: "inconclusive",
       mxHost,
       detail: `${mxHost} accepts all recipients at RCPT time, so a mailbox cannot be confirmed this way`,
+    };
+  }
+
+  // Skip the doomed conversation when this host cannot speak SMTP at all. The
+  // result is the same `unsupported` the full attempt would have produced.
+  if (!(await canReachSmtp(mxHost))) {
+    return {
+      result: "unsupported",
+      mxHost,
+      detail: `Probe could not run: ${egress?.detail ?? "port 25 is not reachable from this host"}`,
     };
   }
 

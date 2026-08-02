@@ -208,8 +208,31 @@ export async function getOrAssess(
 
   const assessment = await assessDeliverability(key);
   await saveAssessment(assessment);
-  const row = await getDeliverabilityRow(key);
-  if (row) return effectiveGrade(row);
+
+  // Build the verdict from what we already know instead of re-reading the row we
+  // just wrote. `saveAssessment` only ever touches the assessed_* columns, so
+  // overlaying the fresh assessment onto the row we already read reproduces the
+  // post-write state exactly — including any send evidence, which is preserved
+  // untouched and still wins inside `effectiveGrade`. This removes one remote
+  // round trip per address without changing a single verdict.
+  if (existing) {
+    return effectiveGrade({
+      ...existing,
+      domain: assessment.domain || existing.domain,
+      assessedGrade: assessment.grade,
+      assessedSummary: assessment.summary,
+      assessedSignals: JSON.stringify(assessment.signals),
+      provider: assessment.provider ?? existing.provider,
+      hasSpf: assessment.hasSpf ? 1 : 0,
+      hasDmarc: assessment.hasDmarc ? 1 : 0,
+      isRoleAddress: assessment.isRoleAddress ? 1 : 0,
+      isFreeProvider: assessment.isFreeProvider ? 1 : 0,
+      isDisposable: assessment.isDisposable ? 1 : 0,
+      nullMx: assessment.nullMx ? 1 : 0,
+      suggestedDomain: assessment.suggestedDomain ?? null,
+      assessedAt: new Date(assessment.assessedAt),
+    });
+  }
 
   // Database unavailable — still return the honest in-memory verdict.
   return {

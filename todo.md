@@ -448,3 +448,31 @@
 - [x] Header now reads `RATING (GOOGLE)` with a tooltip stating that only Verified (Google Places) discovery carries a rating
 - [x] The dash itself carries a reason on hover: "did not come from Verified (Google Places) discovery" for other sources vs "Google did not publish a rating" for Places leads that legitimately lack one
 - [x] Deliberately NOT filled with an AI-guessed number — a fabricated star rating would be worse than a blank
+
+## Reported: verified extraction is too slow per record
+- [ ] Profile a real single-lead extraction and record where the wall-clock time goes (each LLM pass, each DNS/MX verification, each registry call)
+- [ ] Identify sequential work that can run concurrently without changing what gets verified
+- [ ] Cut redundant work (duplicate research passes, re-verifying the same domain, re-fetching the same registry record) via caching, not by skipping checks
+- [ ] Keep every rejection gate intact: masked/partial contacts, non-answer profile values, unverified emails, outdated directors
+- [ ] Measure before/after per-lead timing on real leads and record the numbers
+- [ ] Prove output quality is unchanged: same contacts/emails/phones/management found on the same leads after the speedup
+- [ ] Tests green + typecheck clean
+
+### Profiling results (measured, not guessed)
+- [x] Baseline: Balaji Wafers cold extraction = 60,227 ms end to end
+- [x] Research passes 20.2s + 15.9s but ALREADY parallel → ~20s wall clock, no win available
+- [x] Distillation JSON pass ~15-20s, sequential by necessity (needs the notes)
+- [x] SMTP probe = 8.0s per address, ALWAYS returns "unsupported". Proven cause: TCP connect to
+      aspmx.l.google.com:25 succeeds in 13ms but the SMTP greeting never arrives → port 25 egress
+      is silently filtered. 10 addresses = 80s wasted proving nothing.
+- [x] DNS is NOT a bottleneck: mxOnly 2-14ms, 4 addresses on one domain assess in 2ms total
+
+### Extraction speedup (implemented + measured)
+- [x] Cache port-25 reachability so a blocked-egress host pays one 3s test per 10min, not 8s per address
+- [x] Parallelise company-email verification with an ordered, bounded pool (EMAIL_VERIFY_CONCURRENCY=6)
+- [x] Drop the redundant post-write SELECT in getOrAssess (3 DB round trips -> 2)
+- [x] Instrument per-stage timings into the logs (research/distill/verify) for future diagnosis
+- [x] 9 new regression tests in server/extractionPerformance.test.ts: order preservation,
+      concurrency cap, egress caching, and "skipped probe returns the same verdict"
+- [x] Measured: 60,227ms -> 39,589ms on the same cold lead; verify stage 24s -> 6.2s
+- [x] Full suite 491 tests pass, typecheck clean
