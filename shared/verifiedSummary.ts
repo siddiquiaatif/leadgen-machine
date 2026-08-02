@@ -344,3 +344,97 @@ export function phoneCell(p: SummaryPhone | undefined): string {
   if (!p) return "";
   return p.kind === "unknown" ? p.value : `${p.value} (${p.kind})`;
 }
+
+/* ------------------------------------------------------------------ *
+ * Verified-contacts filtering
+ * ------------------------------------------------------------------ */
+
+/**
+ * The filter options offered in the Leads toolbar.
+ *
+ * `verified` is the headline case the user asked for: a lead you can actually
+ * act on, meaning verification produced at least one reachable route (phone or
+ * email). `extracted` is deliberately separate, because an extract can complete
+ * and still find nothing — treating those as "verified contacts" would overstate
+ * what was proven.
+ */
+export type VerifiedFilter =
+  | "any"
+  | "verified"
+  | "phone"
+  | "email"
+  | "mailbox_confirmed"
+  | "management"
+  | "extracted"
+  | "none";
+
+/** Display order in the toolbar: broadest first, then narrowing, then the gap. */
+export const VERIFIED_FILTER_OPTIONS: VerifiedFilter[] = [
+  "any",
+  "verified",
+  "phone",
+  "email",
+  "mailbox_confirmed",
+  "management",
+  "extracted",
+  "none",
+];
+
+/**
+ * Short labels, because the toolbar renders them uppercased in a narrow
+ * trigger. The full meaning lives in `VERIFIED_FILTER_HINTS`, which is shown
+ * beneath the toolbar whenever a filter is active.
+ */
+export const VERIFIED_FILTER_LABELS: Record<VerifiedFilter, string> = {
+  any: "Any contacts",
+  verified: "Verified only",
+  phone: "Has phone",
+  email: "Has email",
+  mailbox_confirmed: "Mailbox proven",
+  management: "Has director",
+  extracted: "Extract run",
+  none: "Not extracted",
+};
+
+/** Longer explanation shown under the filter so the wording stays honest. */
+export const VERIFIED_FILTER_HINTS: Record<VerifiedFilter, string> = {
+  any: "All leads, regardless of verification state.",
+  verified: "At least one verified phone or usable email — a lead you can contact today.",
+  phone: "At least one phone number that passed validation.",
+  email: "At least one email that survived the deliverability checks.",
+  mailbox_confirmed: "Only leads whose email was proven to accept mail at the mailbox itself.",
+  management: "A named director or founder was found for the company.",
+  extracted: "Verified extraction has run, whether or not it found contacts.",
+  none: "Verified extraction has not run yet — select these and run Extract verified.",
+};
+
+/**
+ * Does this lead satisfy the given verified-contacts filter?
+ *
+ * Built on the same `verifiedSummary` distillation the table row and the Excel
+ * export use, so the filter can never disagree with what the user sees when they
+ * expand a row. Suppressed (hard-bounced) emails do not count as a usable route.
+ */
+export function matchesVerifiedFilter(summary: VerifiedSummary, filter: VerifiedFilter): boolean {
+  const usableEmails = summary.emails.filter(e => !e.suppressed);
+  switch (filter) {
+    case "any":
+      return true;
+    case "verified":
+      return summary.phones.length > 0 || usableEmails.length > 0;
+    case "phone":
+      return summary.phones.length > 0;
+    case "email":
+      return usableEmails.length > 0;
+    case "mailbox_confirmed":
+      return usableEmails.some(e => e.confidence === "mailbox_confirmed");
+    case "management":
+      return summary.people.length > 0;
+    case "extracted":
+      return summary.hasExtract;
+    case "none":
+      return !summary.hasExtract;
+    default:
+      return true;
+  }
+}

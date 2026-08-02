@@ -2,7 +2,15 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as db from "./db";
 import { protectedProcedure, router } from "./_core/trpc";
-import { BATCH_SIZE, KIND_LABELS, drainBulkJob, parseLeadIds, type BulkKind } from "./bulkQueue";
+import {
+  BATCH_SIZE,
+  KIND_LABELS,
+  drainBulkJob,
+  isFullyProcessed,
+  isTerminalStatus,
+  parseLeadIds,
+  type BulkKind,
+} from "./bulkQueue";
 
 const kindEnum = z.enum(["research", "enrich", "extract", "sequence"]);
 
@@ -31,6 +39,13 @@ function shape(job: NonNullable<Awaited<ReturnType<typeof db.getBulkJob>>>) {
     lastBatchAt: job.lastBatchAt,
     createdAt: job.createdAt,
     finishedAt: job.finishedAt,
+    /**
+     * True only when every selected lead was actually handed to a worker.
+     * The UI uses this — never the mere absence of the job from `listActive` —
+     * to decide whether it may say "complete".
+     */
+    fullyProcessed: isFullyProcessed({ cursor: job.cursor, totalCount: total }),
+    stoppedEarly: isTerminalStatus(job.status) && !isFullyProcessed({ cursor: job.cursor, totalCount: total }),
   };
 }
 
@@ -123,14 +138,39 @@ export const bulkActionsRouter = router({
     return shape(updated!);
   }),
 
-  /** Dismiss a paused/finished job from the progress strip. */
-  dismiss: protectedProcedure.input(z.object({ jobId: z.number() })).mutation(async ({ ctx, input }) => {
+  /**
+   * Stop a job for good and take it off the strip.
+   *
+   * This used to write `status: cursor > 0 ? "done" : "failed"`, which reported
+   * an abandoned run as a successful one — a job stopped after 1 of 62 leads
+   * showed up as "complete". Now an unfinished job is recorded as `cancelled`
+   * with its real counters intact, and only a genuinely finished job keeps a
+   * completed status.
+   */
+  cancel: protectedProcedure.input(z.object({ jobId: z.number() })).mutation(async ({ ctx, input }) => {
     const job = await db.getBulkJob(input.jobId, ctx.user.id);
     if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Bulk job not found" });
+
+    const total = job.totalCount || parseLeadIds(job.leadIds).length;
+    const finished = isFullyProcessed({ cursor: job.cursor, totalCount: total });
+
+    // Already terminal: nothing to change, just report it back as-is.
+    if (isTerminalStatus(job.status)) return shape(job);
+
     await db.updateBulkJob(input.jobId, {
-      status: job.doneCount > 0 || job.cursor > 0 ? "done" : "failed",
+      status: finished ? (job.failedCount > 0 && job.doneCount === 0 ? "failed" : "done") : "cancelled",
       finishedAt: new Date(),
     });
-    return { ok: true as const };
+
+    if (!finished) {
+      await db.logActivity({
+        userId: ctx.user.id,
+        type: "bulk_job_cancelled",
+        detail: `${KIND_LABELS[job.kind as BulkKind]} stopped early at ${job.cursor} of ${total} leads`,
+      });
+    }
+
+    const updated = await db.getBulkJob(input.jobId, ctx.user.id);
+    return shape(updated!);
   }),
 });

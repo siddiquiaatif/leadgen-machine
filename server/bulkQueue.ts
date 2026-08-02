@@ -79,8 +79,27 @@ export interface BulkDrainResult {
   failed: number;
   skipped: number;
   remaining: number;
-  status: "queued" | "running" | "paused" | "done" | "failed";
+  status: BulkJobStatus;
   reason?: "busy" | "not-active";
+}
+
+export type BulkJobStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+
+/**
+ * Statuses that mean "this job will never process another lead".
+ * `cancelled` belongs here but is NOT the same as `done`: it records that the
+ * user stopped the run early, so the UI must keep reporting the real counts
+ * instead of claiming a full completion.
+ */
+export const TERMINAL_STATUSES = ["done", "failed", "cancelled"] as const;
+
+export function isTerminalStatus(status: string): boolean {
+  return (TERMINAL_STATUSES as readonly string[]).includes(status);
+}
+
+/** True when the job reached the end of its lead list under its own steam. */
+export function isFullyProcessed(job: { cursor: number; totalCount: number }): boolean {
+  return job.totalCount > 0 && job.cursor >= job.totalCount;
 }
 
 /** Parse the stored JSON id array defensively — a corrupt row must not wedge the queue. */
@@ -196,11 +215,11 @@ export async function drainBulkJob(
 
     // A job that was paused/cancelled mid-batch must not be resurrected here.
     const current = await db.getBulkJob(jobId, userId);
-    if (current && (current.status === "paused" || current.status === "failed")) {
+    if (current && current.status !== "queued" && current.status !== "running") {
       return {
         jobId, kind, processed, done, failed, skipped,
         remaining: Math.max(0, ids.length - cursor),
-        status: current.status,
+        status: current.status as BulkJobStatus,
       };
     }
 

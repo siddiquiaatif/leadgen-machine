@@ -339,6 +339,8 @@ export async function listActiveBulkJobs(limit = 25) {
 /** Unfinished jobs of one user, used to surface live progress in the UI. */
 export async function listUnfinishedBulkJobs(userId: number, productId?: number) {
   const db = await requireDb();
+  // `done`, `failed` and `cancelled` are all terminal, so none of them belong
+  // in the strip of jobs the user can still resume.
   const base = inArray(bulkJobs.status, ["queued", "running", "paused"]);
   const cond = productId
     ? and(eq(bulkJobs.userId, userId), eq(bulkJobs.productId, productId), base)

@@ -38,7 +38,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Download, ListChecks, Plus, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
-import { verifiedSummary } from "@shared/verifiedSummary";
+import {
+  matchesVerifiedFilter,
+  verifiedSummary,
+  VERIFIED_FILTER_HINTS,
+  VERIFIED_FILTER_LABELS,
+  VERIFIED_FILTER_OPTIONS,
+  type VerifiedFilter,
+} from "@shared/verifiedSummary";
 import { exportLeadsToExcel, type ExportableLead } from "@/lib/leadsExport";
 
 /** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
@@ -60,6 +67,7 @@ export default function LeadsPage() {
   const [scoreFilter, setScoreFilter] = useState<string>("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [ratingFilter, setRatingFilter] = useState<string>("all");
+  const [verifiedFilter, setVerifiedFilter] = useState<VerifiedFilter>("any");
   const [sortBy, setSortBy] = useState<string>("newest");
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -202,6 +210,16 @@ export default function LeadsPage() {
         return r !== null && r >= min;
       });
     }
+    // Runs on the same distillation the expanded row and the Excel export use,
+    // so the filter can never disagree with what the user actually sees.
+    if (verifiedFilter !== "any") {
+      list = list.filter(l =>
+        matchesVerifiedFilter(
+          verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website }),
+          verifiedFilter,
+        ),
+      );
+    }
     if (search.trim()) {
       const q = search.toLowerCase();
       list = list.filter(l =>
@@ -226,7 +244,7 @@ export default function LeadsPage() {
         sorted.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     }
     return sorted;
-  }, [leads, search, scoreFilter, sourceFilter, ratingFilter, sortBy]);
+  }, [leads, search, scoreFilter, sourceFilter, ratingFilter, verifiedFilter, sortBy]);
 
   const unresearchedCount = (leads ?? []).filter(l => l.researchStatus === "pending" || l.researchStatus === "failed").length;
 
@@ -408,6 +426,25 @@ export default function LeadsPage() {
             <SelectItem value="3" className="font-mono-label text-xs">3.0+ stars</SelectItem>
           </SelectContent>
         </Select>
+        <Select value={verifiedFilter} onValueChange={v => setVerifiedFilter(v as VerifiedFilter)}>
+          <SelectTrigger
+            className={`w-full h-10 sm:h-9 sm:w-[190px] font-mono-label text-xs ${verifiedFilter !== "any" ? "border-primary text-primary" : ""}`}
+            title={VERIFIED_FILTER_HINTS[verifiedFilter]}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            <SelectValue />
+          </SelectTrigger>
+          {/* Items stay label-only: shadcn's SelectValue mirrors the selected
+              item's children, so any hint text placed here would overflow the
+              trigger. The explanation lives under the toolbar instead. */}
+          <SelectContent>
+            {VERIFIED_FILTER_OPTIONS.map(opt => (
+              <SelectItem key={opt} value={opt} className="font-mono-label text-xs" title={VERIFIED_FILTER_HINTS[opt]}>
+                {VERIFIED_FILTER_LABELS[opt]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Select value={sortBy} onValueChange={setSortBy}>
           <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[150px] font-mono-label text-xs">
             <SelectValue />
@@ -433,6 +470,28 @@ export default function LeadsPage() {
       </div>
 
       {/* Bulk action toolbar */}
+      {/* One honest line explaining exactly what the active verification filter
+          admits, so "verified" is never mistaken for "extraction finished". */}
+      {verifiedFilter !== "any" && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 border-l-2 border-primary bg-primary/5 px-3 py-2">
+          <span className="font-mono-label text-[10px] text-primary">
+            {VERIFIED_FILTER_LABELS[verifiedFilter]}
+          </span>
+          <span className="text-xs text-muted-foreground">{VERIFIED_FILTER_HINTS[verifiedFilter]}</span>
+          <span className="font-mono-label text-[10px] text-muted-foreground">
+            {filtered.length} of {(leads ?? []).length} leads
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="font-mono-label text-[10px] h-6 ml-auto"
+            onClick={() => setVerifiedFilter("any")}
+          >
+            <X className="h-3 w-3 mr-1" /> Clear
+          </Button>
+        </div>
+      )}
+
       <BulkJobProgress productId={activeProductId ?? undefined} />
 
       {selCount > 0 && (
@@ -539,13 +598,21 @@ export default function LeadsPage() {
         </div>
       ) : filtered.length === 0 ? (
         <EmptyState
-          title={(leads ?? []).length === 0 ? "No leads yet" : "No matches"}
+          title={(leads ?? []).length === 0
+            ? "No leads yet"
+            : verifiedFilter !== "any" ? `No leads match "${VERIFIED_FILTER_LABELS[verifiedFilter]}"` : "No matches"}
           description={(leads ?? []).length === 0
             ? "Use AI Discover to find leads matching your ICP, import a CSV, or add leads manually."
-            : "No leads match the current search or filter."}
+            : verifiedFilter !== "any"
+              ? `${VERIFIED_FILTER_HINTS[verifiedFilter]} Select leads and run Extract verified to populate contact data, or clear this filter.`
+              : "No leads match the current search or filter."}
           action={(leads ?? []).length === 0 ? (
             <Button className="font-mono-label text-xs" onClick={() => setDiscoverOpen(true)}>
               <Sparkles className="h-4 w-4 mr-1" /> AI Discover
+            </Button>
+          ) : verifiedFilter !== "any" ? (
+            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setVerifiedFilter("any")}>
+              <X className="h-4 w-4 mr-1" /> Clear verification filter
             </Button>
           ) : undefined}
         />

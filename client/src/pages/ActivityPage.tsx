@@ -30,6 +30,9 @@ const TYPE_LABELS: Record<string, string> = {
   meeting_requested: "Meeting",
   meeting_update: "Meeting",
   stage_change: "Stage",
+  bulk_job_queued: "Bulk Job",
+  bulk_job_done: "Bulk Done",
+  bulk_job_cancelled: "Bulk Stopped",
 };
 
 export default function ActivityPage() {

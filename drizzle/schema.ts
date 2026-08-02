@@ -250,7 +250,13 @@ export const bulkJobs = mysqlTable("bulk_jobs", {
   failedCount: int("failedCount").default(0).notNull(),
   /** Leads the action did not apply to (e.g. a sequence was already running) */
   skippedCount: int("skippedCount").default(0).notNull(),
-  status: mysqlEnum("status", ["queued", "running", "paused", "done", "failed"]).default("queued").notNull(),
+  /**
+   * `cancelled` is deliberately distinct from `done`: a job the user stopped
+   * early must never be reported as completed, because the difference between
+   * "62 of 62 extracted" and "1 of 62 extracted, stopped" is the whole point of
+   * the progress strip.
+   */
+  status: mysqlEnum("status", ["queued", "running", "paused", "done", "failed", "cancelled"]).default("queued").notNull(),
   lastError: varchar("lastError", { length: 500 }),
   lastBatchAt: timestamp("lastBatchAt"),
   finishedAt: timestamp("finishedAt"),
