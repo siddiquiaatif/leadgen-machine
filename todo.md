@@ -510,3 +510,14 @@
 - [x] Vitest coverage: name-only creation, `autoExtract` marks the row extracting, and a failed kickoff still keeps the lead (3 tests in server/leadgen.test.ts). Mutation-tested: removing the `startVerifiedExtraction` call makes 2 of them fail.
 - [x] Typecheck clean, full suite green (534 tests), screenshot verified — table now reads Company / Contact / Industry / Location / Stage
 - [ ] BLOCKED, NOT VERIFIED: end-to-end proof that typing a company name yields real populated data. A live run through the real pipeline (Zoho Corporation) created the row and flipped it to extracting, but every LLM call returned HTTP 412 `{"code":9,"message":"your account has hit a usage exhausted"}` across 4 retries, so extraction ended `failed` with all fields null and `extractLen: 0`. This is an account LLM-quota limit on the same proxy the pre-existing Extract verified button uses, not a defect in this change. Must be re-run once LLM credit is restored.
+
+## Feature 29: Export verified data, then wipe the database (user request)
+
+- [x] Inventory every table and row count before any destructive action (scripts/db-inventory.mts — 131 leads, 340 activities, 210 outreach_messages, 210 sequence_steps, 97 company_officers, 82 email_deliverability, 24 company_entities, 3 bulk_jobs, 1 import_job, 2 products, 3 users)
+- [x] Export verified lead data to CSV (human-readable) and SQL (restorable INSERTs) — scripts/db-export.mts wrote /home/ubuntu/leadline-backup/leads.csv (131 rows, 35 fields + VERIFICATION), leads-verified-only.csv (77 rows holding a phone, email or contact name) and leadline-backup.sql (full 14-table dump)
+- [x] Prove the dump is actually restorable before deleting anything — scripts/db-restore-test.mts restored it into a scratch schema, matched all 14 tables row-for-row and byte-compared the largest verifiedExtract (18,119 chars)
+- [x] Show the user exact row counts and confirm deletion scope before executing (user replied "confirm wipe")
+- [x] Wipe business data permanently (leads, products, jobs, imports, pipeline, inbox, activity, templates) — scripts/db-wipe.mts deletes child-before-parent so no FK blocks a delete; 13 tables emptied
+- [x] Keep the admin user row so login continues to work — deleted the 2 non-admin users (both held zero data), kept users.id=1 (Aatif Siddiqui, role=admin)
+- [x] Verify the app boots and shows empty states after the wipe — post-wipe re-count shows 0 rows in every business table and exactly 1 admin user; Dashboard renders zeroed metrics, Leads shows "Create a product first", Products shows "No products yet"; 534 tests pass and `tsc --noEmit` is clean
+- [ ] NOTE for the user: the backup lives at `/home/ubuntu/leadline-backup/` inside this sandbox, not in the app. Download the three files if you want them off-box — a sandbox reset would lose them.
