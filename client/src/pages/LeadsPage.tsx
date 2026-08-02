@@ -374,13 +374,15 @@ export default function LeadsPage() {
       />
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-3 mb-5">
-        <div className="relative flex-1 min-w-[200px] max-w-sm">
+      {/* On phones the four selects sit in a 2x2 grid at full width so each is
+          tappable; from sm up they return to a single inline row. */}
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3 mb-5">
+        <div className="relative col-span-2 sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8" placeholder="Search company, contact, industry…" value={search} onChange={e => setSearch(e.target.value)} />
+          <Input className="pl-8 h-10" placeholder="Search company, contact, industry…" value={search} onChange={e => setSearch(e.target.value)} />
         </div>
         <Select value={scoreFilter} onValueChange={setScoreFilter}>
-          <SelectTrigger className="w-[140px] font-mono-label text-xs">
+          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[140px] font-mono-label text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -392,7 +394,7 @@ export default function LeadsPage() {
           </SelectContent>
         </Select>
         <Select value={sourceFilter} onValueChange={setSourceFilter}>
-          <SelectTrigger className="w-[150px] font-mono-label text-xs">
+          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[150px] font-mono-label text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -404,7 +406,7 @@ export default function LeadsPage() {
           </SelectContent>
         </Select>
         <Select value={ratingFilter} onValueChange={setRatingFilter}>
-          <SelectTrigger className="w-[140px] font-mono-label text-xs">
+          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[140px] font-mono-label text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -416,7 +418,7 @@ export default function LeadsPage() {
           </SelectContent>
         </Select>
         <Select value={sortBy} onValueChange={setSortBy}>
-          <SelectTrigger className="w-[150px] font-mono-label text-xs">
+          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[150px] font-mono-label text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

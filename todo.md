@@ -353,3 +353,16 @@
 - [x] Fix country detection: Czech city names fell through to "country not established"; error copy now derived from the adapter table
 - [x] Fix Czech STATUS leaking the raw 16-key ARES `stavZdroje*` payload; now a readable active-source summary + 3 regression tests
 - [x] Live UI verification of Norway, Finland and Czech lookups (docs/ui-test-wave1-2026-08-02.md)
+
+## Responsive dashboard rebuild (user request, 02 Aug 2026)
+- [x] Dashboard command-centre home page wired to real procedures (analytics.overview, leads.list, deliverability.stats, registry.provenance, inbox.openCount, analytics.activities)
+- [x] Derived metrics module (client/src/lib/dashboardMetrics.ts) with unit tests
+- [x] Fully responsive at 375 / 768 / 1280 px — no horizontal scroll, readable type, tap targets >= 40px
+- [x] Mobile app bar with hamburger button opening the navigation drawer on every page
+- [x] Mobile drawer shows product selector, all nav entries, inbox badge and sign-out
+- [x] Verify with screenshots at mobile, tablet and desktop widths
+- [x] Activity log rows stack on mobile so detail text is no longer clipped to "Res…"
+- [x] Inbox sentiment filter strip scrolls sideways instead of overflowing the viewport
+- [x] Leads toolbar filters become a full-width 2x2 grid with h-10 tap targets on phones
+- [x] PageHeader actions stretch to fill the row on phones instead of rendering as slivers
+- [x] Typecheck clean and full vitest suite green (406 tests) after the responsive pass

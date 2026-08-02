@@ -36,7 +36,7 @@ export default function ActivityPage() {
   const { data: activities, isLoading } = trpc.leadgen.analytics.activities.useQuery();
 
   return (
-    <div className="container py-6">
+    <div className="container py-5 sm:py-6">
       <PageHeader title="Activity" subtitle="Chronological log of everything the machine did" />
       {isLoading ? (
         <div className="space-y-2">
@@ -50,19 +50,28 @@ export default function ActivityPage() {
       ) : (
         <div className="border border-border divide-y divide-border">
           {(activities ?? []).map(a => (
-            <div key={a.id} className="flex items-center gap-4 p-3">
-              <span className="font-mono-label text-[9px] text-muted-foreground w-36 shrink-0">
-                {new Date(a.createdAt).toLocaleString()}
-              </span>
-              <span className="font-mono-label text-[9px] px-1.5 py-0.5 border border-border shrink-0 w-20 text-center truncate">
-                {TYPE_LABELS[a.type] ?? a.type.replace(/_/g, " ").slice(0, 12)}
-              </span>
+            // Mobile stacks (meta line above full-width detail) so long detail
+            // text is never clipped; from sm up it returns to a single row.
+            <div key={a.id} className="p-3 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-4">
+              <div className="flex items-center gap-2 sm:contents">
+                <span className="font-mono-label text-[9px] px-1.5 py-0.5 border border-border shrink-0 text-center truncate sm:order-2 sm:w-20">
+                  {TYPE_LABELS[a.type] ?? a.type.replace(/_/g, " ").slice(0, 12)}
+                </span>
+                <span className="font-mono-label text-[9px] text-muted-foreground shrink-0 sm:order-1 sm:w-36">
+                  {new Date(a.createdAt).toLocaleString()}
+                </span>
+              </div>
               {a.leadId ? (
-                <Link href={`/leads/${a.leadId}`} className="text-sm truncate hover:text-primary transition-colors">
+                <Link
+                  href={`/leads/${a.leadId}`}
+                  className="text-sm min-w-0 break-words hover:text-primary transition-colors sm:order-3 sm:flex-1 sm:truncate"
+                >
                   {a.detail}
                 </Link>
               ) : (
-                <span className="text-sm truncate">{a.detail}</span>
+                <span className="text-sm min-w-0 break-words sm:order-3 sm:flex-1 sm:truncate">
+                  {a.detail}
+                </span>
               )}
             </div>
           ))}

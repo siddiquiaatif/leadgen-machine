@@ -19,22 +19,27 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-8">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
+    <div className="mb-6 sm:mb-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3">
             <span className="swiss-square" />
-            <h1 className="swiss-heading text-3xl md:text-4xl">{title}</h1>
+            <h1 className="swiss-heading text-2xl sm:text-3xl md:text-4xl break-words">{title}</h1>
           </div>
           {subtitle ? (
-            <p className="font-mono-label text-[11px] text-muted-foreground mt-2 ml-[1.4rem]">
+            <p className="font-mono-label text-[10px] sm:text-[11px] text-muted-foreground mt-2 ml-[1.4rem]">
               {subtitle}
             </p>
           ) : null}
         </div>
-        {actions ? <div className="flex items-center gap-2 flex-wrap">{actions}</div> : null}
+        {actions ? (
+          // Actions wrap and grow on phones so no button ends up a 30px sliver.
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto [&>*]:flex-1 sm:[&>*]:flex-none">
+            {actions}
+          </div>
+        ) : null}
       </div>
-      <div className="swiss-rule mt-5" />
+      <div className="swiss-rule mt-4 sm:mt-5" />
     </div>
   );
 }
