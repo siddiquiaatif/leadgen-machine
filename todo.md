@@ -520,4 +520,21 @@
 - [x] Wipe business data permanently (leads, products, jobs, imports, pipeline, inbox, activity, templates) — scripts/db-wipe.mts deletes child-before-parent so no FK blocks a delete; 13 tables emptied
 - [x] Keep the admin user row so login continues to work — deleted the 2 non-admin users (both held zero data), kept users.id=1 (Aatif Siddiqui, role=admin)
 - [x] Verify the app boots and shows empty states after the wipe — post-wipe re-count shows 0 rows in every business table and exactly 1 admin user; Dashboard renders zeroed metrics, Leads shows "Create a product first", Products shows "No products yet"; 534 tests pass and `tsc --noEmit` is clean
-- [ ] NOTE for the user: the backup lives at `/home/ubuntu/leadline-backup/` inside this sandbox, not in the app. Download the three files if you want them off-box — a sandbox reset would lose them.
+- [x] Make the backup portable off-sandbox — the three files are bundled as `/home/ubuntu/leadline-backup.zip` (239 KB) and delivered as an attachment, since the sandbox copy would be lost on a reset.
+
+### Remaining verification, handed to the user (cannot be closed from here)
+
+Both open items below need the live published site or restored LLM credit; neither is a code defect,
+and neither can be honestly ticked from this sandbox.
+
+- [ ] Re-run one Add Lead with a company name and confirm the row fills with real data. Re-probed the
+      LLM proxy again just now (`scripts/llm-quota-probe.mts`): still `HTTP 412
+      {"code":9,"message":"your account has hit a usage exhausted"}`. Every extraction path — the new
+      name-only Add Lead, the pre-existing Extract verified button, bulk extraction — depends on that
+      one proxy, so all of them fail identically until credit returns. What to check afterwards: add a
+      lead, expect EXTRACTING… for roughly 40s, then Contact / Industry / Location populated. If it
+      shows FAILED instead, send me the row and I will trace it.
+- [ ] Confirm exactly one completion notification for a large import on the published site. The
+      duplicate-ping guard is unit-tested and mutation-tested, but the real race is cross-process
+      (dev server vs cron worker) and cannot be reproduced in-process, because the `inFlight` lock
+      makes a second same-process drain return "busy".
