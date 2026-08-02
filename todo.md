@@ -450,13 +450,13 @@
 - [x] Deliberately NOT filled with an AI-guessed number — a fabricated star rating would be worse than a blank
 
 ## Reported: verified extraction is too slow per record
-- [ ] Profile a real single-lead extraction and record where the wall-clock time goes (each LLM pass, each DNS/MX verification, each registry call)
-- [ ] Identify sequential work that can run concurrently without changing what gets verified
-- [ ] Cut redundant work (duplicate research passes, re-verifying the same domain, re-fetching the same registry record) via caching, not by skipping checks
-- [ ] Keep every rejection gate intact: masked/partial contacts, non-answer profile values, unverified emails, outdated directors
-- [ ] Measure before/after per-lead timing on real leads and record the numbers
-- [ ] Prove output quality is unchanged: same contacts/emails/phones/management found on the same leads after the speedup
-- [ ] Tests green + typecheck clean
+- [x] Profile a real single-lead extraction and record where the wall-clock time goes (each LLM pass, each DNS/MX verification, each registry call)
+- [x] Identify sequential work that can run concurrently without changing what gets verified
+- [x] Cut redundant work (duplicate research passes, re-verifying the same domain, re-fetching the same registry record) via caching, not by skipping checks
+- [x] Keep every rejection gate intact: masked/partial contacts, non-answer profile values, unverified emails, outdated directors
+- [x] Measure before/after per-lead timing on real leads and record the numbers
+- [x] Prove output quality is unchanged: same contacts/emails/phones/management found on the same leads after the speedup
+- [x] Tests green + typecheck clean
 
 ### Profiling results (measured, not guessed)
 - [x] Baseline: Balaji Wafers cold extraction = 60,227 ms end to end
