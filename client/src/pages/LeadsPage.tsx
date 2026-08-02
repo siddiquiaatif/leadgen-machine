@@ -37,7 +37,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Download, ListChecks, Plus, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
+import { Download, ListChecks, Plus, RefreshCw, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
 import {
   matchesVerifiedFilter,
   needsProfileRefresh,
@@ -260,6 +260,34 @@ export default function LeadsPage() {
       setSelectedIds(new Set());
     },
     onError: e => toast.error(e.message),
+  });
+
+  /**
+   * Stale sweep. The count comes from the server rather than from the rows
+   * currently loaded in the table, so it stays right even when a filter or the
+   * page size hides some of the stale leads.
+   */
+  const staleCountQuery = trpc.leadgen.bulkActions.staleCount.useQuery(
+    { productId: activeProductId ?? 0 },
+    { enabled: !!activeProductId },
+  );
+  const staleCount = staleCountQuery.data?.count ?? 0;
+  const [staleConfirmOpen, setStaleConfirmOpen] = useState(false);
+
+  const queueStaleMutation = trpc.leadgen.bulkActions.queueStaleReextract.useMutation({
+    onSuccess: r => {
+      utils.leadgen.bulkActions.listActive.invalidate();
+      utils.leadgen.bulkActions.staleCount.invalidate();
+      utils.leadgen.leads.list.invalidate();
+      utils.leadgen.leads.get.invalidate();
+      setStaleConfirmOpen(false);
+      toast.success(
+        `Re-extract queued for ${r.queued} stale lead${r.queued === 1 ? "" : "s"}`
+        + (r.totalStale > r.queued ? ` — ${r.totalStale - r.queued} beyond the per-job cap, run again after this one` : "")
+        + " — progress shows above the table",
+      );
+    },
+    onError: e => { setStaleConfirmOpen(false); toast.error(e.message); },
   });
 
   const filtered = useMemo(() => {
@@ -562,6 +590,69 @@ export default function LeadsPage() {
       )}
 
       <BulkJobProgress productId={activeProductId ?? undefined} />
+
+      {/* Stale sweep. Deliberately outside the selection toolbar: the whole point
+          is to act on every RE-EXTRACT row without hunting them down first. */}
+      {staleCount > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 border-l-2 border-amber-500 bg-amber-500/5 px-3 py-2">
+          <span className="font-mono-label text-[10px] text-amber-600 dark:text-amber-400">
+            {staleCount} STALE
+          </span>
+          <span className="text-xs text-muted-foreground">
+            Extracted before company facts were collected — re-extracting can fill their blank
+            Industry, Location and Size columns.
+            {staleCountQuery.data?.sample?.length
+              ? ` e.g. ${staleCountQuery.data.sample.join(", ")}`
+              : ""}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7 ml-auto"
+            disabled={queueStaleMutation.isPending}
+            title={`Queue verified re-extraction for all ${staleCount} stale leads (about ${Math.max(1, Math.round(staleCount * 40 / 3 / 60))} min in the background)`}
+            onClick={() => setStaleConfirmOpen(true)}
+          >
+            <RefreshCw className="h-3 w-3 mr-1" />
+            {queueStaleMutation.isPending ? "Queueing…" : `Re-extract all stale (${staleCount})`}
+          </Button>
+        </div>
+      )}
+
+      <AlertDialog open={staleConfirmOpen} onOpenChange={setStaleConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Re-extract {staleCount} stale lead{staleCount === 1 ? "" : "s"}?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>
+                  These are the leads marked <span className="font-mono-label text-[10px]">RE-EXTRACT</span>:
+                  they were extracted before the pipeline collected company facts, so their blank
+                  columns may be fillable.
+                </p>
+                <p>
+                  This runs in the background and takes roughly{" "}
+                  <strong>{Math.max(1, Math.round(staleCount * 40 / 3 / 60))} minutes</strong> at
+                  about 40 seconds per lead, three at a time. You can close the tab — progress is
+                  saved after every batch and you will be notified when it finishes.
+                </p>
+                <p>
+                  Existing values are never overwritten; only empty fields get filled. Leads whose
+                  extract already ran on the current pipeline are left alone.
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => activeProductId && queueStaleMutation.mutate({ productId: activeProductId })}
+            >
+              Re-extract {staleCount}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {selCount > 0 && (
         <div className="flex flex-wrap items-center gap-2 mb-4 border border-primary bg-primary/5 px-3 py-2">

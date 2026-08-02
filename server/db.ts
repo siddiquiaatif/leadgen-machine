@@ -181,7 +181,36 @@ export async function listUnresearchedLeads(userId: number, productId: number) {
     eq(leads.userId, userId),
     eq(leads.productId, productId),
     inArray(leads.researchStatus, ["pending", "failed"]),
-  ));
+  )).limit(1000);
+}
+
+/**
+ * Candidate rows for the stale-extract sweep: leads that finished a verified
+ * extract at some point. Whether each one is ACTUALLY stale is decided in JS by
+ * `needsProfileRefresh`, because that test has to parse the stored extract JSON
+ * to see whether it predates the profile block — not expressible as a reliable
+ * SQL predicate, and duplicating it in SQL would risk the two definitions
+ * drifting apart from the `RE-EXTRACT` marker the user actually sees.
+ *
+ * Only the four columns that test needs are selected, so scanning a large
+ * product stays cheap.
+ */
+export async function listExtractedLeadsForStaleCheck(userId: number, productId: number) {
+  const db = await requireDb();
+  return db.select({
+    id: leads.id,
+    companyName: leads.companyName,
+    verifiedExtract: leads.verifiedExtract,
+    industry: leads.industry,
+    location: leads.location,
+    companySize: leads.companySize,
+  }).from(leads)
+    .where(and(
+      eq(leads.userId, userId),
+      eq(leads.productId, productId),
+      eq(leads.verifiedExtractStatus, "done"),
+    ))
+    .orderBy(leads.id);
 }
 
 /* ---------- Import jobs (Feature 28) ---------- */
@@ -316,6 +345,38 @@ export async function getBulkJob(id: number, userId: number) {
 }
 
 /** Recent bulk jobs for a user, newest first. */
+
+/**
+ * Atomically move a job to its terminal state, returning true only for the
+ * caller that actually performed the transition.
+ *
+ * The browser nudge and the cron drain can both observe a job as finished at the
+ * same moment. Announcing completion from both produces duplicate owner
+ * notifications, so the announcement has to be tied to a transition only one of
+ * them can win. The `inArray(status, [queued, running])` predicate makes the
+ * UPDATE itself the lock: the second caller matches zero rows and stays quiet.
+ * It also means a job the user paused or cancelled is never resurrected into
+ * "done" by a drain that started before the pause landed.
+ */
+export async function finishBulkJob(
+  id: number,
+  userId: number,
+  status: "done" | "failed",
+): Promise<boolean> {
+  const db = await requireDb();
+  const res = await db.update(bulkJobs)
+    .set({ status, finishedAt: new Date() })
+    .where(and(
+      eq(bulkJobs.id, id),
+      eq(bulkJobs.userId, userId),
+      inArray(bulkJobs.status, ["queued", "running"]),
+    ));
+  // mysql2 returns a [ResultSetHeader, fields] tuple; drizzle may hand back the
+  // header directly. Read whichever shape arrived rather than assuming one.
+  const header = (Array.isArray(res) ? res[0] : res) as { affectedRows?: number } | undefined;
+  return (header?.affectedRows ?? 0) > 0;
+}
+
 export async function listBulkJobs(userId: number, productId?: number, limit = 20) {
   const db = await requireDb();
   const cond = productId

@@ -11,6 +11,7 @@ import {
   parseLeadIds,
   type BulkKind,
 } from "./bulkQueue";
+import { needsProfileRefresh } from "@shared/verifiedSummary";
 
 const kindEnum = z.enum(["research", "enrich", "extract", "sequence"]);
 
@@ -93,6 +94,72 @@ export const bulkActionsRouter = router({
     if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Bulk job not found" });
     return shape(job);
   }),
+
+  /**
+   * How many leads would the stale sweep actually re-extract?
+   *
+   * Cheap enough to poll with the leads table, and it lets the button show a
+   * real number before the user commits to a job that costs ~40s per lead.
+   */
+  staleCount: protectedProcedure.input(z.object({ productId: z.number() }))
+    .query(async ({ ctx, input }) => {
+      const rows = await db.listExtractedLeadsForStaleCheck(ctx.user.id, input.productId);
+      const stale = rows.filter(needsProfileRefresh);
+      return {
+        // What the sweep would queue, capped the same way a manual job is.
+        count: Math.min(stale.length, MAX_LEADS_PER_JOB),
+        // The honest total, so the UI can say when a cap is truncating.
+        totalStale: stale.length,
+        cap: MAX_LEADS_PER_JOB,
+        // Named examples make the count auditable instead of a mystery number.
+        sample: stale.slice(0, 3).map(r => r.companyName),
+      };
+    }),
+
+  /**
+   * Queue a re-extract for every lead the table marks `RE-EXTRACT`.
+   *
+   * The stale set is computed server-side with `needsProfileRefresh` — the same
+   * predicate that renders the marker — so the button can never queue a lead
+   * whose blank columns re-extraction would not fill. Leads whose extract came
+   * from the current pipeline and honestly found nothing are deliberately left
+   * alone; re-running them would burn ~40s each to learn the same nothing.
+   */
+  queueStaleReextract: protectedProcedure.input(z.object({ productId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const product = await db.getProduct(input.productId, ctx.user.id);
+      if (!product) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
+
+      const rows = await db.listExtractedLeadsForStaleCheck(ctx.user.id, input.productId);
+      const ids = rows.filter(needsProfileRefresh).map(r => r.id);
+      if (ids.length === 0) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "No stale leads to re-extract — every extracted lead already ran through the current pipeline.",
+        });
+      }
+
+      const queued = ids.slice(0, MAX_LEADS_PER_JOB);
+      const jobId = await db.createBulkJob({
+        userId: ctx.user.id,
+        productId: input.productId,
+        kind: "extract",
+        leadIds: JSON.stringify(queued),
+        totalCount: queued.length,
+        status: "queued",
+      });
+
+      await db.logActivity({
+        userId: ctx.user.id,
+        type: "bulk_job_queued",
+        detail: `Stale re-extract queued for ${queued.length} lead${queued.length === 1 ? "" : "s"}`
+          + (ids.length > queued.length ? ` (${ids.length - queued.length} more remain — run again)` : ""),
+      });
+
+      const job = await db.getBulkJob(Number(jobId), ctx.user.id);
+      if (!job) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Could not create the job" });
+      return { ...shape(job), queued: queued.length, totalStale: ids.length };
+    }),
 
   /** Unfinished jobs, so the progress bar reappears after a reload. */
   listActive: protectedProcedure.input(z.object({ productId: z.number().optional() }))

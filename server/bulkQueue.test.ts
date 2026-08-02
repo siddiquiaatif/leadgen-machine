@@ -70,6 +70,19 @@ const dbMock = vi.hoisted(() => ({
     const job = state.jobs.find(j => j.id === id);
     if (job) Object.assign(job, data);
   }),
+  /**
+   * Mirrors the real conditional UPDATE: a job only moves to a terminal state if
+   * it is still queued/running, and the boolean tells the single winning caller it
+   * may announce completion. Faking this as an unconditional write would hide the
+   * exact double-notification bug the claim exists to prevent.
+   */
+  finishBulkJob: vi.fn(async (id: number, userId: number, status: string) => {
+    const job = state.jobs.find(j => j.id === id && j.userId === userId);
+    if (!job) return false;
+    if (!["queued", "running"].includes(job.status as string)) return false;
+    Object.assign(job, { status, finishedAt: new Date() });
+    return true;
+  }),
   listBulkJobs: vi.fn(async (userId: number, productId?: number, limit = 20) =>
     state.jobs
       .filter(j => j.userId === userId && (productId === undefined || j.productId === productId))

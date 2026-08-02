@@ -342,23 +342,30 @@ export async function drainBulkJob(
 
     const finished = cursor >= ids.length;
     if (finished) {
-      await db.updateBulkJob(jobId, {
-        status: failed > 0 && done === 0 ? "failed" : "done",
-        finishedAt: new Date(),
-      });
-      const label = KIND_LABELS[kind];
-      const summary = `${done} of ${ids.length} leads completed` +
-        (failed > 0 ? `, ${failed} failed` : "") +
-        (skipped > 0 ? `, ${skipped} skipped` : "");
-      notifyOwner({
-        title: `${label} finished — ${done}/${ids.length} leads`,
-        content: summary,
-      }).catch(() => {});
-      await db.logActivity({
-        userId,
-        type: "bulk_job_done",
-        detail: `${label} bulk job finished: ${summary}`,
-      });
+      // Claim the completion transition before announcing it.
+      //
+      // The browser nudge and the 60s cron can both reach this point for the
+      // same job, and `inFlight` is per-process so it does not stop a cron
+      // invocation racing the dev server. `finishBulkJob` only flips a row that
+      // is still queued/running, so exactly one caller wins and only that
+      // caller notifies — otherwise a finished import would ping twice.
+      const finalStatus = failed > 0 && done === 0 ? "failed" : "done";
+      const claimed = await db.finishBulkJob(jobId, userId, finalStatus);
+      if (claimed) {
+        const label = KIND_LABELS[kind];
+        const summary = `${done} of ${ids.length} leads completed` +
+          (failed > 0 ? `, ${failed} failed` : "") +
+          (skipped > 0 ? `, ${skipped} skipped` : "");
+        notifyOwner({
+          title: `${label} finished — ${done}/${ids.length} leads`,
+          content: summary,
+        }).catch(() => {});
+        await db.logActivity({
+          userId,
+          type: "bulk_job_done",
+          detail: `${label} bulk job finished: ${summary}`,
+        });
+      }
     }
 
     return {
