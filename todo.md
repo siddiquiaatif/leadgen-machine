@@ -430,3 +430,15 @@
 - [x] Leads table: blank Industry/Location on a stale extract renders a `RE-EXTRACT` marker with a tooltip explaining a re-run fills it, instead of an ambiguous dash
 - [x] Vitest: 7 cases covering empty-string blanks, CSV-filled columns on old extracts, honest-empty new extracts, never-extracted leads
 - [x] Full suite green: 475 tests, 34 files, typecheck clean
+
+## Live end-to-end proof that the profile columns actually fill
+- [x] Added `scripts/e2e-profile-columns.ts` — runs the real `runVerifiedExtraction` path on a chosen lead and prints BEFORE/AFTER columns plus the raw `extract.profile` (unit tests stub the LLM, so they could not prove the live model returns profile values)
+- [x] First live run exposed the real gap: `profile.location` filled but `profile.industry`/`companySize` came back as empty strings, because the research passes never asked what the company does and the distiller was told not to infer
+- [x] Both web-search research prompts now request profile facts explicitly (line of business / MCA-NIC activity description, head-office city, employee band + registry company class)
+- [x] Distiller rule for `industry` rewritten to condense whatever the notes state about the company's work rather than requiring a ready-made phrase; `companySize` now accepts a stated company class over ""
+- [x] Verified on leads with genuinely blank fields: 330010 Balaji Wafers -> "Snack food manufacturing" + "Rajkot, Gujarat, India"; 360004 Shree Ganesh Roadlines -> industry + "1-10 employees"
+- [x] Confirmed the fill-blanks-only guard is correct, not broken: 360004 kept its existing "Nagpur" instead of taking the model's fuller "Nagpur, Maharashtra, India"
+- [x] Ruled out a phantom second writer of `industry`: the "Technology" value on my manual test lead was user-entered, not extraction output (every other non-empty industry comes from `source=web_search` discovery)
+- [x] `condenseIndustry` keeps the primary activity when the model returns a long list (observed: "Road transportation, parcel services, household shifting, and mini truck rentals" -> "Road transportation") so the narrow column stays readable; full text remains in the stored extract
+- [x] Vitest: 7 cases for the condenser (short phrases untouched, list/`and` splitting, word cap, non-answers still rejected, location/size cleaning unchanged)
+- [x] Full suite green: 482 tests, 35 files, typecheck clean

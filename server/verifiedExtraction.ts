@@ -151,6 +151,26 @@ export function cleanProfileValue(value: string | undefined | null, maxLength: n
   return s.slice(0, maxLength);
 }
 
+/**
+ * The model sometimes ignores the "2-5 words" instruction and returns a full
+ * list of activities (e.g. "Road transportation, parcel services, household
+ * shifting, and mini truck rentals"). The Industry column is narrow, so keep the
+ * leading (primary) activity and drop the trailing list rather than letting the
+ * cell truncate mid-word. The full text stays available in the stored extract.
+ */
+const INDUSTRY_MAX_WORDS = 6;
+
+export function condenseIndustry(value: string): string {
+  const s = cleanProfileValue(value, 255);
+  if (!s) return "";
+  if (s.split(" ").length <= INDUSTRY_MAX_WORDS) return s;
+  // Prefer a natural break: the first comma / slash / semicolon / "and" segment.
+  const firstSegment = (s.split(/\s*[,;/]\s*|\s+and\s+/i)[0] ?? s).trim();
+  if (firstSegment && firstSegment.split(" ").length <= INDUSTRY_MAX_WORDS) return firstSegment;
+  // No usable break — hard-cap the words so the cell never truncates mid-word.
+  return (firstSegment || s).split(" ").slice(0, INDUSTRY_MAX_WORDS).join(" ");
+}
+
 function domainOf(url: string): string {
   const cleaned = (url || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
   return cleaned.split(/[/?#]/)[0] ?? "";
@@ -283,6 +303,11 @@ If the founder is still the current director, say so explicitly.
 For Indian companies use MCA / Zauba Corp / Tofler / IndiaFilings registry records (they list directors with appointment dates and status), plus the company website's about/team page, LinkedIn, and news.
 Also report each person's direct email and phone if published anywhere, and their LinkedIn profile URL.
 Report the company's real official website domain.
+
+Also report these PROFILE FACTS about the company itself, which matter even when the leadership picture stays unclear:
+- Primary line of business: what the company actually makes, sells or does day to day. Registry filings usually state this explicitly (MCA main activity / NIC code description, "Business Activity", or the objects clause) — quote that description and cite it.
+- Head-office city, with state/region and country.
+- Employee-count band if published anywhere (website, LinkedIn, directory listing), and the registry company class (e.g. "Private limited company", "Proprietorship").
 Never report masked or partial contact values.
 
 ${identity}
@@ -322,9 +347,9 @@ ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
         content: `You distill company research into a verified decision-maker record. Rules:
 - companyDomain: the company's real official domain (e.g. "acme.co.in"), lowercase, no protocol/www. Empty string if genuinely unknown.
 - legalName: registered legal name if the notes state it, else empty string.
-- industry: the company's primary line of business in 2-5 words as a human would say it (e.g. "Road freight & logistics", "Speciality chemicals manufacturing"). Empty string if the notes do not establish it — never guess from the company name alone.
+- industry: the company's primary line of business in 2-5 words as a human would say it (e.g. "Road freight & logistics", "Speciality chemicals manufacturing"). Derive this from what the notes SAY the company does — a registry activity/NIC description, an objects clause, the products or services listed on its website, or how a directory categorises it — and condense that into plain words. You are summarising evidence, not researching: if the notes describe the work in any of those forms, fill this in. Only return an empty string when the notes genuinely say nothing about what the company does; never infer from the company name alone.
 - location: head-office city, plus state/region and country when the notes state them (e.g. "Nagpur, Maharashtra, India"). This must be where the company is actually based, not a branch or a mailing address. Empty string if unknown.
-- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class if that is all the notes give (e.g. "Private limited company"). Empty string if unknown.
+- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class if that is all the notes give (e.g. "Private limited company"). A company class stated anywhere in the notes is a valid answer — prefer it over an empty string. Empty string only when the notes give neither.
 - people: only REAL named individuals who founded the company or currently run it. role must be exactly "founder" (established it but is no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). If the same person founded and still runs the company, emit ONE entry with role "both" — never duplicate the person. EXCLUDE resigned/former/inactive directors. since = year as a 4-digit string when known, else "".
 - Each person's emails/phones: only values explicitly attributed to that person in the notes. Never invent pattern-based addresses.
 - companyEmails/companyPhones: general company channels not tied to a specific person, each with source.
@@ -485,7 +510,7 @@ Return empty arrays rather than guesses.`,
     companyDomain,
     legalName: (raw.legalName || "").trim().slice(0, 300),
     profile: {
-      industry: cleanProfileValue(raw.industry, 255),
+      industry: condenseIndustry(raw.industry),
       location: cleanProfileValue(raw.location, 255),
       companySize: cleanProfileValue(raw.companySize, 100),
     },
