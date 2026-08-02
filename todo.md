@@ -422,3 +422,11 @@
 - [x] Confirmed filter keys/values are still correct (lowercase `company_name` with an uppercase value returns the record; the adapter already sends exactly that)
 - [x] Live test now reports an upstream outage and skips its assertions instead of failing the suite; offline mapping tests still guard parsing
 - [x] Full suite green: 465 tests, 33 files, typecheck clean
+
+## Stale extracts: blank profile columns on already-extracted leads
+- [x] Found in live data: leads extracted before the profile block exist with `industry`/`location` stored as `''` or NULL and a completed extract, so the new code alone never fills them
+- [x] `hasProfileBlock` / `needsProfileRefresh` helpers in `shared/verifiedSummary.ts` detect an extract that predates the profile block AND has a blank column
+- [x] Deliberately NOT flagged: extracts whose `profile` exists but is empty (newer pipeline already looked and found nothing — a re-run would only burn calls), and never-extracted leads (already shown as "Not extracted")
+- [x] Leads table: blank Industry/Location on a stale extract renders a `RE-EXTRACT` marker with a tooltip explaining a re-run fills it, instead of an ambiguous dash
+- [x] Vitest: 7 cases covering empty-string blanks, CSV-filled columns on old extracts, honest-empty new extracts, never-extracted leads
+- [x] Full suite green: 475 tests, 34 files, typecheck clean

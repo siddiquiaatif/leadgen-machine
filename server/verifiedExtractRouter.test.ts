@@ -145,6 +145,19 @@ describe("enrichment.extractVerified", () => {
     expect(updates).not.toHaveProperty("companySize");
   });
 
+  // The live DB holds both NULL and '' for these columns (84 NULL / 15 empty on
+  // industry), so an empty string must count as blank and still get filled.
+  it("treats an empty-string column as blank and fills it", async () => {
+    const { updates } = await runExtract(makeLead({
+      industry: "",
+      location: "",
+      companySize: "",
+    }));
+    expect(updates.industry).toBe("Road freight & logistics");
+    expect(updates.location).toBe("Nagpur, Maharashtra, India");
+    expect(updates.companySize).toBe("11-50 employees");
+  });
+
   it("never overwrites contact data the user already has on the lead", async () => {
     const { updates } = await runExtract(makeLead({
       email: "mine@acme.com",

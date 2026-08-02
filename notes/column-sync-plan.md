@@ -76,3 +76,23 @@ Sync:
 - Table-initiated bulk actions also invalidate `leads.get` (the detail cache).
 - `BulkJobProgress` invalidates both caches each time a job's `processed`
   count advances, so rows fill in batch by batch.
+
+## Live-data check (why the fix alone is not enough)
+
+131 leads total:
+- industry: 84 NULL, 15 empty string, 32 set
+- location: 11 NULL, 15 empty string, 105 set
+- 11 leads already have a `verifiedExtract`, and ALL 11 still have a blank
+  industry (7 also blank location, 11 blank company size)
+
+So the code fix only helps leads extracted from now on. The 11 already-extracted
+leads keep blank columns forever unless they are extracted again, and the user
+has no way to know that — from the UI they look "done".
+
+Two consequences to handle:
+1. Empty string vs NULL: the fill guard is `!lead.industry`, which is falsy for
+   both, so that part is already correct. Worth a regression test since `''`
+   is real in this DB.
+2. Stale extracts need a visible, honest re-extract path rather than a silent
+   backfill. Do NOT invent values via SQL — an UPDATE cannot know a company's
+   industry. The re-extract must go through the same verified pipeline.

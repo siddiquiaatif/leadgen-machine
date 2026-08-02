@@ -438,3 +438,53 @@ export function matchesVerifiedFilter(summary: VerifiedSummary, filter: Verified
       return true;
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * Stale extracts (pre-profile pipeline)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Extraction only started gathering the company profile (industry, HQ location,
+ * company size) after the profile block was added to the pipeline. Leads that
+ * were extracted before that carry a completed extract with no `profile` key at
+ * all, so their Industry/Location columns stay blank no matter how long you wait.
+ *
+ * The UI must not present those as finished, or the blank cells look like a bug
+ * and the user has no idea a re-run would fill them. This detects that exact
+ * case: an extract that completed, but from the older pipeline.
+ *
+ * Note the deliberate asymmetry — an extract whose `profile` exists but whose
+ * fields came back empty is NOT stale. The newer pipeline ran and honestly found
+ * nothing publishable, and re-running it would only burn calls to learn the same.
+ */
+export function hasProfileBlock(rawExtract: string | null | undefined): boolean {
+  if (!rawExtract || !rawExtract.trim()) return false;
+  try {
+    const parsed = JSON.parse(rawExtract);
+    if (!parsed || typeof parsed !== "object") return false;
+    return "profile" in (parsed as Record<string, unknown>);
+  } catch {
+    return false;
+  }
+}
+
+export interface StaleExtractInput extends VerifiedSummaryInput {
+  industry?: string | null;
+  location?: string | null;
+  companySize?: string | null;
+}
+
+/**
+ * Would re-running extraction plausibly fill a blank profile column?
+ *
+ * True only when all three hold: an extract exists, it predates the profile
+ * block, and at least one profile column is actually blank. Empty strings count
+ * as blank — the live table holds both `NULL` and `''` for these columns.
+ */
+export function needsProfileRefresh(lead: StaleExtractInput): boolean {
+  const raw = lead.verifiedExtract;
+  if (!raw || !raw.trim()) return false;
+  if (hasProfileBlock(raw)) return false;
+  const blank = (v: string | null | undefined) => !v || !v.trim();
+  return blank(lead.industry) || blank(lead.location) || blank(lead.companySize);
+}

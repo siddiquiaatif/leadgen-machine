@@ -40,6 +40,7 @@ import {
 import { Download, ListChecks, Plus, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
 import {
   matchesVerifiedFilter,
+  needsProfileRefresh,
   verifiedSummary,
   VERIFIED_FILTER_HINTS,
   VERIFIED_FILTER_LABELS,
@@ -53,6 +54,45 @@ export function extractRating(sourceDetail: string | null | undefined): number |
   if (!sourceDetail) return null;
   const m = sourceDetail.match(/rating\s+(\d+(?:\.\d+)?)/i);
   return m ? parseFloat(m[1]) : null;
+}
+
+/**
+ * Industry / Location cell.
+ *
+ * A blank cell has two very different meanings and the user cannot tell them
+ * apart from a bare dash: either nothing was ever gathered for this field, or
+ * the lead was extracted before extraction collected company profile data at
+ * all. The second case is fixable by re-running Extract verified, so it gets a
+ * distinct marker and says so, instead of looking like a broken column.
+ */
+function ProfileCell({
+  value,
+  stale,
+  field,
+}: {
+  value: string | null | undefined;
+  stale: boolean;
+  field: "industry" | "location";
+}) {
+  const filled = !!value && !!value.trim();
+  return (
+    <td
+      className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate"
+      title={
+        filled
+          ? value!
+          : stale
+            ? `No ${field} yet — this lead was extracted before extraction collected company profile data. Select it and run Extract verified to fill this in.`
+            : `No ${field} on record for this lead.`
+      }
+    >
+      {filled
+        ? value
+        : stale
+          ? <span className="font-mono-label text-[9px] text-primary/70">RE-EXTRACT</span>
+          : "—"}
+    </td>
+  );
 }
 
 export default function LeadsPage() {
@@ -673,6 +713,7 @@ export default function LeadsPage() {
             <tbody className="divide-y divide-border">
               {filtered.map(l => {
                 const summary = verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website });
+                const staleProfile = needsProfileRefresh(l);
                 const expanded = expandedIds.has(l.id);
                 return (
                 <Fragment key={l.id}>
@@ -729,8 +770,8 @@ export default function LeadsPage() {
                       </a>
                     )}
                   </td>
-                  <td className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate" title={l.industry || undefined}>{l.industry || "—"}</td>
-                  <td className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate" title={l.location || undefined}>{l.location || "—"}</td>
+                  <ProfileCell value={l.industry} stale={staleProfile} field="industry" />
+                  <ProfileCell value={l.location} stale={staleProfile} field="location" />
                   <td className="p-3 hidden xl:table-cell">
                     {(() => {
                       const r = extractRating(l.sourceDetail);
