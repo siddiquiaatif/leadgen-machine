@@ -401,6 +401,22 @@
 - [x] Vitest: 4 new cases — partial cancel is never `done`, real counts and 2% survive, full drain still reports completion, cancel is idempotent and ownership-checked
 - [x] Historical job 30001 corrected from `done` to `cancelled` (2 of 62) so the record matches what actually happened
 
+## Reported: blank table columns + table/detail sync
+- [x] BUG: Industry, Location and Rating columns stay blank for many leads even after extraction
+- [x] Root cause: extraction only ever returned contacts — it never gathered industry, location or company size, so those columns had no source
+- [x] `VerifiedExtract` gains a `profile` block (industry / location / companySize) in the type, LLM system prompt and JSON schema
+- [x] `cleanProfileValue()` rejects model non-answers ("Unknown", "N/A", "—", "not disclosed") so a blank cell stays honestly blank
+- [x] Extraction promotes profile fields into empty lead columns only, never overwriting user or import data
+- [x] BUG: extraction run from the table row does not reflect on the lead detail page, and vice versa
+- [x] Leads list polls every 4s while any row is `researching` / `enriching` / `extracting`, then stops
+- [x] Leads list uses `refetchOnMount: "always"` so detail-page writes cannot be masked by a stale cache
+- [x] Table-initiated bulk actions also invalidate the per-lead detail cache (`leads.get`)
+- [x] Bulk job progress invalidates both caches each time a batch advances, so rows fill in progressively
+- [x] Vitest: profile fields promoted into empty columns; existing industry/location/size never overwritten
+- [x] Full suite green: 467 tests, 33 files, typecheck clean
+- [ ] NOT FIXED — Rating column: it holds a Google Places star rating, so CSV/manual/registry leads have no rating to show and correctly stay "—". Filling it would mean inventing a number.
+- [x] Made the UK live registry test tolerate Companies House search-ranking variance (same upstream-noise pattern as the India test)
+
 ## Registry test flakiness (found while running the suite)
 - [x] Investigated the failing India live registry test: upstream `data.gov.in` intermittently times out, adapter correctly returns [] after its retry
 - [x] Confirmed filter keys/values are still correct (lowercase `company_name` with an uppercase value returns the record; the adapter already sends exactly that)

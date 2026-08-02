@@ -75,6 +75,22 @@ export function BulkJobProgress({ productId }: { productId?: number }) {
   const seen = useRef(new Map<number, Job>());
   const [finished, setFinished] = useState<Job[]>([]);
 
+  /**
+   * Refresh the table whenever a running job's progress advances, so rows fill in
+   * batch by batch instead of all at once when the job ends. Keyed on the summed
+   * processed count across live jobs — cheap to compare and monotonic while draining.
+   */
+  const lastProgress = useRef(0);
+  useEffect(() => {
+    if (!jobs || jobs.length === 0) return;
+    const progress = jobs.reduce((sum, j) => sum + j.processed, 0);
+    if (progress !== lastProgress.current) {
+      lastProgress.current = progress;
+      utils.leadgen.leads.list.invalidate();
+      utils.leadgen.leads.get.invalidate();
+    }
+  }, [jobs, utils]);
+
   useEffect(() => {
     if (!jobs) return;
     const liveIds = new Set(jobs.map(j => j.id));
@@ -91,6 +107,7 @@ export function BulkJobProgress({ productId }: { productId?: number }) {
       setFinished(prev => [...justFinished, ...prev].slice(0, 3));
       // The rows these jobs wrote are now stale in the table.
       utils.leadgen.leads.list.invalidate();
+      utils.leadgen.leads.get.invalidate();
       // The last *active* snapshot was taken one poll before the job ended, so
       // it under-reports the final counts. Pull the authoritative terminal row
       // for each job and replace the snapshot, which also gives us the real

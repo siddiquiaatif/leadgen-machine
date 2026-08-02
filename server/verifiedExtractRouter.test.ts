@@ -10,6 +10,11 @@ import type { VerifiedExtract } from "./verifiedExtraction";
 const extract: VerifiedExtract = {
   companyDomain: "acmetraders.co.in",
   legalName: "Acme Traders Private Limited",
+  profile: {
+    industry: "Road freight & logistics",
+    location: "Nagpur, Maharashtra, India",
+    companySize: "11-50 employees",
+  },
   people: [
     {
       name: "Ravi Sharma",
@@ -120,6 +125,24 @@ describe("enrichment.extractVerified", () => {
     expect(updates.contactName).toBe("Ravi Sharma");
     expect(updates.jobTitle).toBe("Founder & Managing Director");
     expect(updates.website).toBe("https://acmetraders.co.in");
+  });
+
+  it("fills the Industry / Location / size columns that the leads table renders", async () => {
+    const { updates } = await runExtract(makeLead());
+    expect(updates.industry).toBe("Road freight & logistics");
+    expect(updates.location).toBe("Nagpur, Maharashtra, India");
+    expect(updates.companySize).toBe("11-50 employees");
+  });
+
+  it("never overwrites an industry or location the lead already had", async () => {
+    const { updates } = await runExtract(makeLead({
+      industry: "My own label",
+      location: "Pune",
+      companySize: "200+",
+    }));
+    expect(updates).not.toHaveProperty("industry");
+    expect(updates).not.toHaveProperty("location");
+    expect(updates).not.toHaveProperty("companySize");
   });
 
   it("never overwrites contact data the user already has on the lead", async () => {

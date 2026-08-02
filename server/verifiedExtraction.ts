@@ -67,6 +67,19 @@ export interface VerifiedExtract {
   companyDomain: string;
   /** Legal/registered company name if the research clarified it */
   legalName: string;
+  /**
+   * Company profile facts the leads table renders as columns. Collected here
+   * because a lead added manually or by CSV usually arrives with these blank,
+   * which left the Industry/Location columns empty forever.
+   */
+  profile: {
+    /** Primary line of business, e.g. "Road freight & logistics" */
+    industry: string;
+    /** Head-office city, plus region/country when the notes state it */
+    location: string;
+    /** Employee-count band or company class, e.g. "11-50 employees" */
+    companySize: string;
+  };
   people: VerifiedPerson[];
   /** Company-level (non person-specific) verified emails */
   companyEmails: VerifiedEmail[];
@@ -103,6 +116,9 @@ interface RawPerson {
 interface RawExtract {
   companyDomain: string;
   legalName: string;
+  industry: string;
+  location: string;
+  companySize: string;
   people: RawPerson[];
   companyEmails: { value: string; source: string }[];
   companyPhones: { value: string; source: string }[];
@@ -114,6 +130,25 @@ function normalizeRole(role: string): "founder" | "current" | "both" {
   if (r.includes("both")) return "both";
   if (r.includes("found") || r.includes("establish") || r.includes("promoter") || r.includes("original")) return "founder";
   return "current";
+}
+
+/**
+ * Placeholder answers a model reaches for when it does not actually know.
+ * These must become empty so the column keeps showing an honest "—" instead of
+ * the word "Unknown" pretending to be data.
+ */
+const PROFILE_NON_ANSWERS = new Set([
+  "unknown", "n/a", "na", "none", "not available", "not found", "not specified",
+  "not stated", "not disclosed", "not applicable", "unspecified", "undisclosed",
+  "-", "--", "—", "?", "tbd", "null", "nil", "no data", "no information",
+]);
+
+/** Trim an LLM profile string, dropping non-answers and over-long noise. */
+export function cleanProfileValue(value: string | undefined | null, maxLength: number): string {
+  const s = (value || "").trim().replace(/\s+/g, " ");
+  if (!s) return "";
+  if (PROFILE_NON_ANSWERS.has(s.toLowerCase().replace(/[.]+$/, ""))) return "";
+  return s.slice(0, maxLength);
 }
 
 function domainOf(url: string): string {
@@ -287,6 +322,9 @@ ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
         content: `You distill company research into a verified decision-maker record. Rules:
 - companyDomain: the company's real official domain (e.g. "acme.co.in"), lowercase, no protocol/www. Empty string if genuinely unknown.
 - legalName: registered legal name if the notes state it, else empty string.
+- industry: the company's primary line of business in 2-5 words as a human would say it (e.g. "Road freight & logistics", "Speciality chemicals manufacturing"). Empty string if the notes do not establish it — never guess from the company name alone.
+- location: head-office city, plus state/region and country when the notes state them (e.g. "Nagpur, Maharashtra, India"). This must be where the company is actually based, not a branch or a mailing address. Empty string if unknown.
+- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class if that is all the notes give (e.g. "Private limited company"). Empty string if unknown.
 - people: only REAL named individuals who founded the company or currently run it. role must be exactly "founder" (established it but is no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). If the same person founded and still runs the company, emit ONE entry with role "both" — never duplicate the person. EXCLUDE resigned/former/inactive directors. since = year as a 4-digit string when known, else "".
 - Each person's emails/phones: only values explicitly attributed to that person in the notes. Never invent pattern-based addresses.
 - companyEmails/companyPhones: general company channels not tied to a specific person, each with source.
@@ -306,6 +344,9 @@ Return empty arrays rather than guesses.`,
           properties: {
             companyDomain: { type: "string" },
             legalName: { type: "string" },
+            industry: { type: "string" },
+            location: { type: "string" },
+            companySize: { type: "string" },
             people: {
               type: "array",
               items: {
@@ -344,7 +385,7 @@ Return empty arrays rather than guesses.`,
             },
             summary: { type: "string" },
           },
-          required: ["companyDomain", "legalName", "people", "companyEmails", "companyPhones", "summary"],
+          required: ["companyDomain", "legalName", "industry", "location", "companySize", "people", "companyEmails", "companyPhones", "summary"],
           additionalProperties: false,
         },
       },
@@ -443,6 +484,11 @@ Return empty arrays rather than guesses.`,
   return {
     companyDomain,
     legalName: (raw.legalName || "").trim().slice(0, 300),
+    profile: {
+      industry: cleanProfileValue(raw.industry, 255),
+      location: cleanProfileValue(raw.location, 255),
+      companySize: cleanProfileValue(raw.companySize, 100),
+    },
     people: dedupedPeople,
     companyEmails,
     companyPhones,

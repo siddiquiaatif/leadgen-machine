@@ -141,6 +141,12 @@ export async function runVerifiedExtraction(userId: number, leadId: number) {
       if (!lead.jobTitle && primaryPerson.title) updates.jobTitle = primaryPerson.title;
     }
     if (!lead.website && result.companyDomain) updates.website = `https://${result.companyDomain}`;
+    // Company profile facts that back the Industry / Location table columns.
+    // Same rule as contacts: fill blanks only, never overwrite what the user
+    // or an import already set.
+    if (!lead.industry && result.profile.industry) updates.industry = result.profile.industry;
+    if (!lead.location && result.profile.location) updates.location = result.profile.location;
+    if (!lead.companySize && result.profile.companySize) updates.companySize = result.profile.companySize;
     await db.updateLead(leadId, userId, updates);
     const detail = `Verified info extracted for ${lead.companyName}: ${result.stats.people} decision-maker(s), ${result.stats.verifiedEmails} verified email(s), ${result.stats.verifiedPhones} verified phone(s)`;
     await db.logActivity({ userId, leadId, type: "verified_extracted", detail });

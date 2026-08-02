@@ -60,7 +60,30 @@ export default function LeadsPage() {
   const { products, activeProductId, isLoading: productsLoading } = useProducts();
   const { data: leads, isLoading } = trpc.leadgen.leads.list.useQuery(
     { productId: activeProductId },
-    { enabled: !!activeProductId },
+    {
+      enabled: !!activeProductId,
+      /**
+       * Poll while ANY lead in the list has background work running, so finished
+       * results land in the table without a manual refresh — no matter whether
+       * the job was started here, on the lead detail page, or by the bulk queue
+       * in another tab. Polling stops as soon as nothing is in flight.
+       */
+      refetchInterval: q =>
+        (q.state.data ?? []).some(
+          l =>
+            l.enrichmentStatus === "enriching" ||
+            l.verifiedExtractStatus === "extracting" ||
+            l.researchStatus === "researching",
+        )
+          ? 4000
+          : false,
+      /**
+       * The detail page writes to the same rows while this list is unmounted.
+       * Invalidation alone only marks an inactive query stale, so without this
+       * the table could paint cached pre-extraction values on the way back.
+       */
+      refetchOnMount: "always",
+    },
   );
 
   const [search, setSearch] = useState("");
@@ -163,18 +186,23 @@ export default function LeadsPage() {
   const bulkEnrichMutation = trpc.leadgen.enrichment.runBulk.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
+      // The detail page caches each lead separately; drop those too so opening
+      // a lead right after starting work here shows the fresh row, not a stale
+      // pre-extraction copy.
+      utils.leadgen.leads.get.invalidate();
       toast.success(`Deep contact research started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — results appear on each lead in 1–2 minutes`);
       setSelectedIds(new Set());
     },
-    onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
+    onError: e => { utils.leadgen.leads.list.invalidate(); utils.leadgen.leads.get.invalidate(); toast.error(e.message); },
   });
   const bulkExtractMutation = trpc.leadgen.enrichment.extractVerifiedBulk.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
-      toast.success(`Verified extraction started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — open each lead to see the verified block`);
+      utils.leadgen.leads.get.invalidate();
+      toast.success(`Verified extraction started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — the table fills in as each one finishes`);
       setSelectedIds(new Set());
     },
-    onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
+    onError: e => { utils.leadgen.leads.list.invalidate(); utils.leadgen.leads.get.invalidate(); toast.error(e.message); },
   });
 
   /**
@@ -187,6 +215,7 @@ export default function LeadsPage() {
     onSuccess: job => {
       utils.leadgen.bulkActions.listActive.invalidate();
       utils.leadgen.leads.list.invalidate();
+      utils.leadgen.leads.get.invalidate();
       toast.success(`${job.label} queued for ${job.total} leads — progress shows above the table, and it keeps running if you close the tab`);
       setSelectedIds(new Set());
     },
