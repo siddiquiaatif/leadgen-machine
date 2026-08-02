@@ -271,11 +271,30 @@ export const leadgenRouter = router({
       industry: z.string().optional(),
       companySize: z.string().optional(),
       location: z.string().optional(),
+      /**
+       * When true the row is created and verified extraction starts immediately,
+       * so a company name alone is enough to produce a populated lead. Defaults
+       * to false to keep the previous programmatic/import callers unchanged.
+       */
+      autoExtract: z.boolean().optional(),
     })).mutation(async ({ ctx, input }) => {
       await requireProduct(input.productId, ctx.user.id);
-      const id = await db.createLead({ ...input, userId: ctx.user.id, source: "manual" });
+      const { autoExtract, ...leadFields } = input;
+      const id = await db.createLead({ ...leadFields, userId: ctx.user.id, source: "manual" });
       await db.logActivity({ userId: ctx.user.id, leadId: id, type: "lead_created", detail: `Lead added manually: ${input.companyName}` });
-      return { id };
+      if (!autoExtract) return { id, extracting: false as const };
+      /**
+       * Fire-and-forget: startVerifiedExtraction flips the row to "extracting"
+       * before returning, so the table can paint the in-progress state on the
+       * next refetch without the client waiting out the full ~40s extraction.
+       * A failure to even start must not lose the lead the user just added.
+       */
+      try {
+        await startVerifiedExtraction(ctx.user.id, id);
+        return { id, extracting: true as const };
+      } catch {
+        return { id, extracting: false as const };
+      }
     }),
     update: protectedProcedure.input(z.object({
       id: z.number(),

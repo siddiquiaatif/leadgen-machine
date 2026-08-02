@@ -164,8 +164,47 @@ describe("leadgen.leads", () => {
     mockDb.createLead.mockResolvedValue(100 as any);
     const caller = createCaller();
     const res = await caller.leadgen.leads.create({ productId: 10, companyName: "Acme Freight" });
-    expect(res).toEqual({ id: 100 });
+    // Without autoExtract the row is created but no extraction is kicked off,
+    // which keeps the previous programmatic/import callers behaving the same.
+    expect(res).toEqual({ id: 100, extracting: false });
     expect(mockDb.createLead).toHaveBeenCalledWith(expect.objectContaining({ source: "manual", userId: 1 }));
+    expect(mockDb.updateLead).not.toHaveBeenCalled();
+  });
+
+  it("creates a name-only lead and starts verified extraction when autoExtract is set", async () => {
+    mockDb.getProduct.mockResolvedValue(baseProduct as any);
+    mockDb.createLead.mockResolvedValue(101 as any);
+    // startVerifiedExtraction re-reads the lead it is about to work on.
+    mockDb.getLead.mockResolvedValue({ id: 101, userId: 1, companyName: "Zephyr Logistics" } as any);
+    const caller = createCaller();
+    const res = await caller.leadgen.leads.create({
+      productId: 10,
+      companyName: "Zephyr Logistics",
+      autoExtract: true,
+    });
+    expect(res).toEqual({ id: 101, extracting: true });
+    // The company name alone must be enough — no hand-typed contact fields.
+    expect(mockDb.createLead).toHaveBeenCalledWith(
+      expect.objectContaining({ companyName: "Zephyr Logistics", source: "manual", userId: 1 }),
+    );
+    // The row must be flipped to "extracting" so the table can paint the
+    // in-progress state instead of looking like an empty lead.
+    expect(mockDb.updateLead).toHaveBeenCalledWith(101, 1, { verifiedExtractStatus: "extracting" });
+  });
+
+  it("keeps the lead when extraction cannot even be started", async () => {
+    mockDb.getProduct.mockResolvedValue(baseProduct as any);
+    mockDb.createLead.mockResolvedValue(102 as any);
+    // Simulate startVerifiedExtraction throwing before it can mark the row.
+    mockDb.getLead.mockRejectedValue(new Error("db unavailable"));
+    const caller = createCaller();
+    const res = await caller.leadgen.leads.create({
+      productId: 10,
+      companyName: "Broken Extract Ltd",
+      autoExtract: true,
+    });
+    // The lead the user just typed must survive a failed extraction kickoff.
+    expect(res).toEqual({ id: 102, extracting: false });
   });
 
   it("fails to create a lead for a missing product", async () => {
