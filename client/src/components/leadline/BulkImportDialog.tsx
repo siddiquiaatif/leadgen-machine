@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
+import { forecastImport, formatDuration } from "@shared/importForecast";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
@@ -320,6 +321,40 @@ export function BulkImportDialog({
                   </div>
                   <Switch id="auto-research" checked={autoResearch} onCheckedChange={setAutoResearch} />
                 </div>
+
+                {/* Up-front time forecast, so a 200-row file does not surprise anyone.
+                    Projected from per-lead timings measured on real leads. */}
+                {analysis.willImport > 0 && (() => {
+                  const f = forecastImport(analysis.willImport, autoResearch);
+                  return (
+                    <div className="space-y-1.5 rounded-md border border-border/60 p-2">
+                      <p className="font-mono-label text-[10px] uppercase tracking-wide text-muted-foreground">
+                        Estimated time
+                      </p>
+                      <div className="space-y-1 text-[11px]">
+                        <p className="text-foreground">
+                          Rows land in your leads list <span className="font-medium">immediately</span>. Enrichment then
+                          runs in the background:
+                        </p>
+                        {f.research && (
+                          <p className="text-muted-foreground">
+                            Company basics (industry, location, size) —{" "}
+                            <span className="text-foreground">{formatDuration(f.research.openS)}</span>
+                          </p>
+                        )}
+                        <p className="text-muted-foreground">
+                          Verified contacts (decision-makers, checked email &amp; phone) —{" "}
+                          <span className="text-foreground">{formatDuration(f.extract.openS)}</span>
+                        </p>
+                        <p className="pt-0.5 text-muted-foreground/80">
+                          Keep this tab open for {formatDuration(f.totalOpenS)} total, or close it and the background
+                          scheduler finishes in {formatDuration(f.totalClosedS)}. Nothing is lost either way — progress
+                          is saved after every lead.
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
