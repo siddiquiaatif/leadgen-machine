@@ -163,11 +163,14 @@ describe("queued bulk actions", () => {
   });
 
   it("drains one batch per call and resumes exactly where it stopped", async () => {
-    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(25) });
+    // Derived from BATCH_SIZE so this keeps testing "two full batches, then a
+    // remainder" regardless of batch/concurrency tuning.
+    const total = BATCH_SIZE.research * 2 + 5;
+    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(total) });
 
     const first = await drainBulkJob(job.id, 7);
     expect(first.processed).toBe(BATCH_SIZE.research);
-    expect(first.remaining).toBe(25 - BATCH_SIZE.research);
+    expect(first.remaining).toBe(total - BATCH_SIZE.research);
     expect(first.status).toBe("running");
 
     const second = await drainBulkJob(job.id, 7);
@@ -221,7 +224,13 @@ describe("queued bulk actions", () => {
   });
 
   it("stops draining a paused job and resumes from the cursor", async () => {
-    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(25) });
+    // Two full batches plus a remainder, so the post-resume drain processes a
+    // whole batch again rather than a short tail.
+    const job = await caller().create({
+      kind: "research",
+      productId: 3,
+      leadIds: range(BATCH_SIZE.research * 2 + 5),
+    });
     await drainBulkJob(job.id, 7);
     const processed = state.researched.length;
 

@@ -37,20 +37,39 @@ export type BulkKind = keyof typeof KIND_LABELS;
 /**
  * Leads processed per drain call, per kind.
  *
- * Research averages ~4.6s/lead, so 10 leads ≈ 50s. Enrichment and verified
- * extraction run several web-grounded passes and can reach ~25s/lead, so their
- * batches are smaller to stay well inside the platform's 180s request budget.
- * Sequence generation is two ordinary LLM calls (~8s).
+ * Sized against the 180s platform request budget, accounting for the fact that
+ * `LEAD_CONCURRENCY` leads run at once. Verified extraction measures ~40s/lead;
+ * at concurrency 3 a batch of 9 costs roughly 3 waves x 40s = 120s, which fits
+ * with headroom. `DRAIN_BUDGET_MS` still stops a slow batch early, so these are
+ * upper bounds rather than promises.
  */
 export const BATCH_SIZE: Record<BulkKind, number> = {
-  research: 10,
-  enrich: 4,
-  extract: 4,
-  sequence: 6,
+  research: 18,
+  enrich: 9,
+  extract: 9,
+  sequence: 8,
 };
 
 /**
- * Pause between leads inside a batch, to stay friendly to the upstream LLM API.
+ * How many leads of one job run at the same time, per kind.
+ *
+ * Per-lead cost is almost entirely time spent waiting on upstream web-grounded
+ * LLM calls and DNS — the CPU is idle throughout — so running a few leads at
+ * once multiplies throughput without extra compute. These stay deliberately
+ * small: the ceiling here is the upstream API's tolerance, not our own.
+ *
+ * Concurrency changes only HOW MANY leads are in flight. Each lead still runs
+ * the identical, unmodified pipeline with every verification gate intact.
+ */
+export const LEAD_CONCURRENCY: Record<BulkKind, number> = {
+  research: 3,
+  enrich: 3,
+  extract: 3,
+  sequence: 2,
+};
+
+/**
+ * Pause between concurrent waves, to stay friendly to the upstream LLM API.
  * Disabled under vitest so the queue tests do not spend real seconds sleeping.
  */
 export const BATCH_DELAY_MS = process.env.VITEST ? 0 : 400;
@@ -62,6 +81,75 @@ export const BATCH_DELAY_MS = process.env.VITEST ? 0 : 400;
 export const DRAIN_BUDGET_MS = 100_000;
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * A verified extract younger than this is treated as still current, so a bulk
+ * run does not pay ~40s to rediscover what it already knows.
+ *
+ * This is a staleness policy, NOT a relaxation of verification: the window is
+ * short enough that contact details are very unlikely to have changed, and
+ * anything older is fully re-extracted and re-verified from scratch. Extracting
+ * a single lead from its detail page always re-runs, so there is a manual
+ * override whenever you want one.
+ */
+export const FRESH_EXTRACT_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+export function isFreshExtract(
+  lead: { verifiedExtractStatus?: string | null; verifiedExtractAt?: Date | string | null },
+  now = Date.now(),
+  maxAgeMs = FRESH_EXTRACT_MS,
+): boolean {
+  if (lead.verifiedExtractStatus !== "done" || !lead.verifiedExtractAt) return false;
+  const at = new Date(lead.verifiedExtractAt).getTime();
+  if (!Number.isFinite(at)) return false;
+  return now - at < maxAgeMs;
+}
+
+/**
+ * Retry an upstream call that failed for a transient reason.
+ *
+ * Running leads concurrently makes bursts more likely to meet a rate limit, so
+ * a rate-limited lead must not be recorded as a genuine failure — that would
+ * turn a throughput change into missing data. Only transient transport errors
+ * are retried; a real extraction error (no research data, bad response) still
+ * fails immediately and loudly, exactly as before.
+ */
+export const TRANSIENT_PATTERNS = [
+  /\b429\b/,
+  /\b5\d\d\b/,
+  /rate.?limit/i,
+  /too many requests/i,
+  /timeout/i,
+  /ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up/i,
+  // How undici (Node's fetch) reports a connection that died mid-flight. Common
+  // under concurrency and always worth one retry.
+  /fetch failed/i,
+  /network|socket|stream closed/i,
+];
+
+export function isTransientError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return TRANSIENT_PATTERNS.some(re => re.test(msg));
+}
+
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  attempts = 3,
+  baseDelayMs = process.env.VITEST ? 0 : 1_500,
+): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientError(err) || i === attempts - 1) throw err;
+      // Exponential backoff so a burst backs off instead of hammering.
+      await sleep(baseDelayMs * Math.pow(2, i));
+    }
+  }
+  throw lastErr;
+}
 
 /** Guard so concurrent pollers (and the cron) don't double-process one job. */
 const inFlight = new Set<number>();
@@ -131,6 +219,9 @@ async function processLead(kind: BulkKind, userId: number, leadId: number): Prom
       await runContactEnrichment(userId, leadId);
       return "done";
     case "extract":
+      // Already extracted recently — skip rather than re-pay the full cost.
+      // Reported as "skipped", never as "done", so the counts stay honest.
+      if (isFreshExtract(lead)) return "skipped";
       await runVerifiedExtraction(userId, leadId);
       return "done";
     case "sequence":
@@ -173,6 +264,7 @@ export async function drainBulkJob(
 
   inFlight.add(jobId);
   const size = batchSize ?? BATCH_SIZE[kind] ?? 5;
+  const concurrency = Math.max(1, LEAD_CONCURRENCY[kind] ?? 1);
   let cursor = job.cursor;
   let done = job.doneCount;
   let failed = job.failedCount;
@@ -184,23 +276,48 @@ export async function drainBulkJob(
   try {
     if (job.status === "queued") await db.updateBulkJob(jobId, { status: "running" });
 
+    // Leads run in concurrent waves. The cursor only ever advances past a
+    // COMPLETED wave, so a request killed mid-wave leaves those leads queued and
+    // they are retried on the next drain — the same resume guarantee the
+    // sequential loop gave, just at wave granularity instead of per lead.
     while (cursor < ids.length && processed < size) {
-      // Stop early rather than risk the platform killing the request mid-lead.
+      // Stop early rather than risk the platform killing the request mid-wave.
       if (processed > 0 && Date.now() - startedAt > DRAIN_BUDGET_MS) break;
 
-      const leadId = ids[cursor];
-      try {
-        const outcome = await processLead(kind, userId, leadId);
-        if (outcome === "done") done++;
-        else skipped++;
-      } catch (err) {
-        failed++;
-        lastError = (err instanceof Error ? err.message : String(err)).slice(0, 480);
-      }
-      cursor++;
-      processed++;
+      const waveSize = Math.min(concurrency, size - processed, ids.length - cursor);
+      const wave = ids.slice(cursor, cursor + waveSize);
 
-      // Persist after every lead so a killed request never repeats work.
+      const outcomes = await Promise.all(
+        wave.map(async leadId => {
+          try {
+            // Retry transient upstream failures so concurrency cannot silently
+            // convert a rate limit into a "failed" lead.
+            const outcome = await withRetry(() => processLead(kind, userId, leadId));
+            return { outcome, error: null as string | null };
+          } catch (err) {
+            return {
+              outcome: null,
+              error: (err instanceof Error ? err.message : String(err)).slice(0, 480),
+            };
+          }
+        }),
+      );
+
+      for (const r of outcomes) {
+        if (r.error !== null) {
+          failed++;
+          lastError = r.error;
+        } else if (r.outcome === "done") {
+          done++;
+        } else {
+          skipped++;
+        }
+      }
+
+      cursor += waveSize;
+      processed += waveSize;
+
+      // Persist after every wave so a killed request never repeats finished work.
       await db.updateBulkJob(jobId, {
         cursor,
         doneCount: done,

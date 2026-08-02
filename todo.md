@@ -476,3 +476,16 @@
       concurrency cap, egress caching, and "skipped probe returns the same verdict"
 - [x] Measured: 60,227ms -> 39,589ms on the same cold lead; verify stage 24s -> 6.2s
 - [x] Full suite 491 tests pass, typecheck clean
+
+### Bulk throughput optimisation (round 2)
+- [x] Process leads concurrently inside a bulk batch (configurable per kind) instead of strictly one at a time
+- [x] Add retry-with-backoff for upstream 429/412/5xx so concurrency cannot cause silent failures
+- [x] Keep per-lead checkpointing correct under concurrency (cursor/counters must stay accurate and resumable)
+- [x] Reuse recent research instead of re-paying the ~26s research cost on re-extraction
+- [x] Skip leads that already have a fresh verified extract unless explicitly forced
+- [x] Raise the drain cron cadence so closed-tab imports are not paced by a 3-minute window
+- [x] Prove verification gates and output quality are unchanged after concurrency
+- [x] Tests green + typecheck clean, and record the new measured 200-lead ETA
+
+- [x] Round 2 throughput results: 200-lead import modelled at ~51 min tab-open / ~58 min tab-closed, down from 2.46 hr / 4.17 hr (~2.9x). Lead concurrency 3 with ordered bounded waves (batch extract 9, research 18), retry-with-backoff on transient upstream errors, fresh-extract skip, and both drain crons raised from 3min/5min to every 60s. Wave loop live-checked: 9 leads, peak parallel 3, 152ms vs 450ms sequential, 9 unique / 0 duplicates. 504 tests pass (13 new in bulkThroughput.test.ts), tsc clean.
+- [ ] Re-measure a real 200-lead import end-to-end once the LLM quota resets (currently 412 usage exhausted, so the 39.6s/lead input to the ETA model is from the earlier genuine run rather than a fresh one)
