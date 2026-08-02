@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -6,6 +6,7 @@ import { useProducts } from "@/contexts/ProductContext";
 import { PageHeader, EmptyState, ScoreBadge, StageBadge, SourceTag, ProductSelector } from "@/components/leadline/SwissBits";
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
+import { ExpandToggle, VerifiedCell, VerifiedDetail, type ExtractStatus } from "@/components/leadline/VerifiedRow";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +38,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Download, ListChecks, Plus, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
+import { verifiedSummary } from "@shared/verifiedSummary";
+import { exportLeadsToExcel, type ExportableLead } from "@/lib/leadsExport";
 
 /** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
 export function extractRating(sourceDetail: string | null | undefined): number | null {
@@ -47,7 +50,7 @@ export function extractRating(sourceDetail: string | null | undefined): number |
 
 export default function LeadsPage() {
   const utils = trpc.useUtils();
-  const { products, activeProductId } = useProducts();
+  const { products, activeProductId, isLoading: productsLoading } = useProducts();
   const { data: leads, isLoading } = trpc.leadgen.leads.list.useQuery(
     { productId: activeProductId },
     { enabled: !!activeProductId },
@@ -69,6 +72,15 @@ export default function LeadsPage() {
   const [bulkStage, setBulkStage] = useState<string>("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  /** Lead ids whose verified detail row is open. */
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const toggleExpanded = (id: number) => {
+    setExpandedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
 
   const discoverMutation = trpc.leadgen.leads.discover.useMutation({
     onSuccess: r => {
@@ -271,29 +283,12 @@ export default function LeadsPage() {
 
   const handleExportSelected = () => {
     if (selCount === 0) return;
-    const esc = (v: unknown): string => {
-      const s = v == null ? "" : String(v);
-      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const header = [
-      "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
-      "Industry", "Company Size", "Location", "Google Rating", "Source", "Source Detail",
-      "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
-    ];
-    const rows = selectedLeads.map(l => [
-      l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
-      l.industry, l.companySize, l.location, extractRating(l.sourceDetail) ?? "", l.source, l.sourceDetail,
-      l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
-    ].map(esc).join(","));
-    const csv = [header.map(esc).join(","), ...rows].join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `leads-selected-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success(`${selCount} selected lead${selCount === 1 ? "" : "s"} exported`);
+    try {
+      const n = exportLeadsToExcel(selectedLeads as ExportableLead[], "leads-selected");
+      toast.success(`${n} selected lead${n === 1 ? "" : "s"} exported to Excel`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Export failed");
+    }
   };
 
   const [exporting, setExporting] = useState(false);
@@ -304,33 +299,29 @@ export default function LeadsPage() {
     }
     setExporting(true);
     try {
-      const esc = (v: unknown): string => {
-        const s = v == null ? "" : String(v);
-        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-      };
-      const header = [
-        "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
-        "Industry", "Company Size", "Location", "Google Rating", "Source", "Source Detail",
-        "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
-      ];
-      const rows = filtered.map(l => [
-        l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
-        l.industry, l.companySize, l.location, extractRating(l.sourceDetail) ?? "", l.source, l.sourceDetail,
-        l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
-      ].map(esc).join(","));
-      const csv = [header.map(esc).join(","), ...rows].join("\r\n");
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `leads-export-${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast.success(`${filtered.length} lead${filtered.length === 1 ? "" : "s"} exported (respects current filters)`);
+      const n = exportLeadsToExcel(filtered as ExportableLead[], "leads-export");
+      toast.success(`${n} lead${n === 1 ? "" : "s"} exported to Excel (respects current filters)`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Export failed");
     } finally {
       setExporting(false);
     }
   };
+
+  // Only claim "no products" once the query has actually resolved — otherwise the
+  // first frame flashes the create-a-product empty state for existing users.
+  if (productsLoading) {
+    return (
+      <div className="container py-6">
+        <PageHeader title="Leads" subtitle="Discover, import, and manage leads" />
+        <div className="space-y-2">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="h-14 bg-muted/40 animate-pulse" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   if (products.length === 0) {
     return (
@@ -452,6 +443,16 @@ export default function LeadsPage() {
           <div className="h-4 w-px bg-border" />
           <Button
             size="sm"
+            className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy || queueBulkMutation.isPending}
+            title={actionHint("extract", "Run verified extraction one lead at a time: management/director, verified phones, emails and website — results fill the Verified column")}
+            onClick={() => runBulkAction("extract")}
+          >
+            <ShieldCheck className="h-3 w-3 mr-1" />
+            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})${selCount > SYNC_LIMIT.extract ? " ↻" : ""}`}
+          </Button>
+          <Button
+            size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
             disabled={bulkBusy || queueBulkMutation.isPending}
@@ -466,11 +467,11 @@ export default function LeadsPage() {
             variant="outline"
             className="font-mono-label text-[10px] h-7"
             disabled={bulkBusy || queueBulkMutation.isPending}
-            title={actionHint("sequence", "Start the Day 1/3/7 follow-up sequence for every selected lead")}
+            title={actionHint("sequence", "Sends outreach email: starts the Day 1/3/7 follow-up sequence for every selected lead. This does NOT extract contact data — use Extract verified for that.")}
             onClick={() => runBulkAction("sequence")}
           >
             <Send className="h-3 w-3 mr-1" />
-            {bulkSequenceMutation.isPending ? "Starting…" : `Start sequence (${selCount})${selCount > SYNC_LIMIT.sequence ? " ↻" : ""}`}
+            {bulkSequenceMutation.isPending ? "Starting…" : `Start email sequence (${selCount})${selCount > SYNC_LIMIT.sequence ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
@@ -487,21 +488,10 @@ export default function LeadsPage() {
             size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
-            disabled={bulkBusy || queueBulkMutation.isPending}
-            title={actionHint("extract", "Resolve founder vs current director and verify every email/phone")}
-            onClick={() => runBulkAction("extract")}
-          >
-            <ShieldCheck className="h-3 w-3 mr-1" />
-            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})${selCount > SYNC_LIMIT.extract ? " ↻" : ""}`}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="font-mono-label text-[10px] h-7"
             disabled={bulkBusy}
             onClick={handleExportSelected}
           >
-            <Download className="h-3 w-3 mr-1" /> Export selected
+            <Download className="h-3 w-3 mr-1" /> Export Excel ({selCount})
           </Button>
           <Select
             value={bulkStage}
@@ -561,7 +551,7 @@ export default function LeadsPage() {
         />
       ) : (
         <div className="border border-border overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[640px] text-sm">
             <thead>
               <tr className="border-b border-border bg-secondary/50">
                 <th className="p-3 w-10">
@@ -571,24 +561,40 @@ export default function LeadsPage() {
                     aria-label="Select all leads"
                   />
                 </th>
+                <th className="p-3 w-8" title="Expand to see management, verified phones, emails and website">
+                  <span className="sr-only">Expand verified details</span>
+                </th>
                 <th className="font-mono-label text-[9px] text-left p-3">Company</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Contact</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Industry</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Location</th>
-                <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Rating</th>
+                <th className="font-mono-label text-[9px] text-left p-3 hidden xl:table-cell">Rating</th>
                 <th className="font-mono-label text-[9px] text-left p-3">Score</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden sm:table-cell">Stage</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Source</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {filtered.map(l => (
-                <tr key={l.id} className={`hover:bg-secondary/60 transition-colors ${selectedIds.has(l.id) ? "bg-primary/5" : ""}`}>
+              {filtered.map(l => {
+                const summary = verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website });
+                const expanded = expandedIds.has(l.id);
+                return (
+                <Fragment key={l.id}>
+                <tr className={`hover:bg-secondary/60 transition-colors ${selectedIds.has(l.id) ? "bg-primary/5" : ""}`}>
                   <td className="p-3 w-10">
                     <Checkbox
                       checked={selectedIds.has(l.id)}
                       onCheckedChange={() => toggleSelect(l.id)}
                       aria-label={`Select ${l.companyName}`}
+                    />
+                  </td>
+                  <td className="p-3 w-8 align-top">
+                    <ExpandToggle
+                      status={(l.verifiedExtractStatus ?? "none") as ExtractStatus}
+                      summary={summary}
+                      expanded={expanded}
+                      onToggle={() => toggleExpanded(l.id)}
+                      companyName={l.companyName}
                     />
                   </td>
                   <td className="p-3">
@@ -601,24 +607,35 @@ export default function LeadsPage() {
                         {l.phone}
                       </a>
                     )}
+                    {/* Counts live next to the company name rather than in a
+                        far-right column, which needed horizontal scrolling to
+                        reach on every viewport once all columns were shown. */}
+                    {(summary.hasExtract || l.verifiedExtractStatus === "extracting" || l.verifiedExtractStatus === "failed") && (
+                      <div className="mt-1">
+                        <VerifiedCell
+                          status={(l.verifiedExtractStatus ?? "none") as ExtractStatus}
+                          summary={summary}
+                        />
+                      </div>
+                    )}
                   </td>
-                  <td className="p-3 hidden md:table-cell">
+                  <td className="p-3 hidden md:table-cell max-w-[240px]">
                     <div>{l.contactName || "—"}</div>
-                    <div className="text-xs text-muted-foreground">{l.jobTitle || ""}</div>
+                    <div className="text-xs text-muted-foreground truncate">{l.jobTitle || ""}</div>
                     {l.phone && (
                       <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors whitespace-nowrap" onClick={e => e.stopPropagation()}>
                         {l.phone}
                       </a>
                     )}
                     {l.email && (
-                      <a href={`mailto:${l.email}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors" onClick={e => e.stopPropagation()}>
+                      <a href={`mailto:${l.email}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors truncate" onClick={e => e.stopPropagation()} title={l.email}>
                         {l.email}
                       </a>
                     )}
                   </td>
-                  <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.industry || "—"}</td>
-                  <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.location || "—"}</td>
-                  <td className="p-3 hidden lg:table-cell">
+                  <td className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate" title={l.industry || undefined}>{l.industry || "—"}</td>
+                  <td className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate" title={l.location || undefined}>{l.location || "—"}</td>
+                  <td className="p-3 hidden xl:table-cell">
                     {(() => {
                       const r = extractRating(l.sourceDetail);
                       return r !== null ? (
@@ -632,7 +649,16 @@ export default function LeadsPage() {
                   <td className="p-3 hidden sm:table-cell"><StageBadge stage={l.stage} /></td>
                   <td className="p-3 hidden md:table-cell"><SourceTag source={l.source} /></td>
                 </tr>
-              ))}
+                {expanded && (
+                  <tr className={selectedIds.has(l.id) ? "bg-primary/5" : ""}>
+                    <td colSpan={10} className="p-0">
+                      <VerifiedDetail summary={summary} />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

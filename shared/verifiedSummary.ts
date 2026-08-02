@@ -1,0 +1,346 @@
+/**
+ * Table-ready distillation of a lead's `verifiedExtract` JSON.
+ *
+ * The Leads table shows a compact, honest picture of what verification actually
+ * proved: the two most relevant management members (current director first),
+ * two verified phone numbers, two best-confidence emails and the website.
+ *
+ * Shared between the client table/export and the server-side tests so the
+ * ranking rules only exist in one place. Everything here is pure and defensive:
+ * the stored JSON comes from an LLM pipeline, so any field may be missing.
+ */
+
+/** How far email verification actually got — mirrors `EmailConfidence`. */
+export type SummaryEmailConfidence = "mailbox_confirmed" | "domain_only" | "catch_all" | "failed" | "unknown";
+
+export interface SummaryPerson {
+  name: string;
+  title: string;
+  /** "founder" established the company, "current" runs it now, "both" = same person. */
+  role: "founder" | "current" | "both" | "unknown";
+  /** Appointment/incorporation year when the registry gave one. */
+  since: string;
+  source: string;
+  linkedinUrl: string;
+}
+
+export interface SummaryEmail {
+  value: string;
+  confidence: SummaryEmailConfidence;
+  /** Short, honest wording for what was proven. */
+  proven: string;
+  onCompanyDomain: boolean;
+  isRoleAddress: boolean;
+  suppressed: boolean;
+  source: string;
+}
+
+export interface SummaryPhone {
+  value: string;
+  kind: "mobile" | "landline" | "unknown";
+  source: string;
+}
+
+export interface VerifiedSummary {
+  /** Present only when the lead has a parseable verified extract. */
+  hasExtract: boolean;
+  legalName: string;
+  website: string;
+  /** Up to two management members, current/both first, then founders. */
+  people: SummaryPerson[];
+  /** Up to two verified phones, person-attached first (a direct line beats a switchboard). */
+  phones: SummaryPhone[];
+  /** Up to two emails, strongest confidence first, suppressed addresses last. */
+  emails: SummaryEmail[];
+  /** Full counts before truncation, so the UI can say "2 of 9". */
+  totals: { people: number; phones: number; emails: number };
+  extractedAt: number | null;
+}
+
+export const EMPTY_VERIFIED_SUMMARY: VerifiedSummary = {
+  hasExtract: false,
+  legalName: "",
+  website: "",
+  people: [],
+  phones: [],
+  emails: [],
+  totals: { people: 0, phones: 0, emails: 0 },
+  extractedAt: null,
+};
+
+/** Human wording per confidence level. Never call an unproven mailbox "verified". */
+export const CONFIDENCE_WORDING: Record<SummaryEmailConfidence, string> = {
+  mailbox_confirmed: "Mailbox confirmed",
+  domain_only: "Domain accepts mail; mailbox unproven",
+  catch_all: "Catch-all domain; mailbox unproven",
+  failed: "Checks failed",
+  unknown: "Not assessed",
+};
+
+/** Strongest first. Suppressed addresses are pushed last regardless of confidence. */
+const CONFIDENCE_RANK: Record<SummaryEmailConfidence, number> = {
+  mailbox_confirmed: 0,
+  domain_only: 1,
+  catch_all: 2,
+  unknown: 3,
+  failed: 4,
+};
+
+/** Current leadership is what a seller needs today; founders are context. */
+const ROLE_RANK: Record<SummaryPerson["role"], number> = {
+  current: 0,
+  both: 0,
+  founder: 1,
+  unknown: 2,
+};
+
+/** Titles that indicate a decision maker, most senior first. */
+const TITLE_PRIORITY = [
+  "managing director",
+  "chairman",
+  "chief executive",
+  "ceo",
+  "founder",
+  "director",
+  "partner",
+  "proprietor",
+  "owner",
+  "president",
+  "chief",
+  "head",
+  "manager",
+];
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function arr(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function titleRank(title: string): number {
+  const t = title.toLowerCase();
+  const idx = TITLE_PRIORITY.findIndex(k => t.includes(k));
+  return idx === -1 ? TITLE_PRIORITY.length : idx;
+}
+
+function normalizeRole(v: unknown): SummaryPerson["role"] {
+  const r = str(v).toLowerCase();
+  if (r === "both") return "both";
+  if (r === "current") return "current";
+  if (r === "founder") return "founder";
+  return "unknown";
+}
+
+function normalizeConfidence(v: unknown): SummaryEmailConfidence {
+  const c = str(v);
+  if (c === "mailbox_confirmed" || c === "domain_only" || c === "catch_all" || c === "failed") return c;
+  return "unknown";
+}
+
+/** Newest appointment first when the registry gave a year; unknown years sink. */
+function sinceYear(since: string): number {
+  const m = since.match(/\b(19|20)\d{2}\b/);
+  return m ? Number(m[0]) : -1;
+}
+
+function toPerson(raw: unknown): SummaryPerson | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const name = str(o.name);
+  if (!name) return null;
+  return {
+    name,
+    title: str(o.title),
+    role: normalizeRole(o.role),
+    since: str(o.since),
+    source: str(o.source),
+    linkedinUrl: str(o.linkedinUrl),
+  };
+}
+
+function toEmail(raw: unknown, source?: string): SummaryEmail | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const value = str(o.value).toLowerCase();
+  if (!value.includes("@")) return null;
+  const confidence = normalizeConfidence(o.confidence);
+  return {
+    value,
+    confidence,
+    proven: str(o.provenStatement) || CONFIDENCE_WORDING[confidence],
+    onCompanyDomain: o.onCompanyDomain === true,
+    isRoleAddress: o.isRoleAddress === true,
+    suppressed: o.suppressed === true,
+    source: str(o.source) || str(source),
+  };
+}
+
+function toPhone(raw: unknown, source?: string): SummaryPhone | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const value = str(o.normalized) || str(o.value);
+  if (!value) return null;
+  const kind = str(o.kind);
+  return {
+    value,
+    kind: kind === "mobile" || kind === "landline" ? kind : "unknown",
+    source: str(o.source) || str(source),
+  };
+}
+
+/** Only genuinely verified phones belong in the table. */
+function isVerified(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  return str((raw as Record<string, unknown>).status) === "verified";
+}
+
+function dedupeBy<T>(items: T[], key: (t: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    const k = key(item);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(item);
+  }
+  return out;
+}
+
+/** Strip protocol/path noise so the table can show a clean domain. */
+export function cleanDomain(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/\/.*$/, "");
+}
+
+export interface VerifiedSummaryInput {
+  verifiedExtract?: string | null;
+  website?: string | null;
+}
+
+/** How many of each kind the table row shows. */
+export const SUMMARY_LIMIT = 2;
+
+/**
+ * Parse and rank a lead's verified extract for table display.
+ * Never throws: malformed or absent JSON yields an empty summary.
+ */
+export function verifiedSummary(lead: VerifiedSummaryInput): VerifiedSummary {
+  const raw = lead.verifiedExtract;
+  const fallbackWebsite = cleanDomain(str(lead.website));
+  if (!raw || !raw.trim()) {
+    return { ...EMPTY_VERIFIED_SUMMARY, website: fallbackWebsite };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ...EMPTY_VERIFIED_SUMMARY, website: fallbackWebsite };
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return { ...EMPTY_VERIFIED_SUMMARY, website: fallbackWebsite };
+  }
+  const extract = parsed as Record<string, unknown>;
+
+  /* ---------- people ---------- */
+  const rawPeople = arr(extract.people);
+  const people = dedupeBy(
+    rawPeople.map(toPerson).filter((p): p is SummaryPerson => p !== null),
+    p => p.name.toLowerCase(),
+  ).sort((a, b) =>
+    ROLE_RANK[a.role] - ROLE_RANK[b.role] ||
+    titleRank(a.title) - titleRank(b.title) ||
+    sinceYear(b.since) - sinceYear(a.since) ||
+    a.name.localeCompare(b.name),
+  );
+
+  /* ---------- phones: person-attached direct lines outrank switchboards ---------- */
+  const personPhones: SummaryPhone[] = [];
+  for (const rawPerson of rawPeople) {
+    if (!rawPerson || typeof rawPerson !== "object") continue;
+    const o = rawPerson as Record<string, unknown>;
+    for (const rp of arr(o.phones)) {
+      if (!isVerified(rp)) continue;
+      const phone = toPhone(rp, str(o.name));
+      if (phone) personPhones.push(phone);
+    }
+  }
+  const companyPhones = arr(extract.companyPhones)
+    .filter(isVerified)
+    .map(p => toPhone(p))
+    .filter((p): p is SummaryPhone => p !== null);
+  const phones = dedupeBy([...personPhones, ...companyPhones], p => p.value.replace(/[^\d]/g, ""));
+
+  /* ---------- emails: person mailboxes first, then company addresses ---------- */
+  const personEmails: SummaryEmail[] = [];
+  for (const rawPerson of rawPeople) {
+    if (!rawPerson || typeof rawPerson !== "object") continue;
+    const o = rawPerson as Record<string, unknown>;
+    for (const re of arr(o.emails)) {
+      const email = toEmail(re, str(o.name));
+      if (email) personEmails.push(email);
+    }
+  }
+  const companyEmails = arr(extract.companyEmails)
+    .map(e => toEmail(e))
+    .filter((e): e is SummaryEmail => e !== null);
+  const emails = dedupeBy([...personEmails, ...companyEmails], e => e.value)
+    .filter(e => e.confidence !== "failed")
+    .sort((a, b) =>
+      Number(a.suppressed) - Number(b.suppressed) ||
+      CONFIDENCE_RANK[a.confidence] - CONFIDENCE_RANK[b.confidence] ||
+      Number(b.onCompanyDomain) - Number(a.onCompanyDomain) ||
+      Number(a.isRoleAddress) - Number(b.isRoleAddress),
+    );
+
+  const extractedAt = typeof extract.extractedAt === "number" && extract.extractedAt > 0
+    ? extract.extractedAt
+    : null;
+
+  return {
+    hasExtract: true,
+    legalName: str(extract.legalName),
+    website: cleanDomain(str(extract.companyDomain)) || fallbackWebsite,
+    people: people.slice(0, SUMMARY_LIMIT),
+    phones: phones.slice(0, SUMMARY_LIMIT),
+    emails: emails.slice(0, SUMMARY_LIMIT),
+    totals: { people: people.length, phones: phones.length, emails: emails.length },
+    extractedAt,
+  };
+}
+
+/** Role wording for the table/export. */
+export const ROLE_LABELS: Record<SummaryPerson["role"], string> = {
+  current: "Current",
+  founder: "Founder",
+  both: "Founder & current",
+  unknown: "Management",
+};
+
+/** One-line rendering of a person for the flat Excel columns. */
+export function personCell(p: SummaryPerson | undefined): string {
+  if (!p) return "";
+  const bits = [p.name];
+  if (p.title) bits.push(p.title);
+  bits.push(ROLE_LABELS[p.role]);
+  if (p.since) bits.push(`since ${p.since}`);
+  return bits.join(" — ");
+}
+
+/** One-line rendering of an email, always stating what was proven. */
+export function emailCell(e: SummaryEmail | undefined): string {
+  if (!e) return "";
+  return `${e.value} (${CONFIDENCE_WORDING[e.confidence]}${e.suppressed ? "; suppressed" : ""})`;
+}
+
+/** One-line rendering of a phone with its line type. */
+export function phoneCell(p: SummaryPhone | undefined): string {
+  if (!p) return "";
+  return p.kind === "unknown" ? p.value : `${p.value} (${p.kind})`;
+}

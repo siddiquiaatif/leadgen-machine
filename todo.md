@@ -366,3 +366,16 @@
 - [x] Leads toolbar filters become a full-width 2x2 grid with h-10 tap targets on phones
 - [x] PageHeader actions stretch to fill the row on phones instead of rendering as slivers
 - [x] Typecheck clean and full vitest suite green (406 tests) after the responsive pass
+
+## Feature 31: Verified info rendered in the Leads table with expandable rows + Excel export
+
+- [x] Shared `verifiedSummary` helper: top 2 management (current director first, then founder), top 2 verified phones, top 2 best-confidence emails, website/domain
+- [x] Vitest coverage for the ranking/selection rules and malformed-JSON safety (server/verifiedSummary.test.ts — 24 cases)
+- [x] Verified counts badge (e.g. `14P · 13T · 8E`) rendered inline under the company name at every width
+- [x] Dedicated narrow expand column so the chevron is never clipped by table overflow
+- [x] Expandable lead rows revealing the 2 management members, 2 phones, 2 emails and website
+- [x] Select-all "Extract verified" promoted to the primary bulk action and runs sequentially through the background queue; table refreshes as rows complete
+- [x] Real .xlsx export including the verified management/phone/email/website columns (client/src/lib/leadsExport.ts)
+- [x] Second "Verified" worksheet carrying the full per-item provenance/proof audit trail
+- [x] Leads page shows a skeleton while products load instead of flashing the "create a product" empty state
+- [x] Verify the select-all → extract → expand → export flow in the browser (BALAJI WAFERS: 2 directors, 2 mobiles, 2 emails, website; 68-row / 29-col workbook)
