@@ -704,7 +704,12 @@ export default function LeadsPage() {
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Contact</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Industry</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Location</th>
-                <th className="font-mono-label text-[9px] text-left p-3 hidden xl:table-cell">Rating</th>
+                <th
+                  className="font-mono-label text-[9px] text-left p-3 hidden xl:table-cell"
+                  title="Google Places star rating. Only leads discovered through Verified (Google Places) search carry one — imported, manual and registry leads have no rating to show."
+                >
+                  Rating <span className="text-muted-foreground">(Google)</span>
+                </th>
                 <th className="font-mono-label text-[9px] text-left p-3">Score</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden sm:table-cell">Stage</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Source</th>
@@ -779,7 +784,18 @@ export default function LeadsPage() {
                         <span className="inline-flex items-center gap-1 text-xs font-medium">
                           <Star className="h-3 w-3 fill-amber-400 text-amber-400" /> {r.toFixed(1)}
                         </span>
-                      ) : <span className="text-muted-foreground">—</span>;
+                      ) : (
+                        <span
+                          className="text-muted-foreground"
+                          title={
+                            l.source === "places"
+                              ? "Google did not publish a rating for this business."
+                              : "No Google rating: this lead did not come from Verified (Google Places) discovery."
+                          }
+                        >
+                          —
+                        </span>
+                      );
                     })()}
                   </td>
                   <td className="p-3"><ScoreBadge score={l.scoreLabel} /></td>

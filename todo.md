@@ -414,7 +414,7 @@
 - [x] Bulk job progress invalidates both caches each time a batch advances, so rows fill in progressively
 - [x] Vitest: profile fields promoted into empty columns; existing industry/location/size never overwritten
 - [x] Full suite green: 467 tests, 33 files, typecheck clean
-- [ ] NOT FIXED — Rating column: it holds a Google Places star rating, so CSV/manual/registry leads have no rating to show and correctly stay "—". Filling it would mean inventing a number.
+- [x] Rating column resolved as "works as designed, now labelled honestly": it holds a Google Places star rating, so CSV/manual/registry leads have nothing to show. Rather than invent a number, the header is now `RATING (GOOGLE)` with a tooltip explaining that only Places-discovered leads carry one — see the follow-up section below
 - [x] Made the UK live registry test tolerate Companies House search-ranking variance (same upstream-noise pattern as the India test)
 
 ## Registry test flakiness (found while running the suite)
@@ -442,3 +442,9 @@
 - [x] `condenseIndustry` keeps the primary activity when the model returns a long list (observed: "Road transportation, parcel services, household shifting, and mini truck rentals" -> "Road transportation") so the narrow column stays readable; full text remains in the stored extract
 - [x] Vitest: 7 cases for the condenser (short phrases untouched, list/`and` splitting, word cap, non-answers still rejected, location/size cleaning unchanged)
 - [x] Full suite green: 482 tests, 35 files, typecheck clean
+
+## Rating column: honest labelling instead of a mystery dash
+- [x] Confirmed there is no data source to fill it from for non-Places leads — the value is parsed out of the Places `sourceDetail` string, so CSV/manual/registry leads genuinely have no rating
+- [x] Header now reads `RATING (GOOGLE)` with a tooltip stating that only Verified (Google Places) discovery carries a rating
+- [x] The dash itself carries a reason on hover: "did not come from Verified (Google Places) discovery" for other sources vs "Google did not publish a rating" for Places leads that legitimately lack one
+- [x] Deliberately NOT filled with an AI-guessed number — a fabricated star rating would be worse than a blank
