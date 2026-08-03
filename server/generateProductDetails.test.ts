@@ -23,7 +23,7 @@ vi.mock("./db", () => ({
 }));
 
 import { invokeAI } from "./aiRouter";
-import { groundedAnswer } from "./webGrounding";
+import { groundedAnswer, type GroundedAnswer } from "./webGrounding";
 import { generateProductDetails } from "./aiEngine";
 
 const mockInvoke = vi.mocked(invokeAI);
@@ -33,12 +33,18 @@ function llmResponse(content: string) {
   return { choices: [{ message: { role: "assistant", content } }] } as never;
 }
 
-function grounded(text: string, citations: { title: string; url: string }[] = []) {
+// Typed as the real `GroundedAnswer` so the fixture cannot drift from the
+// interface it stands in for. Untyped, `servedBy.provider` widened to `string`
+// while the contract wants the `ProviderId` union.
+function grounded(
+  text: string,
+  citations: { title: string; url: string }[] = []
+): GroundedAnswer {
   return {
     text,
     citations,
     kind: "retrieve-then-prompt-8b" as const,
-    servedBy: { provider: "groq", model: "llama-3.1-8b-instant" },
+    servedBy: { provider: "groq" as const, model: "llama-3.1-8b-instant" },
     tokens: 900,
     credits: 1,
     ms: 1200,

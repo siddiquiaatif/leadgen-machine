@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["server/**/*.test.ts", "shared/**/*", "server/**/*"],
+  "exclude": ["node_modules", "build", "dist"],
+  "compilerOptions": {
+    "incremental": false,
+    "tsBuildInfoFile": null,
+    "types": ["node", "vite/client"],
+    "target": "es2022",
+    "module": "esnext"
+  }
+}

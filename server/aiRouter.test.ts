@@ -152,7 +152,42 @@ describe("adaptRequest capability filtering", () => {
     expect("webSearch" in adapted!).toBe(false);
   });
 
-  it("also detects strict schemas passed via the outputSchema alias", () => {
+  // `outputSchema` is typed FLAT in server/_core/llm.ts ({ name, schema, strict });
+  // only `responseFormat` carries the nested `json_schema` wrapper. This spec used
+  // to feed the nested shape here — which the type forbids — so it passed while the
+  // router silently ignored `strict: true` from every real (flat) caller.
+  it("detects strict schemas passed flat via the outputSchema alias", () => {
+    const request = {
+      task: "extraction" as const,
+      messages: [{ role: "user" as const, content: "hi" }],
+      outputSchema: { name: "x", strict: true, schema: { type: "object" } },
+    };
+    expect(adaptRequest(request, groq, plainModel)).toBeNull();
+    expect(adaptRequest(request, groq, strictModel)).not.toBeNull();
+  });
+
+  // The wrapping happens later, in the wire-body builder (`callOpenAiCompatible`),
+  // not here — `adaptRequest` deliberately forwards the caller's field untouched.
+  // That boundary is asserted in aiRouter.outputSchema.test.ts against a real
+  // request body; here we only pin that the field survives adaptation.
+  it("forwards a flat outputSchema through adaptation without mangling it", () => {
+    const adapted = adaptRequest(
+      {
+        task: "extraction",
+        messages: [{ role: "user", content: "hi" }],
+        outputSchema: { name: "x", strict: true, schema: { type: "object" } },
+      },
+      groq,
+      strictModel
+    );
+    expect((adapted as Record<string, unknown>).outputSchema).toEqual({
+      name: "x",
+      strict: true,
+      schema: { type: "object" },
+    });
+  });
+
+  it("still tolerates a nested shape under outputSchema, since callers wrote it both ways", () => {
     const request = {
       task: "extraction" as const,
       messages: [{ role: "user" as const, content: "hi" }],
@@ -160,7 +195,7 @@ describe("adaptRequest capability filtering", () => {
         type: "json_schema" as const,
         json_schema: { name: "x", strict: true, schema: { type: "object" } },
       },
-    };
+    } as unknown as Parameters<typeof adaptRequest>[0];
     expect(adaptRequest(request, groq, plainModel)).toBeNull();
     expect(adaptRequest(request, groq, strictModel)).not.toBeNull();
   });

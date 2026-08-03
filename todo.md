@@ -593,16 +593,25 @@ selectable models (free tiers first), with capability-aware routing and automati
 - [x] Token-per-day accounting in the throttle: Groq's 200k TPD (not its request count) is the binding
       limit, and it was reached during testing. The router now bills a local ledger from each response's
       `usage.total_tokens` and fails over before entering a reserve, instead of crashing into the cap
-- [ ] BUG (found by user from the OpenRouter dashboard): OpenRouter's `web` plugin is billed ~$0.005/call
+- [x] BUG (found by user from the OpenRouter dashboard): OpenRouter's `web` plugin is billed ~$0.005/call
       even on `:free` slugs, so the OpenRouter research rung silently spent real money against a zero
       balance. Isolated with a controlled pair — same slug and prompt, plugin off = $0.000, plugin on =
       $0.005. Remove OpenRouter from every chain that requires web search
-- [ ] Add a `billsForWebSearch` flag to the registry and make the router refuse to attach a billable
+- [x] Add a `billsForWebSearch` flag to the registry and make the router refuse to attach a billable
       search mechanism unless the caller explicitly opts in, so this cannot recur silently
-- [ ] Surface the paid-search distinction in the AI Providers UI so a route's cost is visible before it
+      (shipped as `ProviderSpec.webSearch.billed` + `approxCostUsd`, enforced in `adaptRequest`:
+      a billed candidate returns null and the chain fails over rather than dropping the search and
+      answering from memory, which would look sourced without being sourced)
+- [x] Surface the paid-search distinction in the AI Providers UI so a route's cost is visible before it
       is selected
-- [ ] Tests: assert no research route bills for search, and that the router omits the plugin rather than
+      (`providerHealth` now returns a `search` descriptor; OpenRouter shows a red
+      "SEARCH BILLED ~$0.005/CALL" badge while Groq/Manus show "search included". Pinned by
+      server/providerHealth.search.test.ts, incl. a case asserting billing stays independent of
+      `freeWithoutCard` — the correlation between those two was what hid the original bug)
+- [x] Tests: assert no research route bills for search, and that the router omits the plugin rather than
       paying when the only remaining search-capable provider is a billing one
+      (server/aiRouter.paidSearch.test.ts — 6 cases incl. chain-depth guard and "opt-in flag never
+      reaches the outgoing body")
 - [x] Report the real provider errors when research cannot run, instead of "no research data available.
       Run Find Contact Info first" — that message blamed operator error for what was actually every
       provider being quota-exhausted, and downstream code then crashed on undefined
@@ -616,21 +625,24 @@ operation and must not be modelled as one: Groq searches server-side inside its 
 Tavily is retrieve-then-prompt. The shared interface is "answer this query with web grounding"; each
 rung fulfils it its own way.
 
-- [ ] `server/webGrounding.ts`: a `groundedAnswer(query)` interface with two implementations —
+- [x] `server/webGrounding.ts`: a `groundedAnswer(query)` interface with two implementations —
       provider-side passthrough (Groq `browser_search`) and retrieve-then-prompt (Tavily fetch, stuff
       results into the prompt, call a free non-search model)
-- [ ] Tavily client reading `TAVILY_API_KEY` from env, with an explicit missing-key error so the rung
+- [x] Tavily client reading `TAVILY_API_KEY` from env, with an explicit missing-key error so the rung
       reports why it was skipped rather than failing opaquely
-- [ ] Return citations from both rungs in one shape, so extraction sees sources regardless of which
+- [x] Return citations from both rungs in one shape, so extraction sees sources regardless of which
       rung served the answer
-- [ ] Instrument tokens per rung. Hypothesis worth testing rather than assuming: Groq's iterative
+- [x] Instrument tokens per rung. Hypothesis worth testing rather than assuming: Groq's iterative
       search loop re-feeds results through the model each cycle, so a single stuffed Tavily prompt may
       be CHEAPER — which would make it a better default tier than a last-resort backstop
+      (confirmed and it decided the chain order: 90,775 vs 2,026 tokens, 44.8x — the cheap rung leads)
 - [ ] Measure the extraction-quality gap between rungs on the same lead, rather than assuming
       provider-side search wins
-- [ ] Route research through the grounding interface and give the chain a non-Groq rung
-- [ ] Vitest: rung selection, missing-key skip, citation normalisation, and no billable path
-- [ ] Surface the rungs and their measured cost in the AI Providers UI
+- [x] Route research through the grounding interface and give the chain a non-Groq rung
+      (Tavily retrieval is the non-Groq half; the reader is still Groq, so token depth beyond
+      Groq's org-wide TPD remains unsolved — tracked by the BYO-key item in Feature 32)
+- [x] Vitest: rung selection, missing-key skip, citation normalisation, and no billable path
+- [x] Surface the rungs and their measured cost in the AI Providers UI
 - [ ] Verify from the published site that free providers are not blocking Cloud Run data-centre IPs
 
 ## Feature 32 — measure before scaling search infrastructure
@@ -695,3 +707,164 @@ which pinned them to the expensive rung and left them invisible to `grounding_us
 - [ ] Open question the measurement raised: the 8B answer omitted the source *disagreement* that the
       70B reader flagged (one registry listing an extra director). `looksUsable` cannot catch that,
       so decide whether enrichment should demand conflict reporting or accept the flattening.
+
+## Bug: one dead API key aborted the whole routing chain (03 Aug 2026)
+
+Found while trying to close the blocked end-to-end extraction item, not by review. OpenRouter began
+returning `401 {"message":"User not found."}` for a key that worked earlier the same day. `invokeAI`
+classified 401 under "4xx means our request is malformed, so surface it rather than repeating it
+elsewhere" — right for a bad schema or unknown model id, wrong for a credential failure, which is
+provider-local. Net effect: a dead key on the fourth rung killed extraction while Groq, the first
+rung, was healthy. That is precisely the single-provider dependency this layer was built to remove.
+
+- [x] Split credential rejection (401/403) from malformed-request 4xx and fail over on the former
+- [x] Park a credential-rejected rung for an hour so a bulk run does not re-pay the round trip per lead
+- [x] Vitest: 401 walks to the next rung; 400 still aborts after exactly one call; all-401 reports
+      every rung's reason (server/aiRouter.credentials.test.ts)
+- [ ] Re-run the end-to-end verified extraction now that the chain survives the dead OpenRouter key
+
+## Bug: `max_tokens` larger than a model's TPM is rejected outright (03 Aug 2026)
+
+Surfaced by the same end-to-end attempt. Every JSON pass sends `max_tokens: 32768` (`JSON_MAX_TOKENS`,
+raised earlier to stop truncated JSON). Groq counts *requested* tokens against the per-minute ceiling
+before running anything, so on `llama-3.3-70b-versatile` (TPM 12,000) the request never executes:
+
+> HTTP 413 — Request too large ... on tokens per minute (TPM): Limit 12000, Requested 32805
+
+So the ceiling that was meant to prevent truncation makes the most faithful model unreachable for
+exactly the JSON work it leads the chain for. The registry already knows every model's `tpm`, so the
+cap should be derived per-route rather than being one global constant.
+
+- [ ] Clamp `max_tokens` per route to what the model's TPM can actually admit, leaving prompt headroom
+- [ ] Treat 413 "request too large" as a rung failure that fails over, not a fatal malformed request
+- [ ] Vitest: the clamp derives from the registry, and a 413 walks the chain
+
+Also measured, no code change: both Groq strict-schema models are at their 200k **daily** token
+ceiling (`gpt-oss-120b` used 199,325/200,000; `gpt-oss-20b` 199,828/200,000; resets in ~3h51m). This
+is genuine upstream exhaustion, distinct from the local throttle ledger — confirmed by probing Groq
+directly (scripts/groq-limits-probe.ts) rather than trusting the router's own "rate limited" label.
+
+## The OpenRouter key is dead at the account level, not the model level (03 Aug 2026)
+
+`GET /api/v1/key` and `GET /api/v1/credits` both return `401 {"message":"User not found."}` for the
+configured `sk-or-v1-f4c…` key, so the failure is not slug-specific and not caused by the routing
+change. "User not found" (rather than "invalid API key") is what OpenRouter returns when the account
+behind the key no longer resolves — typically a deleted key or a removed account.
+
+- [x] Establish the scope: account-level, affecting every OpenRouter rung equally
+- [x] Make the chain survive it (see the credential-rejection failover above)
+- [ ] HANDED TO USER: if OpenRouter depth is still wanted, issue a fresh key at
+      openrouter.ai/keys and I will swap it in. The pipeline runs without it — Groq leads every chain
+      and OpenRouter only ever served as last-resort depth — so this is optional, not blocking.
+
+## Bug: a day-long Groq exhaustion is treated as a 60-second blip (03 Aug 2026)
+
+Isolated while retrying the end-to-end extraction. Groq reports daily-token exhaustion as
+`429 ... on tokens per day (TPD): Limit 200000, Used 199325 ... try again in 3h51m35s`. Two separate
+mistakes then compound:
+
+1. `isQuotaExhausted` looks for `usage exhausted|insufficient|quota|credit`; Groq's TPD message
+   contains none of those words (verified against the real body), so a day-long outage is classified
+   as an ordinary rate limit.
+2. ~~`parseRetryAfterMs` misreads the unit~~ — **disproved by measurement.** Two 429s were provoked
+   deliberately: an RPM burst returned header `2` with message "try again in 2s", and the TPD case
+   returned header `14139` against a stated `3h55m38s` (= 14,138s). The header is in **seconds** and
+   `parseRetryAfterMs` is correct. Recording this because the ms hypothesis was plausible from the
+   TPD case alone; the cheap RPM burst is what settled it.
+
+Net effect of the one real bug: because Groq *does* send an accurate `retry-after`, the cooldown
+length happens to come out right (~3.9h) even under the wrong label. The damage is the label itself —
+the operator-facing reason reads "rate limited", which is what made the earlier extraction failure
+look transient when it had hours left to run. Had Groq omitted the header, the `?? 60_000` default
+would have turned a day-long outage into a 60-second one.
+
+- [x] Classify daily-token exhaustion as quota, not as a rate limit — `isDailyTokenExhaustion` keys
+      off the TPD dimension in the body and reports "daily token quota exhausted"
+- [x] Fallback cooldown fits the class — `DAILY_EXHAUSTION_FALLBACK_MS` (1h) replaces the 60s default
+      when a TPD 429 arrives without `retry-after`
+- [x] Vitest in `server/aiRouter.dailyQuota.test.ts`, using the verbatim TPD and RPM bodies.
+      Mutation-checked: neutering the classifier fails 2 of 3 ("expected 'rate limited' to match
+      /quota/i", "expected 60000 to be greater than 600000"), so the tests pin the real behaviour.
+
+## Bug: `tsconfig` excludes test files, so a dead import silently disabled a reset (03 Aug 2026)
+
+Found while writing the TPD tests. `server/aiRouter.credentials.test.ts` imports `resetThrottle` from
+`./aiThrottle`, but the module only exports `__resetThrottle`. The import therefore resolves to
+`undefined`, and the call site is written `resetThrottle?.()` — so the optional-call guard turns a
+broken import into a silent no-op. That test has been passing without ever clearing throttle state.
+
+It was invisible because `tsconfig.json` sets `"exclude": [..., "**/*.test.ts"]`: the type checker
+never looks at the specs that assert this codebase's behaviour. Any test can reference a
+non-existent export, mistype a mock, or drift from a renamed signature and still report green.
+
+- [x] Fixed the dead import and dropped the `?.()` guard that masked it; that spec now really does
+      clear throttle state between cases (still passes, 3/3)
+- [x] Brought `*.test.ts` under type checking via `tsconfig.tests.json`, which sets the `target`/`module`
+      that Vitest actually transpiles specs with — that alone cleared the 6 config-only errors without
+      touching a line of test logic. Folded into `pnpm check` as `tsc --noEmit && tsc -p tsconfig.tests.json
+      --noEmit`, with `check:app` / `check:tests` available separately. Spec drift now fails the same
+      command as app drift, so this class of silent rot cannot come back.
+- [x] Fixed all genuine drift the check exposed (12 errors across 5 spec files), each against the real
+      production type rather than silenced with a cast:
+      `GroundedAnswer.provider` typed as `ProviderId` not `string`; `VerifiedEmail.confidence` and the
+      summary's `confirmedMailboxes` / `domainOnlyEmails` restored; `templateKey` typed from the Drizzle
+      enum via `InferSelectModel`; the `makeRequest` stub widened to the real `Record<string, unknown>`;
+      and `createProductMock` declared with the argument it actually receives, which removed the
+      type-level fiction that let `mock.calls[0][0]` index an empty tuple.
+- [x] Whole suite re-run against the type-checked specs: `pnpm check` clean, 665 tests / 56 files passing.
+
+### The drift hid a real production bug: `outputSchema` is flat, not nested
+
+This is the payoff for type-checking the specs, and it is worth more than the 14 errors cost.
+
+`server/_core/llm.ts` defines the contract:
+
+```ts
+type JsonSchema   = { name: string; schema: Record<string, unknown>; strict?: boolean };
+type OutputSchema = JsonSchema;                                    // FLAT
+type ResponseFormat = { type: "json_schema"; json_schema: JsonSchema };  // NESTED
+```
+
+So `outputSchema` carries `{ name, schema, strict }` directly, while only `responseFormat` wraps it
+under `json_schema`. Three places in `aiRouter.ts` assume both are nested:
+
+| Line | Code | Consequence when a caller uses `outputSchema` |
+|---|---|---|
+| 148 | `requiredSchemaKeys`: `if (!("json_schema" in rf)) return []` | Returns no required keys, so the post-flight "did the rung answer in the requested shape?" check silently passes anything |
+| 211 | `requiresStrictSchema`: reads `os.json_schema?.strict` | `strict: true` is invisible, so a schema-incapable rung is considered eligible for strict work |
+| 324 | `adaptRequest`: `body.response_format = rf` | Sends a flat `{name, schema, strict}` as `response_format`, which is not the shape the OpenAI-compatible API accepts |
+
+The three compound in the worst direction: a caller passing `outputSchema` gets strict-schema
+enforcement dropped *and* a malformed request body. `aiRouter.test.ts` "detects strict schemas passed
+via the outputSchema alias" passes only because it feeds the nested shape the type forbids — the spec
+was pinning the bug rather than the contract.
+
+No production caller uses `outputSchema` today (all go through `responseFormat`), so this is latent
+rather than live — but it is a trap primed for the next caller.
+
+- [x] Handle both flat `OutputSchema` and nested `ResponseFormat` at all three sites, via a single
+      `jsonSchemaOf` normaliser; `adaptRequest` now wraps a flat schema before putting it on the wire
+- [ ] Correct `aiRouter.test.ts` to feed the flat shape the type actually mandates
+- [x] Vitest in `server/aiRouter.outputSchema.test.ts` — wire shape, capability gating, and
+      required-key enforcement. Mutation-checked: making the normaliser ignore the flat form fails 2
+      of 3 (dials the schema-incapable rung; accepts a response missing a required key)
+
+### What type-checking the specs exposes (measured, not estimated)
+
+Ran against a throwaway `tsconfig.withtests.json` so the build config stayed untouched. 20 errors,
+and they split into two groups with very different value:
+
+**Genuine drift — the spec asserts a shape the code no longer has (worth fixing):**
+- `verifiedExtractRouter.test.ts`: builds `VerifiedEmail` literals missing the required `confidence`
+  field, and a summary object missing `confirmedMailboxes` / `domainOnlyEmails`. The production type
+  gained fields and this spec never followed.
+- `perProductSentiment.test.ts`: passes a bare `string` where Drizzle expects the `templateKey` enum.
+- `productOptionalFields.test.ts`: indexes `[0]` of an empty tuple and casts `undefined` to a record.
+- `multiQueryDiscovery.test.ts`: mock signature narrower than the real `dataApi` helper
+  (`Record<string, string>` vs `Record<string, unknown>`).
+
+**Config-only noise — nothing to do with correctness:**
+- `researchCache.test.ts`, `templateEngine.test.ts`: `Set`/regex iteration needs a newer `target`.
+- `webGrounding.test.ts`: top-level `await` needs a newer `module`.
+  These pass under Vitest because esbuild transpiles with different settings than `tsc` uses here, so
+  including specs also means giving them a `target`/`module` that matches how they actually run.

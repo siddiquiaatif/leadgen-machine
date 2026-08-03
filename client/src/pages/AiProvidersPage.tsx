@@ -366,6 +366,23 @@ export default function AiProvidersPage() {
                     no training on data
                   </Badge>
                 ) : null}
+                {provider.search?.billed ? (
+                  <Badge
+                    variant="destructive"
+                    className="font-mono-label text-[9px]"
+                    title="Web search on this provider is billed separately from tokens, even on free models. Research routes skip it unless spending is explicitly permitted."
+                  >
+                    <AlertTriangle className="h-3 w-3 mr-1" />
+                    search billed
+                    {typeof provider.search.approxCostUsd === "number"
+                      ? ` ~$${provider.search.approxCostUsd.toFixed(3)}/call`
+                      : ""}
+                  </Badge>
+                ) : provider.search ? (
+                  <Badge variant="secondary" className="font-mono-label text-[9px]">
+                    search included
+                  </Badge>
+                ) : null}
               </div>
 
               {provider.notes ? (

@@ -77,26 +77,106 @@ const isQuotaExhausted = (status: number, body: string): boolean =>
 
 const isRateLimited = (status: number) => status === 429;
 
+/**
+ * A 429 that means "you are done for the day", not "you are going too fast".
+ *
+ * Groq expresses both with the same status and the same `rate_limit_exceeded`
+ * code; only the limit *dimension* in the message distinguishes them. Measured
+ * 2026-08-03 against the real API:
+ *   RPM: "... on requests per minute (RPM): Limit 30, Used 30 ... try again in 2s"
+ *   TPD: "... on tokens per day (TPD): Limit 200000, Used 199325 ... in 3h51m35s"
+ * The existing quota regex (`quota|credit|insufficient`) matches neither, so a
+ * day-long exhaustion was reported to the operator as a transient rate limit —
+ * which is exactly the wrong thing to read when deciding whether to re-run.
+ */
+const isDailyTokenExhaustion = (status: number, body: string): boolean =>
+  status === 429 && /tokens per day|\bTPD\b/i.test(body);
+
+/**
+ * Fallback cooldown when a daily-exhaustion 429 carries no `retry-after`.
+ * An hour is deliberately coarse: it is long enough that a bulk run stops paying
+ * round-trips to rediscover the same wall, and short enough that the model is
+ * re-tried well before a genuine midnight reset would have freed it.
+ */
+const DAILY_EXHAUSTION_FALLBACK_MS = 60 * 60_000;
+
 const isRetryableUpstream = (status: number) =>
   status === 408 || status === 409 || status >= 500;
+
+/**
+ * A rejection of *this provider's credentials*, not of the request.
+ *
+ * The distinction matters because the two 4xx families need opposite handling.
+ * A malformed request (400 bad schema, 404 unknown model) will fail identically
+ * everywhere, so retrying elsewhere just multiplies the same error — surface it.
+ * A dead or unrecognised key is provider-local: every other rung may be fine.
+ *
+ * Observed 2026-08-03: OpenRouter began returning `401 {"message":"User not
+ * found."}` for a previously working key. Because 401 fell into the
+ * "our fault, surface it" branch, it aborted the entire chain — so a dead key on
+ * the FOURTH rung took down extraction even though Groq was healthy and first.
+ * That is exactly the single-provider dependency this layer exists to remove.
+ */
+const isCredentialRejection = (status: number) =>
+  status === 401 || status === 403;
+
+/**
+ * Share of a model's per-minute token budget that may be reserved for output.
+ * The remainder is left for the prompt, which is billed against the same TPM
+ * window. 0.6 was chosen against the observed extraction shape, where research
+ * notes dominate the prompt and the JSON answer is far smaller than the ceiling.
+ */
+const TPM_OUTPUT_SHARE = 0.6;
+
+/**
+ * "Request too large" — the request exceeded a per-request or per-minute size
+ * limit. Unlike a 400, this is a property of this model's budget rather than of
+ * the request's correctness, so a roomier rung may well accept it.
+ */
+const isRequestTooLarge = (status: number) => status === 413;
 
 /**
  * Names of the top-level keys a strict schema requires, if the request carries
  * one. Used to check that a rung actually answered in the requested shape.
  */
 const requiredSchemaKeys = (params: AiRequest): string[] => {
-  const rf =
-    params.responseFormat ??
-    params.response_format ??
-    params.outputSchema ??
-    params.output_schema;
-  if (!rf || typeof rf !== "object" || !("json_schema" in rf)) return [];
-  const schema = (rf as {
-    json_schema?: { strict?: boolean; schema?: { required?: unknown } };
-  }).json_schema;
+  const schema = jsonSchemaOf(params);
   if (!schema?.strict) return [];
-  const required = schema.schema?.required;
+  const required = (schema.schema as { required?: unknown } | undefined)
+    ?.required;
   return Array.isArray(required) ? required.map(String) : [];
+};
+
+/**
+ * Pull the JsonSchema out of a request regardless of which field carried it.
+ *
+ * `server/_core/llm.ts` gives the two fields DIFFERENT shapes, which is the whole
+ * reason this helper exists:
+ *   responseFormat: { type: "json_schema", json_schema: { name, schema, strict } }
+ *   outputSchema:   { name, schema, strict }          ← flat, no wrapper
+ * Three call sites previously assumed the nested form for both, so a caller using
+ * `outputSchema` had its `strict: true` ignored (capability gating skipped) and a
+ * flat object serialised into `response_format` (rejected by the API).
+ */
+type NormalisedSchema = {
+  name?: string;
+  schema?: unknown;
+  strict?: boolean;
+};
+
+const jsonSchemaOf = (params: AiRequest): NormalisedSchema | undefined => {
+  const nested = params.responseFormat ?? params.response_format;
+  if (nested && typeof nested === "object" && "json_schema" in nested) {
+    return (nested as { json_schema?: NormalisedSchema }).json_schema;
+  }
+  const flat = params.outputSchema ?? params.output_schema;
+  if (!flat || typeof flat !== "object") return undefined;
+  // Tolerate a nested object here too: callers have written it both ways, and
+  // silently ignoring one of them is what caused the original bug.
+  if ("json_schema" in flat) {
+    return (flat as { json_schema?: NormalisedSchema }).json_schema;
+  }
+  return flat as NormalisedSchema;
 };
 
 /**
@@ -148,17 +228,7 @@ const parseRetryAfterMs = (value: string | null): number | undefined => {
  * produce data that fails validation or, worse, silently mis-shapes fields.
  */
 const requiresStrictSchema = (params: AiRequest): boolean => {
-  const rf = params.responseFormat ?? params.response_format;
-  if (rf && typeof rf === "object" && "json_schema" in rf) {
-    const schema = (rf as { json_schema?: { strict?: boolean } }).json_schema;
-    if (schema?.strict) return true;
-  }
-  const os = params.outputSchema ?? params.output_schema;
-  if (os && typeof os === "object" && "json_schema" in os) {
-    const schema = (os as { json_schema?: { strict?: boolean } }).json_schema;
-    if (schema?.strict) return true;
-  }
-  return false;
+  return jsonSchemaOf(params)?.strict === true;
 };
 
 /**
@@ -204,6 +274,21 @@ export const adaptRequest = (
   }
 
   const adapted: InvokeParams = { ...rest, model: model.id };
+
+  // Groq (and other TPM-limited providers) count the tokens a request *asks for*
+  // against the per-minute ceiling before generating anything, so an oversized
+  // `max_tokens` is rejected outright rather than merely capped:
+  //   HTTP 413 — Request too large ... on tokens per minute (TPM):
+  //   Limit 12000, Requested 32805
+  // Every JSON pass sends JSON_MAX_TOKENS (32768) to avoid truncated JSON, which
+  // made the most faithful model unreachable for exactly the JSON work it leads
+  // the chain for. The registry knows each model's TPM, so derive the ceiling per
+  // route rather than trusting one global constant. Prompt tokens are billed
+  // against the same window, hence the reserve.
+  if (model.tpm !== undefined && typeof adapted.max_tokens === "number") {
+    const admissible = Math.max(1024, Math.floor(model.tpm * TPM_OUTPUT_SHARE));
+    if (adapted.max_tokens > admissible) adapted.max_tokens = admissible;
+  }
 
   // Callers ask for the *capability*; the adapter expresses it in whatever shape
   // the destination understands — a non-function tool entry on Groq/Manus, or a
@@ -251,8 +336,19 @@ const callOpenAiCompatible = async (
   if (tc) body.tool_choice = tc;
   const mt = max_tokens ?? maxTokens;
   if (typeof mt === "number") body.max_completion_tokens = mt;
-  const rf = responseFormat ?? response_format ?? outputSchema ?? output_schema;
-  if (rf) body.response_format = rf;
+  // `response_format` on the wire is always the nested form. A flat
+  // `outputSchema` ({name, schema, strict}) must be wrapped rather than passed
+  // through, or the provider receives a shape it does not recognise.
+  const nestedRf = responseFormat ?? response_format;
+  const flatRf = outputSchema ?? output_schema;
+  if (nestedRf) {
+    body.response_format = nestedRf;
+  } else if (flatRf && typeof flatRf === "object") {
+    body.response_format =
+      "json_schema" in flatRf
+        ? flatRf
+        : { type: "json_schema", json_schema: flatRf };
+  }
   if (reasoning) body.reasoning = reasoning;
   if (thinking) body.thinking = thinking;
 
@@ -374,8 +470,25 @@ export async function invokeAI(params: AiRequest): Promise<AiResponse> {
         // Quota does not recover on retry; park the provider for a while so
         // subsequent leads skip it immediately.
         markUnavailable(key, "quota exhausted", retryAfterMs ?? 15 * 60_000);
+      } else if (status !== undefined && isDailyTokenExhaustion(status, body)) {
+        // Same shape as a rate limit, opposite meaning: nothing frees up until
+        // the daily window rolls over. Groq does send an accurate `retry-after`
+        // here, but the fallback must not assume it — a minute-scale default
+        // would have the router re-offer an exhausted model all day.
+        markUnavailable(
+          key,
+          "daily token quota exhausted",
+          retryAfterMs ?? DAILY_EXHAUSTION_FALLBACK_MS
+        );
       } else if (status !== undefined && isRateLimited(status)) {
         markUnavailable(key, "rate limited", retryAfterMs ?? 60_000);
+      } else if (status !== undefined && isCredentialRejection(status)) {
+        // Park it: a bad key stays bad, and every later lead in a bulk run would
+        // otherwise pay the same round-trip to rediscover that.
+        markUnavailable(key, "credentials rejected", 60 * 60_000);
+      } else if (status !== undefined && isRequestTooLarge(status)) {
+        // Deliberately not parked: this rung stays viable for smaller requests,
+        // so only this attempt fails over.
       } else if (status !== undefined && !isRetryableUpstream(status)) {
         // 4xx that is our fault (bad schema, bad model id). Failing over would
         // just repeat the same mistake elsewhere, so surface it.
@@ -415,6 +528,19 @@ export const providerHealth = () =>
       freeWithoutCard: provider.freeWithoutCard,
       trainsOnData: provider.trainsOnData,
       notes: provider.notes,
+      // Search billing is a property of the provider's search *mechanism*, not of
+      // the model's price, so the UI cannot infer it from `freeWithoutCard`.
+      // OpenRouter's `:free` slugs plus the `web` plugin are exactly the case
+      // where a free model still charges, so it is surfaced explicitly.
+      search: provider.webSearch
+        ? {
+            billed: provider.webSearch.billed === true,
+            approxCostUsd:
+              provider.webSearch.kind === "plugin"
+                ? provider.webSearch.approxCostUsd
+                : undefined,
+          }
+        : null,
       models: provider.models.map(m => ({
         id: m.id,
         label: m.label,

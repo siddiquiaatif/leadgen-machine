@@ -6,11 +6,16 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
  * that understands the where-conditions used by getTemplateForUser/listTemplatesForUser.
  */
 
+import type { InferSelectModel } from "drizzle-orm";
+import { emailTemplates as emailTemplatesTable } from "../drizzle/schema";
+
 type Row = {
   id: number;
   userId: number;
   productId: number | null;
-  templateKey: string;
+  // Mirrors the schema enum instead of a loose `string`: the column is an enum, so
+  // widening it here lets fixtures use keys the real table would reject.
+  templateKey: InferSelectModel<typeof emailTemplatesTable>["templateKey"];
   subject: string | null;
   body: string;
   name: string | null;

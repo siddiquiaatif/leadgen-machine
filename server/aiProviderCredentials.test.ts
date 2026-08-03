@@ -15,6 +15,31 @@ import { invokeAI } from "./aiRouter";
 const canRun = (id: ProviderId) => Boolean(apiKeyFor(id));
 
 /**
+ * A key can be *present but repudiated by the provider*, which is different from
+ * absent and different again from a broken slug.
+ *
+ * Observed 2026-08-03: the configured OpenRouter key began returning
+ * `401 {"message":"User not found."}` — and not just for chat completions.
+ * `GET /api/v1/key` and `GET /api/v1/credits` return the same thing, so the
+ * account behind the key no longer resolves at all. Per-slug assertions cannot
+ * say anything useful in that state: they would report three separate slug
+ * failures for one account-level cause, which is how this file spent a while
+ * looking like a code regression.
+ *
+ * So the account is probed once, and the per-slug cases only run when it answers.
+ */
+const accountReachable = async (): Promise<
+  { ok: true } | { ok: false; status: number; body: string }
+> => {
+  const provider = getProvider("openrouter")!;
+  const res = await fetch(`${provider.baseUrl.replace(/\/v1$/, "")}/v1/key`, {
+    headers: { authorization: `Bearer ${apiKeyFor("openrouter")}` },
+  });
+  if (res.ok) return { ok: true };
+  return { ok: false, status: res.status, body: (await res.text()).slice(0, 200) };
+};
+
+/**
  * `max_tokens` has to be generous here. Reasoning models (gpt-oss, Nemotron)
  * spend the budget on hidden reasoning tokens first, so a tight cap returns
  * `finish_reason: "length"` with `content: null` — indistinguishable from a
@@ -61,10 +86,37 @@ describe("provider credentials (live)", () => {
   // started returning 404 "unavailable for free"), and a dead slug in the registry
   // is a fallback that silently never fires.
   const openrouterModels = getProvider("openrouter")?.models ?? [];
+
+  it.runIf(canRun("openrouter"))(
+    "OpenRouter account behind the key still resolves",
+    async () => {
+      const state = await accountReachable();
+      if (!state.ok && state.status === 401) {
+        // Not an assertion failure: nothing in this repository can make a
+        // repudiated account resolve. The routing layer's job is to survive it,
+        // which server/aiRouter.credentials.test.ts pins offline.
+        console.warn(
+          `[skip] OpenRouter key is present but the account does not resolve ` +
+            `(${state.status} ${state.body}). Issue a fresh key at ` +
+            `https://openrouter.ai/keys to restore this depth. Every OpenRouter ` +
+            `rung is unavailable until then; Groq leads all chains regardless.`
+        );
+        return;
+      }
+      expect(state.ok).toBe(true);
+    },
+    30_000
+  );
+
   for (const model of openrouterModels) {
     it.runIf(canRun("openrouter"))(
       `reaches OpenRouter free slug ${model.id}`,
       async () => {
+        const state = await accountReachable();
+        if (!state.ok && state.status === 401) {
+          console.warn(`[skip] ${model.id}: OpenRouter account does not resolve`);
+          return;
+        }
         const result = await ping("openrouter", model.id);
         expect(result.servedBy.provider).toBe("openrouter");
         expect(String(result.choices[0]?.message?.content ?? "")).not.toBe("");
