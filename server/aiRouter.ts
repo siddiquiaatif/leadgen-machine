@@ -36,6 +36,7 @@ import {
   checkAvailability,
   describeState,
   markUnavailable,
+  recordTokens,
 } from "./aiThrottle";
 import { currentRoutes } from "./aiRoutePreferences";
 
@@ -43,6 +44,17 @@ export type AiRequest = Omit<InvokeParams, "model"> & {
   task: AiTask;
   /** Ask the provider to search the web. Honoured only where supported. */
   webSearch?: boolean;
+  /**
+   * Permit routing to a provider whose web search costs money.
+   *
+   * Defaults to false, and deliberately so. OpenRouter's search plugin bills
+   * ~$0.005/call even on `:free` models, and the rung would be reached exactly
+   * when the free providers are exhausted — i.e. during a bulk run, repeatedly,
+   * with nobody watching. Spending has to be asked for explicitly; the failure
+   * mode of forgetting this flag is a failed research pass, which is visible and
+   * recoverable, rather than a quiet bill.
+   */
+  allowPaidWebSearch?: boolean;
   /** Override the routing chain, mainly for tests and the "test provider" button. */
   routes?: Route[];
 };
@@ -110,6 +122,7 @@ export const adaptRequest = (
   const {
     task: _task,
     webSearch,
+    allowPaidWebSearch: _allowPaid,
     routes: _routes,
     ...rest
   } = params;
@@ -117,17 +130,42 @@ export const adaptRequest = (
   if (requiresStrictSchema(params) && !model.capabilities.strictSchema) {
     return null;
   }
-  if (webSearch && !model.capabilities.webSearch) {
+  // A model that claims web search is still unusable for it if the provider
+  // never told us how to ask — sending a guess is a hard 400, so treat a missing
+  // strategy as "cannot search" and let the chain fail over.
+  if (webSearch && (!model.capabilities.webSearch || !provider.webSearch)) {
+    return null;
+  }
+
+  // Billed search is opt-in. Skipping the candidate (rather than quietly
+  // dropping the search and answering from memory) matters: an unsourced answer
+  // that looks sourced is the exact failure this layer exists to prevent, so the
+  // chain should fail over to a free searcher or fail loudly.
+  if (
+    webSearch &&
+    provider.webSearch?.billed === true &&
+    params.allowPaidWebSearch !== true
+  ) {
     return null;
   }
 
   const adapted: InvokeParams = { ...rest, model: model.id };
 
-  // The pipeline's search tool is a non-function tool shape that only some
-  // providers understand, so it is attached here rather than by callers.
-  if (webSearch && model.capabilities.webSearch) {
-    const existing = Array.isArray(rest.tools) ? rest.tools : [];
-    adapted.tools = [...existing, { type: "web_search" } as never];
+  // Callers ask for the *capability*; the adapter expresses it in whatever shape
+  // the destination understands — a non-function tool entry on Groq/Manus, or a
+  // plugin block on OpenRouter.
+  if (webSearch && model.capabilities.webSearch && provider.webSearch) {
+    const strategy = provider.webSearch;
+    if (strategy.kind === "tool") {
+      const existing = Array.isArray(rest.tools) ? rest.tools : [];
+      adapted.tools = [...existing, { type: strategy.toolType } as never];
+    } else {
+      (adapted as Record<string, unknown>).plugins = [
+        strategy.maxResults === undefined
+          ? { id: strategy.pluginId }
+          : { id: strategy.pluginId, max_results: strategy.maxResults },
+      ];
+    }
   }
 
   return adapted;
@@ -142,12 +180,19 @@ const callOpenAiCompatible = async (
   if (!key) throw new Error(`${provider.label}: no API key configured`);
 
   const { messages, model, tools, tool_choice, toolChoice, maxTokens, max_tokens, responseFormat, response_format, outputSchema, output_schema, reasoning, thinking } = params;
+  // Provider-specific extras (currently OpenRouter's `plugins`) are set by
+  // adaptRequest and are not part of InvokeParams. They must be forwarded
+  // explicitly: this body is built from an allow-list, so anything unlisted is
+  // dropped silently — which previously meant the web plugin was never sent and
+  // the model answered from memory instead of searching.
+  const plugins = (params as Record<string, unknown>).plugins;
 
   const body: Record<string, unknown> = {
     model,
     messages: messages as Message[],
   };
   if (tools && tools.length > 0) body.tools = tools;
+  if (Array.isArray(plugins) && plugins.length > 0) body.plugins = plugins;
   const tc = tool_choice ?? toolChoice;
   if (tc) body.tool_choice = tc;
   const mt = max_tokens ?? maxTokens;
@@ -235,7 +280,7 @@ export async function invokeAI(params: AiRequest): Promise<AiResponse> {
     }
 
     const key = throttleKey(route);
-    const limits = { rpm: model.rpm, rpd: model.rpd };
+    const limits = { rpm: model.rpm, rpd: model.rpd, tpd: model.tpd };
     const availability = checkAvailability(key, limits);
     if (!availability.ok) {
       attempts.push({ route, error: availability.reason });
@@ -248,6 +293,11 @@ export async function invokeAI(params: AiRequest): Promise<AiResponse> {
         route.provider === "manus"
           ? await invokeLLM(adapted)
           : await callOpenAiCompatible(provider, adapted);
+      // Bill the local ledger with the provider's own figure so the next
+      // pre-flight check knows how much daily budget is actually left.
+      const spent = (result as { usage?: { total_tokens?: number } })?.usage
+        ?.total_tokens;
+      if (typeof spent === "number") recordTokens(key, spent);
       return { ...result, servedBy: route, attempts };
     } catch (error) {
       const status = statusOf(error);
@@ -310,7 +360,7 @@ export const providerHealth = () =>
         tpd: m.tpd,
         hallucinationRate: m.hallucinationRate,
         notes: m.notes,
-        usage: describeState(`${id}:${m.id}`, { rpm: m.rpm, rpd: m.rpd }),
+        usage: describeState(`${id}:${m.id}`, { rpm: m.rpm, rpd: m.rpd, tpd: m.tpd }),
       })),
     };
   });

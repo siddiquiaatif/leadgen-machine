@@ -581,4 +581,54 @@ selectable models (free tiers first), with capability-aware routing and automati
       for free"). Queried the live model list, smoke-tested the candidates, and replaced it with three
       confirmed free slugs — gpt-oss-20b:free, nemotron-3-super-120b:free, gemma-4-26b:free — all of which
       advertise structured outputs, unlike the dead Llama entry
+- [x] CORRECTED: web search is not portable across providers. Groq rejects `{type:"web_search"}` with a
+      400 and needs `{type:"browser_search"}`; OpenRouter uses `plugins:[{id:"web"}]`. Replaced the
+      single boolean capability with a per-provider `webSearch` strategy, verified by direct probe
+- [x] BUG: `callOpenAiCompatible` built its request body from an allow-list and silently dropped the
+      `plugins` block, so OpenRouter answered from memory instead of searching — it invented a founder.
+      Plugins are now forwarded
+- [x] BUG: reasoning models return `content: null` with the text in `message.reasoning`, which read as
+      "no research data". Added a reasoning-aware message reader and routed all free-text call sites
+      through it
+- [x] Token-per-day accounting in the throttle: Groq's 200k TPD (not its request count) is the binding
+      limit, and it was reached during testing. The router now bills a local ledger from each response's
+      `usage.total_tokens` and fails over before entering a reserve, instead of crashing into the cap
+- [ ] BUG (found by user from the OpenRouter dashboard): OpenRouter's `web` plugin is billed ~$0.005/call
+      even on `:free` slugs, so the OpenRouter research rung silently spent real money against a zero
+      balance. Isolated with a controlled pair — same slug and prompt, plugin off = $0.000, plugin on =
+      $0.005. Remove OpenRouter from every chain that requires web search
+- [ ] Add a `billsForWebSearch` flag to the registry and make the router refuse to attach a billable
+      search mechanism unless the caller explicitly opts in, so this cannot recur silently
+- [ ] Surface the paid-search distinction in the AI Providers UI so a route's cost is visible before it
+      is selected
+- [ ] Tests: assert no research route bills for search, and that the router omits the plugin rather than
+      paying when the only remaining search-capable provider is a billing one
+- [x] Report the real provider errors when research cannot run, instead of "no research data available.
+      Run Find Contact Info first" — that message blamed operator error for what was actually every
+      provider being quota-exhausted, and downstream code then crashed on undefined
+
+## Feature 31 — web grounding as an interface (Tavily rung)
+
+Context: Groq's TPD is ORGANISATION-wide, so a second Groq model adds no headroom against a token cap.
+Depth has to come from a different provider. OpenRouter's search is billed, so the free-search rung is
+Tavily (1,000 credits/month, no card). Per the user's design note, the two rungs are NOT the same
+operation and must not be modelled as one: Groq searches server-side inside its inference loop, while
+Tavily is retrieve-then-prompt. The shared interface is "answer this query with web grounding"; each
+rung fulfils it its own way.
+
+- [ ] `server/webGrounding.ts`: a `groundedAnswer(query)` interface with two implementations —
+      provider-side passthrough (Groq `browser_search`) and retrieve-then-prompt (Tavily fetch, stuff
+      results into the prompt, call a free non-search model)
+- [ ] Tavily client reading `TAVILY_API_KEY` from env, with an explicit missing-key error so the rung
+      reports why it was skipped rather than failing opaquely
+- [ ] Return citations from both rungs in one shape, so extraction sees sources regardless of which
+      rung served the answer
+- [ ] Instrument tokens per rung. Hypothesis worth testing rather than assuming: Groq's iterative
+      search loop re-feeds results through the model each cycle, so a single stuffed Tavily prompt may
+      be CHEAPER — which would make it a better default tier than a last-resort backstop
+- [ ] Measure the extraction-quality gap between rungs on the same lead, rather than assuming
+      provider-side search wins
+- [ ] Route research through the grounding interface and give the chain a non-Groq rung
+- [ ] Vitest: rung selection, missing-key skip, citation normalisation, and no billable path
+- [ ] Surface the rungs and their measured cost in the AI Providers UI
 - [ ] Verify from the published site that free providers are not blocking Cloud Run data-centre IPs

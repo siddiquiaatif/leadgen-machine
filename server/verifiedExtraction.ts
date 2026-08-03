@@ -1,10 +1,11 @@
 import { invokeAI } from "./aiRouter";
+import { groundedAnswer, type GroundedAnswer } from "./webGrounding";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
 import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
-import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
+import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
 
 /**
  * How many addresses to verify at once.
@@ -335,12 +336,8 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
   // Leadership-history research: who established the company, who runs it now.
   const researchStart = Date.now();
   const research = await Promise.allSettled([
-    invokeAI({
-      task: "research",
-      webSearch: true,
-      messages: [{
-        role: "user",
-        content: `Research the leadership history of the company below and determine two things precisely:
+    groundedAnswer(
+      `Research the leadership history of the company below and determine two things precisely:
 1. FOUNDER(S)/PROMOTER(S): who originally established/incorporated the company, and in which year.
 2. CURRENT DIRECTOR(S)/MANAGEMENT: who is in charge TODAY (active directors, managing director, CEO, proprietor, partners) with appointment year if available. Explicitly note anyone who has resigned or is no longer active — those must be excluded.
 If the founder is still the current director, say so explicitly.
@@ -357,31 +354,50 @@ Never report masked or partial contact values.
 
 ${identity}
 
-${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`,
-      }],
-    }),
-    invokeAI({
-      task: "research",
-      webSearch: true,
-      messages: [{
-        role: "user",
-        content: `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
+${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`
+    ),
+    groundedAnswer(
+      `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
 
 ${identity}
 
-${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
-      }],
-    }),
+${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`
+    ),
   ]);
   mark("research", researchStart);
 
-  const notes = research
-    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeAI>>> => r.status === "fulfilled")
-    .map(r => textContent(r.value.choices[0]?.message?.content).trim())
-    .filter(Boolean);
+  const grounded = research
+    .filter((r): r is PromiseFulfilledResult<GroundedAnswer> => r.status === "fulfilled")
+    .map(r => r.value);
+
+  // Append the rung's own citations to each note. Provider-side search embeds
+  // URLs in its prose already, but the Tavily rung keeps them in a separate
+  // field, so without this the distiller would see unsourced claims from one
+  // rung and sourced ones from the other.
+  const notes = grounded
+    .map(g =>
+      g.citations.length > 0
+        ? `${g.text}\n\nSources consulted:\n${g.citations
+            .map(c => `- ${c.title ? `${c.title} — ` : ""}${c.url}`)
+            .join("\n")}`
+        : g.text
+    )
+    .filter(n => n.trim());
 
   if (notes.length === 0 && !priorFindings) {
-    throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
+    // Name the actual cause. "Run Find Contact Info first" is a guess about
+    // operator error, and it sent us down the wrong path once already: the real
+    // reason was every AI provider being quota-exhausted, which no amount of
+    // re-running fixes. Surface the provider errors so the message distinguishes
+    // "nothing was found" from "nothing could be asked".
+    const reasons = research
+      .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+      .map(r => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+    throw new Error(
+      reasons.length > 0
+        ? `Verified extraction failed — research could not be performed. ${reasons[0]}`
+        : "Verified extraction failed — research returned no usable content. Run Find Contact Info first."
+    );
   }
 
   const distillStart = Date.now();

@@ -1,6 +1,6 @@
 import { invokeAI } from "./aiRouter";
 import type { Lead, Product } from "../drizzle/schema";
-import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
+import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
 
 function icpSummary(product: Product): string {
   return [
@@ -70,7 +70,7 @@ export async function generateProductDetails(productName: string, hints?: string
         },
       ],
     });
-    researchSummary = textContent(research.choices[0]?.message?.content).trim();
+    researchSummary = messageText(research.choices[0]?.message);
     foundOnWeb = researchSummary.toUpperCase().startsWith("FOUND");
   } catch {
     researchSummary = "";

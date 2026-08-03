@@ -19,6 +19,8 @@ type Window = { count: number; resetAt: number };
 type ProviderState = {
   minute: Window;
   day: Window;
+  /** Tokens consumed in the current day window (prompt + completion). */
+  tokensToday: number;
   /** Epoch ms until which we treat the provider as unavailable. */
   cooldownUntil: number;
   cooldownReason?: string;
@@ -43,20 +45,36 @@ const stateFor = (key: string): ProviderState => {
     s = {
       minute: freshWindow(now, MINUTE_MS),
       day: freshWindow(now, DAY_MS),
+      tokensToday: 0,
       cooldownUntil: 0,
       chain: Promise.resolve(),
     };
     state.set(key, s);
   }
   if (now >= s.minute.resetAt) s.minute = freshWindow(now, MINUTE_MS);
-  if (now >= s.day.resetAt) s.day = freshWindow(now, DAY_MS);
+  if (now >= s.day.resetAt) {
+    s.day = freshWindow(now, DAY_MS);
+    s.tokensToday = 0;
+  }
   return s;
 };
 
 const sleep = (ms: number) =>
   new Promise<void>(resolve => setTimeout(resolve, Math.max(0, ms)));
 
-export type Limits = { rpm?: number; rpd?: number };
+export type Limits = { rpm?: number; rpd?: number; tpd?: number };
+
+/**
+ * Headroom kept in reserve against the daily token ceiling.
+ *
+ * Token cost is only known *after* a call returns, so a provider sitting just
+ * under its limit will still overshoot on the next request. Groq rejected a
+ * request needing 1,084 tokens with 199,136 of 200,000 already spent — the
+ * request was refused outright, wasting a round trip and failing the task.
+ * Treating the provider as spent once the remaining budget is too small to fit
+ * a realistic call converts that hard failure into a clean, early failover.
+ */
+const TPD_RESERVE = 8_000;
 
 export type Availability =
   | { ok: true }
@@ -83,6 +101,13 @@ export const checkAvailability = (
     return {
       ok: false,
       reason: "daily request limit reached",
+      retryAfterMs: s.day.resetAt - now,
+    };
+  }
+  if (limits.tpd !== undefined && s.tokensToday >= limits.tpd - TPD_RESERVE) {
+    return {
+      ok: false,
+      reason: "daily token limit reached",
       retryAfterMs: s.day.resetAt - now,
     };
   }
@@ -136,6 +161,18 @@ export const markUnavailable = (
   s.cooldownReason = reason;
 };
 
+/**
+ * Record token spend reported by a completed call.
+ *
+ * Called with the provider's own `usage.total_tokens` so the local ledger
+ * tracks the same number the provider is metering, rather than an estimate.
+ */
+export const recordTokens = (key: string, totalTokens: number): void => {
+  if (!Number.isFinite(totalTokens) || totalTokens <= 0) return;
+  const s = stateFor(key);
+  s.tokensToday += totalTokens;
+};
+
 export const describeState = (key: string, limits: Limits) => {
   const s = stateFor(key);
   const now = Date.now();
@@ -145,8 +182,10 @@ export const describeState = (key: string, limits: Limits) => {
     cooldownMsRemaining: Math.max(0, s.cooldownUntil - now),
     requestsThisMinute: s.minute.count,
     requestsToday: s.day.count,
+    tokensToday: s.tokensToday,
     rpm: limits.rpm,
     rpd: limits.rpd,
+    tpd: limits.tpd,
   };
 };
 

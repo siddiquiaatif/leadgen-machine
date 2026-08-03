@@ -1,6 +1,6 @@
 import { invokeAI } from "./aiRouter";
 import type { Lead } from "../drizzle/schema";
-import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
+import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
 
 /* ---------- Validation: reject masked/partial/junk contact data ---------- */
 
@@ -164,7 +164,7 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
   let anyFound = false;
   for (const s of settled) {
     if (s.status !== "fulfilled") continue;
-    const text = textContent(s.value.choices[0]?.message?.content).trim();
+    const text = messageText(s.value.choices[0]?.message);
     if (text) {
       findings.push(text);
       if (text.toUpperCase().startsWith("FOUND")) anyFound = true;

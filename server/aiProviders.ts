@@ -39,6 +39,12 @@ export type ModelSpec = {
   rpm?: number;
   rpd?: number;
   tpm?: number;
+  /**
+   * Tokens per day. Enforced locally by the throttle, because this is the limit
+   * that actually bites: Groq's request ceiling is generous, but a handful of
+   * research passes carrying long web results exhaust the token budget first
+   * (observed at 199,607/200,000 after a single afternoon of testing).
+   */
   tpd?: number;
   /**
    * Rough hallucination rate on summarisation-faithfulness benchmarking
@@ -60,6 +66,35 @@ export type ProviderSpec = {
   trainsOnData: boolean;
   /** True when usable with no payment method at all. */
   freeWithoutCard: boolean;
+  /**
+   * How to ask this provider for server-side web search.
+   *
+   * "Supports web search" is not portable. The capability exists on all three
+   * live providers, but each wants a different request shape, and guessing is a
+   * hard 400 rather than a graceful downgrade. All three were verified by direct
+   * probe against real keys:
+   *   - Groq:       tools: [{ type: "browser_search" }]  (`web_search` → 400)
+   *   - Manus:      tools: [{ type: "web_search" }]
+   *   - OpenRouter: plugins: [{ id: "web" }]             (returns annotations)
+   * Undefined means no model on this provider does server-side search.
+   *
+   * `billed` marks search that costs real money even when the model itself is
+   * free. Verified 2026-08-03: an identical prompt to `openai/gpt-oss-20b:free`
+   * cost $0.000 without the plugin and $0.005 with it, while
+   * `upstream_inference_cost` stayed 0 in both cases — OpenRouter meters web
+   * search as a separate service. This is why the flag exists rather than being
+   * inferred from the model's free/paid status: the two are independent.
+   */
+  webSearch?:
+    | { kind: "tool"; toolType: string; billed?: boolean }
+    | {
+        kind: "plugin";
+        pluginId: string;
+        maxResults?: number;
+        billed?: boolean;
+        /** Approximate USD per call, for display and for reasoning about chains. */
+        approxCostUsd?: number;
+      };
   models: ModelSpec[];
   notes?: string;
 };
@@ -87,6 +122,11 @@ export const PROVIDERS: ProviderSpec[] = [
     apiKeyEnv: "GROQ_API_KEY",
     trainsOnData: false,
     freeWithoutCard: true,
+    // Verified by probe: `browser_search` returns cited results; `web_search`
+    // is rejected with a 400.
+    // Included in the free tier: metered against the 200k token/day budget
+    // rather than billed separately.
+    webSearch: { kind: "tool", toolType: "browser_search", billed: false },
     notes:
       "Free tier needs no payment method. TPD is the binding constraint for long extraction prompts, not RPD.",
     models: [
@@ -158,6 +198,7 @@ export const PROVIDERS: ProviderSpec[] = [
     apiKeyEnv: "BUILT_IN_FORGE_API_KEY",
     trainsOnData: false,
     freeWithoutCard: false,
+    webSearch: { kind: "tool", toolType: "web_search", billed: false },
     notes:
       "Paid usage-based WebDev AI balance. Strongest reasoning available here; also the only provider with the web_search tool this pipeline was written against.",
     models: [
@@ -184,6 +225,17 @@ export const PROVIDERS: ProviderSpec[] = [
     apiKeyEnv: "OPENROUTER_API_KEY",
     trainsOnData: false,
     freeWithoutCard: true,
+    // Verified by probe: the `web` plugin returns cited answers with an
+    // `annotations` array on free slugs — but it is BILLED (~$0.005/call at 3
+    // results) regardless of the model being free. Marked `billed` so the router
+    // refuses to attach it unless a caller explicitly opts into spending.
+    webSearch: {
+      kind: "plugin",
+      pluginId: "web",
+      maxResults: 3,
+      billed: true,
+      approxCostUsd: 0.005,
+    },
     notes:
       "Aggregator. Free `:free` slugs have low daily caps but need no card, which makes it a useful last-resort fallback. Slugs are retired without notice — the ones below were confirmed live against the account's key, and a retired slug returns 404 so the chain fails over rather than silently degrading.",
     models: [
@@ -191,7 +243,9 @@ export const PROVIDERS: ProviderSpec[] = [
         id: "openai/gpt-oss-20b:free",
         label: "GPT-OSS 20B (free slug, strict schema)",
         capabilities: {
-          webSearch: false,
+          // Search is provided by OpenRouter's plugin layer rather than the
+          // model, so it is available on every slug here (probe-confirmed).
+          webSearch: true,
           strictSchema: true,
           jsonObject: true,
           toolUse: true,
@@ -204,7 +258,7 @@ export const PROVIDERS: ProviderSpec[] = [
         id: "nvidia/nemotron-3-super-120b-a12b:free",
         label: "Nemotron 3 Super 120B (free slug, strict schema)",
         capabilities: {
-          webSearch: false,
+          webSearch: true,
           strictSchema: true,
           jsonObject: true,
           toolUse: true,
@@ -216,7 +270,7 @@ export const PROVIDERS: ProviderSpec[] = [
         id: "google/gemma-4-26b-a4b-it:free",
         label: "Gemma 4 26B (free slug, strict schema)",
         capabilities: {
-          webSearch: false,
+          webSearch: true,
           strictSchema: true,
           jsonObject: true,
           toolUse: true,
@@ -263,17 +317,26 @@ export type Route = { provider: ProviderId; model: string };
  * Default routing per task, in priority order. Failover walks each list.
  *
  * Rationale:
- * - research: needs web search, so gpt-oss-120b (documented browser search) is
- *   first, with the Manus proxy behind it since the pipeline's `web_search`
- *   tool shape originates there.
+ * - research: needs web search, so gpt-oss-120b (free browser search) leads,
+ *   backed by Groq's 20B sibling and then the Manus proxy. OpenRouter is
+ *   deliberately ABSENT despite being search-capable: its plugin is billed
+ *   ~$0.005/call even on `:free` models, and it would be reached exactly when
+ *   Groq's daily tokens are gone — i.e. mid-run, at ~$0.015/lead, on an account
+ *   with no balance. A failed research pass is recoverable; silent spending is
+ *   not. Depth here comes from same-provider models, and the router will not
+ *   attach a billed search mechanism unless a caller opts in.
  * - extraction: pure schema shaping from supplied notes. Faithfulness dominates,
  *   so the lowest-hallucination model leads, backed by strict-schema models.
+ *   No web search is involved, so OpenRouter's free slugs are genuinely $0 here
+ *   and provide real failover depth once Groq is exhausted.
  * - scoring / outreach: judgement work, where general reasoning matters more
- *   than faithfulness, so the strongest model leads.
+ *   than faithfulness, so the strongest model leads. Also search-free, so the
+ *   free OpenRouter slugs are safe as the last rung.
  */
 export const DEFAULT_ROUTES: Record<AiTask, Route[]> = {
   research: [
     { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "groq", model: "openai/gpt-oss-20b" },
     { provider: "manus", model: "gemini-3-flash-preview" },
   ],
   extraction: [
@@ -281,14 +344,17 @@ export const DEFAULT_ROUTES: Record<AiTask, Route[]> = {
     { provider: "groq", model: "openai/gpt-oss-120b" },
     { provider: "manus", model: "gemini-3-flash-preview" },
     { provider: "openrouter", model: "openai/gpt-oss-20b:free" },
+    { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
   ],
   scoring: [
     { provider: "manus", model: "gemini-3-flash-preview" },
     { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "openrouter", model: "nvidia/nemotron-3-super-120b-a12b:free" },
   ],
   outreach: [
     { provider: "manus", model: "gemini-3-flash-preview" },
     { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "openrouter", model: "nvidia/nemotron-3-super-120b-a12b:free" },
   ],
 };
 

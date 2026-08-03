@@ -44,7 +44,10 @@ describe("adaptRequest capability filtering", () => {
     expect(adaptRequest(request, groq, plainModel)).toBeNull();
   });
 
-  it("attaches the web_search tool only for search-capable models", () => {
+  it("spells the search tool the way the destination provider expects", () => {
+    // Regression: the adapter used to hardcode `web_search`, which Groq rejects
+    // with a 400 (`tools[0].type must be one of [function, mcp]`). Every research
+    // call therefore failed over to the paid proxy instead of using free Groq.
     const adapted = adaptRequest(
       {
         task: "research",
@@ -55,7 +58,77 @@ describe("adaptRequest capability filtering", () => {
       strictModel
     );
     expect(adapted).not.toBeNull();
+    expect(adapted!.tools).toEqual([{ type: "browser_search" }]);
+  });
+
+  it("uses the Manus proxy's own tool name for the same capability", () => {
+    const manus = getProvider("manus")!;
+    const manusModel = getModel("manus", "gemini-3-flash-preview")!;
+    const adapted = adaptRequest(
+      {
+        task: "research",
+        webSearch: true,
+        messages: [{ role: "user", content: "find x" }],
+      },
+      manus,
+      manusModel
+    );
     expect(adapted!.tools).toEqual([{ type: "web_search" }]);
+  });
+
+  it("uses OpenRouter's plugin dialect rather than a tool entry", () => {
+    // Third distinct dialect for the same capability: OpenRouter takes
+    // `plugins: [{ id: "web" }]` and returns cited annotations.
+    // Requires the paid opt-in, because this plugin bills ~$0.005/call even on
+    // `:free` models — see aiRouter.paidSearch.test.ts for that guard.
+    const openrouter = getProvider("openrouter")!;
+    const orModel = getModel("openrouter", "openai/gpt-oss-20b:free")!;
+    const adapted = adaptRequest(
+      {
+        task: "research",
+        webSearch: true,
+        allowPaidWebSearch: true,
+        messages: [{ role: "user", content: "find x" }],
+      },
+      openrouter,
+      orModel
+    );
+    expect(adapted).not.toBeNull();
+    expect(adapted!.tools).toBeUndefined();
+    expect((adapted as Record<string, unknown>).plugins).toEqual([
+      { id: "web", max_results: 3 },
+    ]);
+  });
+
+  it("skips a search-capable model whose provider declares no strategy", () => {
+    // Guessing the shape is a hard 400, so an undeclared strategy must mean
+    // "skip this candidate", not "send something and hope".
+    const providerWithoutName = { ...groq, webSearch: undefined };
+    expect(
+      adaptRequest(
+        {
+          task: "research",
+          webSearch: true,
+          messages: [{ role: "user", content: "find x" }],
+        },
+        providerWithoutName,
+        strictModel
+      )
+    ).toBeNull();
+  });
+
+  it("declares a search strategy for every provider claiming web search", () => {
+    // Catches a model marked `webSearch: true` on a provider that never had a
+    // strategy added — that combination silently never searches.
+    for (const provider of PROVIDERS) {
+      const claims = provider.models.some(m => m.capabilities.webSearch);
+      if (claims) {
+        expect(
+          provider.webSearch,
+          `${provider.id} has search-capable models but no webSearch strategy`
+        ).toBeTruthy();
+      }
+    }
   });
 
   it("does not attach a search tool when the caller did not ask for one", () => {
