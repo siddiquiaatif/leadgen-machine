@@ -19,11 +19,34 @@
  *    prompt opens with `/no_think`. We send that prefix and still strip think
  *    blocks defensively, because the prefix is a soft request the model can
  *    ignore and a leaked block would break JSON.parse.
+ *
+ * A third detail, learned from probing the live stack rather than from docs: the
+ * OpenAI-compatible route (`/v1/chat/completions`) does NOT inline the monologue
+ * in `content`. It returns it in a separate `message.reasoning` field and leaves
+ * `content` empty until the reasoning finishes. So a budget that is too small
+ * produces HTTP 200, `finish_reason: "length"`, and an empty string — a
+ * *successful* response carrying no answer. That is a token-budget problem, not a
+ * connectivity problem, and conflating the two sends the user to restart a tunnel
+ * that was never broken.
+ *
+ * Which is why generation now uses Ollama's NATIVE `/api/chat` route instead.
+ * `/no_think` in the prompt is only a soft hint that Qwen3 measurably ignored —
+ * every probe still came back with a reasoning payload, and on a ~7 tok/s box that
+ * monologue was three quarters of the wait (a 405-token reply: 1548 chars of
+ * reasoning vs 554 chars of answer). The native route accepts `think: false`,
+ * which disables reasoning at the engine level rather than asking politely. The
+ * OpenAI-compatible route has no equivalent knob, so the trade — losing `/v1`
+ * portability — buys the only thing that made this feature usable.
  */
 
 import { getSetting } from "./db";
 
-export const DEFAULT_AI_BASE_URL = "https://leadline.ngrok-free.app";
+/**
+ * Fallback used only when nothing is stored in app_settings. The user's ngrok
+ * domain has already changed once (`leadline.ngrok-free.app` was abandoned), so
+ * treat this as a convenience default, not a fact — Settings is the real source.
+ */
+export const DEFAULT_AI_BASE_URL = "https://unfilled-coastal-donation.ngrok-free.dev";
 export const DEFAULT_AI_MODEL = "qwen3:8b";
 
 export const AI_BASE_URL_SETTING = "self_hosted_ai_base_url";
@@ -38,6 +61,15 @@ export const AI_MODEL_SETTING = "self_hosted_ai_model";
 export const LOCAL_AI_UNREACHABLE =
   "Local AI stack unreachable — make sure start.sh is running on your laptop.";
 
+/**
+ * Distinct message for a reachable model that answered with nothing.
+ *
+ * Deliberately does not mention the tunnel: the request succeeded, so telling the
+ * user to check `start.sh` would be actively misleading.
+ */
+export const LOCAL_AI_NO_ANSWER =
+  "Your local model replied but produced no answer — it spent the whole token budget on reasoning. Try again, or use a shorter product name.";
+
 /** Which half of the stack a failure came from. */
 export type AiLeg = "search" | "model";
 
@@ -49,7 +81,7 @@ export const LEG_LABEL: Record<AiLeg, string> = {
 /** Endpoint each leg actually talks to, so the user can curl the same URL. */
 export function legEndpoint(baseUrl: string, leg: AiLeg): string {
   const base = trimTrailingSlash(baseUrl);
-  return leg === "search" ? `${base}/search/search` : `${base}/ollama/v1/chat/completions`;
+  return leg === "search" ? `${base}/search/search` : `${base}/ollama/api/chat`;
 }
 
 export function legFailureMessage(leg: AiLeg, endpoint: string): string {
@@ -58,12 +90,27 @@ export function legFailureMessage(leg: AiLeg, endpoint: string): string {
 
 /** SearXNG is a local index hit; 20s is already generous. */
 export const SEARCH_TIMEOUT_MS = 20_000;
-/** Local models are slow: a 8B model on laptop CPU/GPU can take a minute+. */
+/**
+ * Measured on the user's box: ~7.1 tok/s (200 eval tokens in 28.1s). With
+ * reasoning left on, the full product-details prompt blew past 300s. With
+ * `think: false` and 6 snippets instead of 15 the answer is only the six fields,
+ * so 120s is a deliberate ceiling rather than a guess: if a call needs longer than
+ * that, something regressed (reasoning back on, or a much larger prompt) and
+ * failing fast surfaces it instead of hiding it behind a five-minute spinner.
+ */
 export const CHAT_TIMEOUT_MS = 120_000;
 /** Sized for the six short product fields, per the user's confirmation. */
 export const CHAT_MAX_TOKENS = 2000;
 /** Results kept per query before dedupe. */
 export const RESULTS_PER_QUERY = 5;
+/**
+ * Hard cap on snippets handed to the model.
+ *
+ * Three queries x 5 results was up to 15 snippets, which inflated prompt-eval
+ * time and gave the model more text to chew on. Six is enough grounding for six
+ * short fields.
+ */
+export const MAX_SNIPPETS_FOR_MODEL = 6;
 
 export interface SearchResult {
   title: string;
@@ -97,6 +144,22 @@ export class LocalAiError extends Error {
     this.leg = leg;
     this.detail = detail;
     this.cause = cause ?? detail;
+  }
+}
+
+/**
+ * Raised when the model was reachable and returned 200 but no usable content.
+ *
+ * Separate class so callers can tell "your laptop is off" from "your laptop
+ * thought too long", and so it is impossible to accidentally match the
+ * unreachable copy in tests.
+ */
+export class LocalAiEmptyAnswerError extends Error {
+  readonly detail: string;
+  constructor(detail: string) {
+    super(LOCAL_AI_NO_ANSWER);
+    this.name = "LocalAiEmptyAnswerError";
+    this.detail = detail;
   }
 }
 
@@ -252,7 +315,16 @@ export async function runSearchQueries(baseUrl: string, queries: string[]): Prom
   return merged;
 }
 
-/** POSTs an OpenAI-compatible chat completion to the local Ollama endpoint. */
+/**
+ * POSTs a chat request to Ollama's native `/api/chat` with reasoning disabled.
+ *
+ * Native rather than OpenAI-compatible for one reason: `think: false`. See the
+ * module header. Consequences of the swap, all handled below:
+ *   - options move into an `options` object (`num_predict`, not `max_tokens`)
+ *   - the answer is `message.content`, not `choices[0].message.content`
+ *   - truncation shows up as `done_reason: "length"`, not `finish_reason`
+ *   - `stream: false` is required, or the body is newline-delimited JSON chunks
+ */
 export async function ollamaChat(
   baseUrl: string,
   model: string,
@@ -260,16 +332,20 @@ export async function ollamaChat(
   maxTokens: number = CHAT_MAX_TOKENS,
 ): Promise<string> {
   const res = await fetchWithTimeout(
-    `${trimTrailingSlash(baseUrl)}/ollama/v1/chat/completions`,
+    `${trimTrailingSlash(baseUrl)}/ollama/api/chat`,
     {
       method: "POST",
       headers: tunnelHeaders({
         "Content-Type": "application/json",
-        // Ollama ignores the value; it exists so OpenAI client libraries and
-        // proxies that require an auth header do not reject the request.
-        Authorization: "Bearer ollama",
       }),
-      body: JSON.stringify({ model, temperature: 0.3, max_tokens: maxTokens, messages }),
+      body: JSON.stringify({
+        model,
+        messages,
+        // Engine-level reasoning kill switch. The whole point of this route.
+        think: false,
+        stream: false,
+        options: { temperature: 0.3, num_predict: maxTokens },
+      }),
     },
     CHAT_TIMEOUT_MS,
     "Ollama chat",
@@ -292,13 +368,26 @@ export async function ollamaChat(
   } catch (err) {
     throw new LocalAiError("Ollama chat returned a non-JSON body", err, "model", chatEndpoint);
   }
-  const content = (body as { choices?: { message?: { content?: unknown } }[] })
-    ?.choices?.[0]?.message?.content;
+  const native = body as {
+    done_reason?: unknown;
+    message?: { content?: unknown; thinking?: unknown };
+  };
+  const content = native?.message?.content;
   const text = typeof content === "string" ? content : "";
-  if (!text.trim()) {
-    throw new LocalAiError("Ollama chat returned empty content", undefined, "model", chatEndpoint);
+  if (text.trim()) return text;
+
+  // Reachable, 200, but nothing to parse. `thinking` should always be empty now
+  // that think:false is set; if it is not, reasoning has crept back in and that is
+  // worth naming explicitly in the detail rather than guessing.
+  const thinking = native?.message?.thinking;
+  const thinkingLen = typeof thinking === "string" ? thinking.length : 0;
+  const finish = typeof native?.done_reason === "string" ? native.done_reason : "unknown";
+  if (finish === "length" || thinkingLen > 0) {
+    throw new LocalAiEmptyAnswerError(
+      `Ollama chat returned empty content (done_reason=${finish}, thinking chars=${thinkingLen}, num_predict=${maxTokens})`,
+    );
   }
-  return text;
+  throw new LocalAiError("Ollama chat returned empty content", undefined, "model", chatEndpoint);
 }
 
 /**
@@ -344,6 +433,57 @@ export function parseLocalAiJson<T>(text: string): T | null {
   } catch {
     return null;
   }
+}
+
+/** Hostname of a URL, lowercased and without `www.`; "" when unparseable. */
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Rough guess at the product's own domain from its name, used only to rank
+ * results: "Zoho CRM" -> "zohocrm", "zoho". A vendor's own page is worth more
+ * than a listicle, so those get promoted above the generic top hits.
+ *
+ * Intentionally loose. A wrong guess costs nothing — it just fails to match.
+ */
+export function productDomainHints(productName: string): string[] {
+  const words = productName
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(w => w.length > 2);
+  if (words.length === 0) return [];
+  const joined = words.join("");
+  const hints = joined === words[0] ? [joined] : [joined, words[0]];
+  return hints.filter(Boolean);
+}
+
+/**
+ * Picks the snippets sent to the model: results whose host looks like the
+ * product's own site first, then the remaining results in their original
+ * (relevance) order, capped at `limit`.
+ *
+ * Order within each group is preserved, so SearXNG's ranking still decides ties.
+ */
+export function selectSnippets(
+  results: SearchResult[],
+  productName: string,
+  limit: number = MAX_SNIPPETS_FOR_MODEL,
+): SearchResult[] {
+  const hints = productDomainHints(productName);
+  const own: SearchResult[] = [];
+  const rest: SearchResult[] = [];
+  for (const r of results) {
+    const host = hostOf(r.url);
+    const isOwn = host.length > 0 && hints.some(h => h.length > 2 && host.includes(h));
+    (isOwn ? own : rest).push(r);
+  }
+  return [...own, ...rest].slice(0, Math.max(0, limit));
 }
 
 /** Renders search results into the compact block sent to the model. */
@@ -405,12 +545,14 @@ export async function testConnection(): Promise<ConnectionReport> {
 
   const modelStart = Date.now();
   try {
-    // Tiny prompt with a tiny budget: this is a reachability check, not a sample.
+    // Probes the same native /api/chat route production calls, so a pass here
+    // means the route generation depends on is actually working. With think:false
+    // there is no monologue to get through, so a small budget is fine again.
     const reply = await ollamaChat(
       baseUrl,
       model,
       [
-        { role: "system", content: "/no_think Reply with the single word OK." },
+        { role: "system", content: "Reply with the single word OK." },
         { role: "user", content: "ping" },
       ],
       32,
@@ -424,6 +566,19 @@ export async function testConnection(): Promise<ConnectionReport> {
       latencyMs: Date.now() - modelStart,
     });
   } catch (err) {
+    // An empty answer still proves the model is reachable, which is what this
+    // probe is for; report it as a pass with the caveat rather than a failure.
+    if (err instanceof LocalAiEmptyAnswerError) {
+      legs.push({
+        leg: "model",
+        label: LEG_LABEL.model,
+        endpoint: legEndpoint(baseUrl, "model"),
+        ok: true,
+        detail: `${model} is reachable but returned no answer within the probe budget (${err.detail})`,
+        latencyMs: Date.now() - modelStart,
+      });
+      return { baseUrl, model, legs, ok: legs.every(l => l.ok) };
+    }
     legs.push({
       leg: "model",
       label: LEG_LABEL.model,

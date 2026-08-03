@@ -2,12 +2,13 @@ import { invokeLLM } from "./_core/llm";
 import type { Lead, Product } from "../drizzle/schema";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 import {
-  LocalAiError,
+  LocalAiEmptyAnswerError,
   formatSearchResults,
   getAiConfig,
   ollamaChat,
   parseLocalAiJson,
   runSearchQueries,
+  selectSnippets,
 } from "./selfHostedAi";
 
 function icpSummary(product: Product): string {
@@ -95,39 +96,52 @@ export async function generateProductDetails(productName: string, hints?: string
   // Step 1: grounding. SearXNG returns link + snippet only; there is no scraper,
   // so the snippets plus the user's own hints are the whole evidence base.
   const results = await runSearchQueries(baseUrl, productResearchQueries(productName));
-  const snippets = formatSearchResults(results);
   const foundOnWeb = results.length > 0;
+  // Only the best 6 go to the model (own-domain hits first). Three queries could
+  // yield 15 snippets, and on a ~7 tok/s box every extra snippet is paid for
+  // twice: once in prompt-eval time and again in a longer answer.
+  const chosen = selectSnippets(results, productName);
+  const snippets = formatSearchResults(chosen);
 
-  // Step 2: extraction by the local model. `/no_think` must lead the system
-  // message — Qwen3 treats it as a directive only in that position.
+  // Step 2: extraction by the local model. Reasoning is disabled at the engine
+  // level via the native route (`think: false`), so no `/no_think` prefix is
+  // needed here — that hint was measurably ignored anyway.
   const raw = await ollamaChat(baseUrl, model, [
     {
       role: "system",
-      content: `/no_think
-You are a B2B go-to-market strategist. Using the web search results provided, produce concise fields for a lead-generation tool.
+      content: `You are a B2B go-to-market strategist. Using ONLY the web search results provided, produce concise fields for a lead-generation tool.
 
 Return ONLY a JSON object — no prose, no markdown fences, no explanation — with exactly these six string keys:
-- "description": 2-3 sentences describing what the product does, grounded in the search results when they cover it.
+- "description": 2-3 sentences describing what the product does, taken from the search results.
 - "valueProposition": 1-2 sentence benefit statement usable in a cold outreach email.
 - "icpIndustry": comma-separated target industries, under 200 characters.
 - "icpCompanySize": target company size range, e.g. "1-50 employees (small businesses, local operators)", under 150 characters.
 - "icpJobTitles": comma-separated decision-maker titles to target, under 200 characters.
 - "icpGeography": target geography or region, under 150 characters.
 
-If the search results do not cover this specific product, infer sensible values from what the name implies and stay generic rather than inventing specific false claims.`,
+GROUNDING RULES — these override everything else:
+1. Use ONLY facts present in the search results above. Do not use outside knowledge.
+2. If the search results do not support a field, return that field as an empty string "". An empty field is correct; a guess is not.
+3. Never invent company names, customer names, product names, numbers, prices, statistics, dates or URLs. If a number is not in the results, omit it.
+4. Do not describe a different product that merely has a similar name.`,
     },
     {
       role: "user",
       content: `PRODUCT NAME: ${productName}
 ${hints ? `USER CONTEXT: ${hints}\n` : ""}
 WEB SEARCH RESULTS:
-${snippets || "(no search results — infer from the name)"}`,
+${snippets || "(no search results were found for this product)"}`,
     },
   ]);
 
   const parsed = parseLocalAiJson<Partial<ProductFields>>(raw);
   if (!parsed || typeof parsed !== "object") {
-    throw new LocalAiError("local model reply was not parseable JSON");
+    // The model answered; it just answered badly. Using LocalAiError here would
+    // tell the user their tunnel is down and send them to restart a healthy
+    // stack, so this is a retry-worthy content failure instead.
+    throw new LocalAiEmptyAnswerError(
+      `local model reply was not parseable JSON (${raw.length} chars)`,
+    );
   }
 
   const fields = {} as ProductFields;
@@ -136,13 +150,15 @@ ${snippets || "(no search results — infer from the name)"}`,
     fields[key] = typeof value === "string" ? value.trim() : "";
   }
   if (PRODUCT_FIELDS.every(key => fields[key].length === 0)) {
-    throw new LocalAiError("local model returned no usable product fields");
+    throw new LocalAiEmptyAnswerError("local model returned no usable product fields");
   }
 
-  const researchSummary = results.length
-    ? `Grounded in ${results.length} web result${results.length === 1 ? "" : "s"} via self-hosted search:\n${results
-        .map(r => `- ${r.title || r.url} (${r.url})`)
-        .join("\n")}`
+  // Cite what the model actually saw, not everything search returned — otherwise
+  // the summary implies grounding in sources that never reached the prompt.
+  const researchSummary = chosen.length
+    ? `Grounded in ${chosen.length} web result${chosen.length === 1 ? "" : "s"} via self-hosted search${
+        results.length > chosen.length ? ` (top ${chosen.length} of ${results.length})` : ""
+      }:\n${chosen.map(r => `- ${r.title || r.url} (${r.url})`).join("\n")}`
     : "";
 
   return { ...fields, researchSummary, foundOnWeb };

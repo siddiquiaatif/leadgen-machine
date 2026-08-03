@@ -594,3 +594,29 @@ Two issues to fix:
       setup.sh (^C), so the agent never bound the reserved domain — both public endpoints
       return HTTP 404 with ERR_NGROK_3200 while all local checks pass. No app-side bug in the
       request path; documented in notes/self-hosted-ai-debug.md.
+
+### Live-stack hardening — 2026-08-04 (tunnel now up on unfilled-coastal-donation.ngrok-free.dev)
+- [ ] Point the app at the working tunnel: update the stored `self_hosted_ai_base_url` and change
+      `DEFAULT_AI_BASE_URL` off the dead `leadline.ngrok-free.app`.
+- [ ] Handle qwen3's separate `reasoning` field: the OpenAI-compatible route returns thinking in
+      `message.reasoning`, not inline `<think>` tags, so an empty `content` with
+      `finish_reason: "length"` means the token budget was eaten by reasoning — surface that as a
+      distinct, actionable error instead of the generic unreachable message.
+- [ ] Raise CHAT_TIMEOUT_MS above 120s: measured throughput is ~7.1 tok/s and a real 405-token
+      product-details reply took 61s, so a slower prompt can legitimately exceed the old ceiling.
+- [ ] Verify product-details generation end to end against the live stack with a real product name.
+- [ ] Tests for the reasoning-field/truncation path and the new timeout.
+
+### Performance fix — native /api/chat + tighter grounding (2026-08-04, user-approved option 1+3)
+- [ ] Switch the generation call from `/ollama/v1/chat/completions` to the native
+      `/ollama/api/chat` with `"think": false` to hard-disable qwen3 reasoning; read
+      `message.content` from the response; keep `num_predict` 2000 and a 120s timeout.
+- [ ] Cut grounding snippets from 15 to 6: keep top-ranked results, always prefer any
+      result whose host matches the product's own domain.
+- [ ] Strict grounding rules in the system prompt: use ONLY the provided results, leave a
+      field empty when unsupported, never invent names, numbers or URLs.
+- [ ] Repoint the Settings "Test connection" model probe at `/api/chat` so it tests the
+      same route production calls.
+- [ ] Run one real end-to-end generation (Zoho Corporation) and report total time,
+      finish reason and the six fields.
+- [ ] Update tests for the native route, snippet cap and own-domain preference.
