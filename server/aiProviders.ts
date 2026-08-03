@@ -185,14 +185,44 @@ export const PROVIDERS: ProviderSpec[] = [
     trainsOnData: false,
     freeWithoutCard: true,
     notes:
-      "Aggregator. Free `:free` model slugs have low daily caps but need no card, which makes it a useful last-resort fallback.",
+      "Aggregator. Free `:free` slugs have low daily caps but need no card, which makes it a useful last-resort fallback. Slugs are retired without notice — the ones below were confirmed live against the account's key, and a retired slug returns 404 so the chain fails over rather than silently degrading.",
     models: [
       {
-        id: "meta-llama/llama-3.3-70b-instruct:free",
-        label: "Llama 3.3 70B (free slug)",
-        capabilities: { ...NO_TOOLS },
+        id: "openai/gpt-oss-20b:free",
+        label: "GPT-OSS 20B (free slug, strict schema)",
+        capabilities: {
+          webSearch: false,
+          strictSchema: true,
+          jsonObject: true,
+          toolUse: true,
+        },
         contextWindow: 131072,
-        hallucinationRate: 0.041,
+        notes:
+          "Same weights as the Groq 20B entry, reached through a different quota pool — useful precisely because it does not share Groq's daily cap. Slower to first token (~8s observed).",
+      },
+      {
+        id: "nvidia/nemotron-3-super-120b-a12b:free",
+        label: "Nemotron 3 Super 120B (free slug, strict schema)",
+        capabilities: {
+          webSearch: false,
+          strictSchema: true,
+          jsonObject: true,
+          toolUse: true,
+        },
+        contextWindow: 262144,
+        notes: "Largest free slug that advertises structured outputs.",
+      },
+      {
+        id: "google/gemma-4-26b-a4b-it:free",
+        label: "Gemma 4 26B (free slug, strict schema)",
+        capabilities: {
+          webSearch: false,
+          strictSchema: true,
+          jsonObject: true,
+          toolUse: true,
+        },
+        contextWindow: 262144,
+        notes: "Fastest of the verified free slugs (~1s).",
       },
     ],
   },
@@ -250,7 +280,7 @@ export const DEFAULT_ROUTES: Record<AiTask, Route[]> = {
     { provider: "groq", model: "llama-3.3-70b-versatile" },
     { provider: "groq", model: "openai/gpt-oss-120b" },
     { provider: "manus", model: "gemini-3-flash-preview" },
-    { provider: "openrouter", model: "meta-llama/llama-3.3-70b-instruct:free" },
+    { provider: "openrouter", model: "openai/gpt-oss-20b:free" },
   ],
   scoring: [
     { provider: "manus", model: "gemini-3-flash-preview" },

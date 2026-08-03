@@ -575,6 +575,10 @@ selectable models (free tiers first), with capability-aware routing and automati
       raises an AggregateAiError listing each attempted route and its reason
 - [x] Vitest coverage: capability filtering, failover order, throttle behaviour, routing persistence,
       preference sanitisation/merging, and privacy-flag exclusion (563 tests passing)
-- [ ] Add GROQ_API_KEY (and optionally OPENROUTER_API_KEY) so the free tiers actually take traffic —
-      until then every chain falls through to the paid Manus proxy
+- [x] GROQ_API_KEY and OPENROUTER_API_KEY supplied and verified live (server/aiProviderCredentials.test.ts
+      pins each route so a green result cannot be produced by failover); 3 of 4 providers now keyed
+- [x] CORRECTED: `meta-llama/llama-3.3-70b-instruct:free` had been retired by OpenRouter (404 "unavailable
+      for free"). Queried the live model list, smoke-tested the candidates, and replaced it with three
+      confirmed free slugs — gpt-oss-20b:free, nemotron-3-super-120b:free, gemma-4-26b:free — all of which
+      advertise structured outputs, unlike the dead Llama entry
 - [ ] Verify from the published site that free providers are not blocking Cloud Run data-centre IPs
