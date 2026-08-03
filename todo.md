@@ -707,6 +707,10 @@ which pinned them to the expensive rung and left them invisible to `grounding_us
 - [ ] Open question the measurement raised: the 8B answer omitted the source *disagreement* that the
       70B reader flagged (one registry listing an extra director). `looksUsable` cannot catch that,
       so decide whether enrichment should demand conflict reporting or accept the flattening.
+  - [ ] Decide by measuring, not by preference: run both rungs over several leads whose registry data
+        is known to disagree, and count how often the 8B pass silently reconciles a conflict the 70B
+        pass reports. If it flattens routinely, the pre-filter must escalate on detected disagreement
+        rather than be trusted for enrichment notes.
 
 ## Bug: one dead API key aborted the whole routing chain (03 Aug 2026)
 
@@ -721,7 +725,63 @@ rung, was healthy. That is precisely the single-provider dependency this layer w
 - [x] Park a credential-rejected rung for an hour so a bulk run does not re-pay the round trip per lead
 - [x] Vitest: 401 walks to the next rung; 400 still aborts after exactly one call; all-401 reports
       every rung's reason (server/aiRouter.credentials.test.ts)
-- [ ] Re-run the end-to-end verified extraction now that the chain survives the dead OpenRouter key
+- [x] Re-ran the end-to-end verified extraction. It no longer aborts on the dead key — the chain now
+      walks all five rungs and reports each reason — but it still failed, for two *different* causes
+      the walk made visible. Both are logged as their own bugs below.
+
+## Bug: the extraction chain is led by a rung that can never serve extraction (03 Aug 2026)
+
+Exposed by the end-to-end re-run, whose failure now lists every rung's reason:
+
+> groq/llama-3.3-70b-versatile: model lacks a required capability (strict schema or web search)
+
+`llama-3.3-70b-versatile` sits FIRST in the `extraction` chain, yet extraction demands a strict
+schema and the model is registered `strictSchema: false` (inherited from `NO_TOOLS`). So the leading
+rung is skipped on every single extraction call — permanently. The chain effectively starts at rung 2,
+and the "most faithful, lowest hallucination" model the ordering was built around never runs the work
+it was placed there for.
+
+Verified against Groq rather than assumed (scripts/groq-schema-probe.ts), because a wrong flag and a
+genuine limitation look identical from the router's side. The registry flag is **correct**:
+
+> HTTP 400 — This model does not support response format `json_schema`
+
+Same for `llama-3.1-8b-instant`. Only the `gpt-oss-*` models accept `json_schema` on Groq. Also worth
+noting: under loose `json_object` all three models returned valid JSON that *omitted required keys*,
+which is exactly the failure mode strict schema exists to prevent — so downgrading extraction to
+`json_object` is not a fix.
+
+- [ ] Remove `llama-3.3-70b-versatile` from the `extraction` chain (keep it for research/shaping,
+      where its low hallucination rate is usable and no schema is demanded)
+- [ ] Add a startup/registry invariant so a chain can never again list a rung whose capabilities
+      cannot satisfy that chain's task — this class of bug should fail a test, not a live run
+- [x] Vitest: every task chain contains only rungs capable of that task
+      (`server/aiProviders.chainCapabilities.test.ts`, mutation-tested by re-adding the bad rung —
+      also pins that no chain lists an unresolvable slug, that extraction keeps >=3 rungs across >=2
+      providers, and that the measured Groq schema flags are not flipped without re-measuring)
+
+### Follow-on question the fix exposed
+
+Correcting the "leads extraction with the lowest-hallucination model" assertion to rank only among
+*schema-capable* models revealed the chain is no longer ordered by faithfulness at all:
+
+| Schema-capable model | Published hallucination rate |
+|---|---|
+| `manus/gemini-3-flash-preview` | 0.135 |
+| `groq/openai/gpt-oss-120b` (current leader) | 0.142 |
+| `groq/openai/gpt-oss-20b` | not measured |
+| both OpenRouter free slugs | not measured |
+
+So Groq leads extraction on *cost and quota*, not faithfulness — a defensible trade, but it is now an
+undocumented one, and the old test's wording implied the opposite.
+
+- [ ] Decide explicitly whether extraction should lead with Manus (0.135, more faithful, metered
+      quota) or stay on Groq (0.142, free, large quota), and write the reason into `DEFAULT_ROUTES`
+      so the ordering stops looking like an accident. Note the gap is small and both rates came from
+      an external benchmark, not from this pipeline's own data — measuring on real leads would be
+      better evidence than either number.
+- [ ] Fill in the missing hallucination rates for `gpt-oss-20b` and the two OpenRouter slugs, or drop
+      the field's pretence of completeness in the UI.
 
 ## Bug: `max_tokens` larger than a model's TPM is rejected outright (03 Aug 2026)
 
@@ -735,9 +795,11 @@ So the ceiling that was meant to prevent truncation makes the most faithful mode
 exactly the JSON work it leads the chain for. The registry already knows every model's `tpm`, so the
 cap should be derived per-route rather than being one global constant.
 
-- [ ] Clamp `max_tokens` per route to what the model's TPM can actually admit, leaving prompt headroom
-- [ ] Treat 413 "request too large" as a rung failure that fails over, not a fatal malformed request
-- [ ] Vitest: the clamp derives from the registry, and a 413 walks the chain
+- [x] Clamp `max_tokens` per route in `adaptRequest`, derived from the registry `tpm` with prompt
+      headroom reserved, so a route is never asked for more than its own ceiling can admit
+- [x] Treat 413 "request too large" as a rung failure that fails over, not a fatal malformed request
+- [x] Vitest: the clamp derives from the registry (not a hardcoded number) and a 413 walks the chain
+      (server/aiRouter.maxTokens.test.ts)
 
 Also measured, no code change: both Groq strict-schema models are at their 200k **daily** token
 ceiling (`gpt-oss-120b` used 199,325/200,000; `gpt-oss-20b` 199,828/200,000; resets in ~3h51m). This
@@ -844,7 +906,10 @@ rather than live — but it is a trap primed for the next caller.
 
 - [x] Handle both flat `OutputSchema` and nested `ResponseFormat` at all three sites, via a single
       `jsonSchemaOf` normaliser; `adaptRequest` now wraps a flat schema before putting it on the wire
-- [ ] Correct `aiRouter.test.ts` to feed the flat shape the type actually mandates
+- [x] Corrected `aiRouter.test.ts` to feed the flat shape the type mandates, and moved the wire-shape
+      assertion to the right boundary: `adaptRequest` passes the schema through untouched, while
+      `callOpenAiCompatible` is what wraps it into `response_format`. Kept a separate case for the
+      legacy nested form so the tolerance is pinned rather than assumed
 - [x] Vitest in `server/aiRouter.outputSchema.test.ts` — wire shape, capability gating, and
       required-key enforcement. Mutation-checked: making the normaliser ignore the flat form fails 2
       of 3 (dials the schema-incapable rung; accepts a response missing a required key)

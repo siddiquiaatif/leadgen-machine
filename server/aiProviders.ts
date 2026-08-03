@@ -332,8 +332,16 @@ export type Route = { provider: ProviderId; model: string };
  *   with no balance. A failed research pass is recoverable; silent spending is
  *   not. Depth here comes from same-provider models, and the router will not
  *   attach a billed search mechanism unless a caller opts in.
- * - extraction: pure schema shaping from supplied notes. Faithfulness dominates,
- *   so the lowest-hallucination model leads, backed by strict-schema models.
+ * - extraction: pure schema shaping from supplied notes. Every rung MUST support
+ *   `response_format: json_schema`, because callers pass `strict: true` and the
+ *   router skips any model that cannot honour it. `llama-3.3-70b-versatile` used
+ *   to lead this chain on the strength of its low hallucination rate, but Groq
+ *   rejects `json_schema` on it outright (measured 2026-08-03, HTTP 400), so the
+ *   leading rung was skipped on every extraction call and the chain silently
+ *   began at rung 2. Removed rather than relaxed: probing showed all three Groq
+ *   models answer loose `json_object` with JSON that drops required keys, which
+ *   is the exact failure strict schema prevents. See TASK_CAPABILITIES below —
+ *   the invariant test now enforces this so it cannot regress.
  *   No web search is involved, so OpenRouter's free slugs are genuinely $0 here
  *   and provide real failover depth once Groq is exhausted — but only the slugs
  *   whose schema compliance was verified end-to-end. `gpt-oss-20b:free` was
@@ -351,8 +359,8 @@ export const DEFAULT_ROUTES: Record<AiTask, Route[]> = {
     { provider: "manus", model: "gemini-3-flash-preview" },
   ],
   extraction: [
-    { provider: "groq", model: "llama-3.3-70b-versatile" },
     { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "groq", model: "openai/gpt-oss-20b" },
     { provider: "manus", model: "gemini-3-flash-preview" },
     { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
     { provider: "openrouter", model: "nvidia/nemotron-3-super-120b-a12b:free" },
@@ -367,6 +375,25 @@ export const DEFAULT_ROUTES: Record<AiTask, Route[]> = {
     { provider: "groq", model: "openai/gpt-oss-120b" },
     { provider: "openrouter", model: "nvidia/nemotron-3-super-120b-a12b:free" },
   ],
+};
+
+/**
+ * Hard capability requirements per task.
+ *
+ * Declared here so the pairing of "what a task demands" and "which models a task
+ * routes to" is checkable, instead of being an implicit agreement between
+ * `DEFAULT_ROUTES` and the capability gate in `adaptRequest`. A rung listed for a
+ * task whose requirement it cannot meet is dead weight: the router skips it on
+ * every call, costing a wasted rung and hiding the real depth of the chain.
+ *
+ * `webSearch` is intentionally NOT declared for `research`: callers opt into
+ * search per request, and the chain is expected to contain search-free rungs that
+ * still answer usefully from supplied context.
+ */
+export const TASK_CAPABILITIES: Partial<
+  Record<AiTask, Array<keyof ModelCapabilities>>
+> = {
+  extraction: ["strictSchema"],
 };
 
 /** True when the provider has a usable key in the environment. */

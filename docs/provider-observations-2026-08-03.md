@@ -37,3 +37,26 @@ probes the account once and skips with a diagnosis instead of failing.
 
 A fresh key from <https://openrouter.ai/keys> would restore this depth. Nothing blocks on it: Groq
 leads every chain and OpenRouter only ever served as last-resort failover.
+
+## Groq structured-output support
+
+Reproduce with `npx tsx scripts/groq-schema-probe.ts`. It sends one identical strict schema twice per
+model — once as `response_format: json_schema`, once as `json_object` — and checks not just that JSON
+came back but that every `required` key is present.
+
+| Model | `json_schema` | `json_object` |
+|---|---|---|
+| `llama-3.3-70b-versatile` | `400` — "This model does not support response format `json_schema`" | `200`, valid JSON, but omitted required `company` and `employeeCount` |
+| `llama-3.1-8b-instant` | `400` — same rejection | `200`, valid JSON, but omitted required `company` |
+| `openai/gpt-oss-120b` | TPD-exhausted during this probe; accepts it when quota allows | `200`, valid JSON, but omitted required `company` and `employeeCount` |
+
+Two conclusions, both load-bearing:
+
+1. The registry marking both Llama models `strictSchema: false` is **correct**, not stale. Groq's own
+   400 body points at <https://console.groq.com/docs/structured-outputs#supported-models>; only the
+   `gpt-oss-*` family accepts `json_schema`. This was worth measuring because an inherited-and-wrong
+   flag and a genuine provider limitation are indistinguishable from the router's side.
+2. Loose `json_object` is **not** a viable substitute for extraction. All three models returned
+   well-formed JSON that silently dropped required keys — exactly the failure strict schema exists to
+   prevent. So the fix for a schema-incapable rung is to remove it from a schema-demanding chain, not
+   to relax the request.

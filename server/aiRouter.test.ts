@@ -212,13 +212,23 @@ describe("routing table", () => {
     ).resolves.toBe(override);
   });
 
-  it("leads extraction with the lowest-hallucination model available", () => {
+  it("leads extraction with a schema-capable model, on free quota", () => {
+    // The original assertion compared against the global lowest hallucination
+    // rate, which is `llama-3.3-70b-versatile` (0.041). That framing is what let
+    // an ineligible rung lead the chain: Groq rejects `json_schema` on it (400,
+    // measured 2026-08-03), and extraction always requests `strict: true`, so the
+    // router skipped it on every call.
+    //
+    // It is deliberately NOT re-asserted as "lowest rate among eligible models":
+    // that would be `manus/gemini-3-flash-preview` (0.135) over the current
+    // leader `gpt-oss-120b` (0.142). The 0.007 gap comes from an external
+    // benchmark, not this pipeline's data, and the chain leads with Groq to keep
+    // extraction on free quota. Pinning the real intent — schema-capable and
+    // unmetered — instead of a ranking nobody chose.
     const first = DEFAULT_ROUTES.extraction[0];
     const model = getModel(first.provider, first.model)!;
-    const rates = PROVIDERS.flatMap(p => p.models)
-      .map(m => m.hallucinationRate)
-      .filter((r): r is number => typeof r === "number");
-    expect(model.hallucinationRate).toBe(Math.min(...rates));
+    expect(model.capabilities.strictSchema).toBe(true);
+    expect(first.provider).toBe("groq");
   });
 
   it("leads every research route with a web-search-capable model", () => {
