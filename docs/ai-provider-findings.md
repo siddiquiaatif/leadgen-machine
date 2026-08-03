@@ -129,7 +129,10 @@ its current directors, and the official website?"), each rung run in isolation:
 | provider-side | **90,775** | 0 | 18,642 | 1 | groq/gpt-oss-120b |
 | retrieve-then-prompt | **2,026** | 1 | 4,816 | 5 | groq/llama-3.3-70b |
 
-**44.8x the tokens, 3.9x the latency, for the same eight directors.** Both rungs
+**44.8x the tokens, 3.9x the latency, for the same eight directors** — and later
+metering showed even this understated the gap: over 33 recorded calls provider-side
+averaged **353,097** tokens (worst **830,809**), making 90,775 a cheap outlier and
+the true multiple far wider. See `provider-observations-2026-08-03.md`. Both rungs
 named the identical current board and both found the Virani brothers as
 founders. The token figure explains itself in the provider-side trace: the model
 visited ZaubaCorp, Tofler, TheCompanyCheck (blocked), QuickCompany and Wikipedia,
@@ -142,12 +145,14 @@ rather than supplying one. For a pipeline whose whole claim is *verified* data,
 surfacing source conflict is the more useful behaviour, and inventing nothing to
 fill a gap is exactly what the distiller downstream needs.
 
-Cost consequence at Groq's 200k tokens/day: provider-side supports roughly **two
-research passes per day** org-wide; retrieve-then-prompt supports ~98, bounded
-instead by Tavily's 1,000 credits/month. That is the difference between a demo
-and a working pipeline, so the chain order in `webGrounding.ts` was inverted:
-retrieve-then-prompt is now the primary rung and provider-side is the fallback
-for queries where iterative reformulation genuinely earns its cost.
+Cost consequence at Groq's 200k tokens/day: on this sample provider-side supported
+roughly **two research passes per day** org-wide — and at the later measured mean of
+353,097 tokens, **not even one**; retrieve-then-prompt supports ~98, bounded instead
+by Tavily's 1,000 credits/month. That is the difference between a demo and a working
+pipeline, so the chain order in `webGrounding.ts` was inverted: retrieve-then-prompt
+is now the primary rung, and provider-side was subsequently removed from the
+automatic chain altogether — it runs only when a caller passes `allowProviderSide`
+for a query where iterative reformulation genuinely earns its cost.
 
 Caveat on generality: this is one query on a company with good registry
 coverage. The provider-side rung's advantage should appear on questions needing

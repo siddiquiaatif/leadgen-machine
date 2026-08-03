@@ -61,7 +61,8 @@ const RUNG_COPY: Record<string, { label: string; blurb: string }> = {
   },
   "provider-side": {
     label: "Provider-side search",
-    blurb: "The model runs and refines its own searches. Token-heavy.",
+    blurb:
+      "The model runs and refines its own searches. Measured at 353k tokens per call on average against a 200k daily pool, so it is opt-in rather than an automatic fallback.",
   },
 };
 
@@ -104,8 +105,10 @@ function GroundingUsagePanel() {
         <p className="text-xs text-muted-foreground mt-2 max-w-2xl leading-relaxed">
           Every grounding attempt records what it spent, so routing and infrastructure decisions
           rest on observed cost rather than projections. Tokens are shown first because they are
-          the budget that runs out first: one provider-side search costs roughly 90k tokens against
-          a 200k daily allowance, while the same question costs a single search credit.
+          the budget that runs out first: provider-side search averaged 353,097 tokens per call over
+          measured traffic against a 200k daily allowance — enough for one call to exhaust the day —
+          while the same question costs a single search credit. That reading is why provider-side is
+          now opt-in rather than an automatic fallback.
         </p>
       </div>
 

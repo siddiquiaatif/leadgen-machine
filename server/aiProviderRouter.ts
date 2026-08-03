@@ -111,8 +111,9 @@ export const aiProviderRouter = router({
    * Measured grounding cost per rung.
    *
    * Reports tokens alongside searches because the two budgets deplete at very
-   * different rates: one provider-side search costs ~90k tokens against a 200k
-   * daily allowance, while the same question costs one credit against a monthly
+   * different rates: provider-side search averaged 353,097 tokens per call over
+   * real traffic against a 200k daily allowance — so a single call can exhaust
+   * the day — while the same question costs one credit against a monthly
    * thousand. A searches-only view would show ample headroom on the very day
    * the pipeline stopped working.
    */

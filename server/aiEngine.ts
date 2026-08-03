@@ -61,8 +61,9 @@ export async function generateProductDetails(productName: string, hints?: string
   // Goes through `groundedAnswer` rather than `invokeAI({ webSearch: true })`
   // so it (a) lands on the cheap retrieve-then-prompt rung first and (b) is
   // counted by the meter. Calling invokeAI directly pinned this pass to
-  // provider-side search — measured at ~90,775 tokens, ~45% of the whole daily
-  // quota for one product — and left it invisible to `grounding_usage`.
+  // provider-side search — which over 33 metered calls averaged 353,097 tokens
+  // and peaked at 830,809, against a 200k/day pool, so one product could spend
+  // several days' quota — and left it invisible to `grounding_usage`.
   let researchSummary = "";
   let foundOnWeb = false;
   try {

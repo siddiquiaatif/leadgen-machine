@@ -14,9 +14,8 @@ vi.mock("./tavilySearch", async () => {
   };
 });
 
-const { groundedAnswer, looksUsable, GroundingUnavailableError } = await import(
-  "./webGrounding"
-);
+const { groundedAnswer, looksUsable, GroundingUnavailableError, PROVIDER_SIDE_MAX_TOKENS } =
+  await import("./webGrounding");
 
 const aiReply = (content: string, extra: Record<string, unknown> = {}) => ({
   choices: [{ message: { content, ...extra } }],
@@ -90,11 +89,11 @@ describe("groundedAnswer", () => {
     expect(JSON.stringify(call.messages)).toContain("body");
   });
 
-  it("falls back to provider-side search when Tavily has no key configured", async () => {
+  it("reaches provider-side when Tavily has no key AND the caller opted in", async () => {
     hasTavilyKey.mockReturnValue(false);
     invokeAI.mockResolvedValue(aiReply("Founded 1982. https://example.com/a"));
 
-    const answer = await groundedAnswer("q");
+    const answer = await groundedAnswer("q", { allowProviderSide: true });
 
     expect(answer.kind).toBe("provider-side");
     expect(answer.credits).toBe(0);
@@ -105,15 +104,20 @@ describe("groundedAnswer", () => {
     );
   });
 
-  it("names the missing key in the failure when neither rung can run", async () => {
+  it("names the missing key in the failure when neither retrieval rung can run", async () => {
     hasTavilyKey.mockReturnValue(false);
-    invokeAI.mockRejectedValue(new Error("quota exhausted"));
 
     const error = await groundedAnswer("q").catch(e => e);
 
     expect(error).toBeInstanceOf(GroundingUnavailableError);
     expect(error.message).toMatch(/TAVILY_API_KEY is not set/);
-    expect(error.message).toContain("quota exhausted");
+    // Both retrieval rungs report the same missing key, and no model was called:
+    // without a key there is nothing to read, and provider-side is not a default.
+    expect(error.attempts.map((a: { rung: string }) => a.rung)).toEqual([
+      "retrieve-then-prompt-8b",
+      "retrieve-then-prompt",
+    ]);
+    expect(invokeAI).not.toHaveBeenCalled();
   });
 
   it("treats an empty retrieval answer as a failure and moves down the chain", async () => {
@@ -123,7 +127,7 @@ describe("groundedAnswer", () => {
       .mockResolvedValueOnce(aiReply("real answer from provider search"));
     tavilySearch.mockResolvedValue(oneHit);
 
-    const answer = await groundedAnswer("q");
+    const answer = await groundedAnswer("q", { allowProviderSide: true });
 
     expect(answer.kind).toBe("provider-side");
     expect(answer.text).toBe("real answer from provider search");
@@ -151,7 +155,7 @@ describe("groundedAnswer", () => {
       })
     );
 
-    const answer = await groundedAnswer("q");
+    const answer = await groundedAnswer("q", { allowProviderSide: true });
 
     expect(answer.citations).toEqual([{ title: "MCA", url: "https://mca.gov.in/x" }]);
   });
@@ -162,20 +166,120 @@ describe("groundedAnswer", () => {
       aiReply("See https://a.example.com/p, and again https://a.example.com/p.")
     );
 
-    const answer = await groundedAnswer("q");
+    const answer = await groundedAnswer("q", { allowProviderSide: true });
 
     expect(answer.citations).toEqual([{ title: "", url: "https://a.example.com/p" }]);
   });
 
-  it("fails with every rung's reason attached when nothing can answer", async () => {
+  it("fails with every attempted rung's reason attached when nothing can answer", async () => {
     invokeAI.mockRejectedValue(new Error("quota exhausted"));
+    tavilySearch.mockRejectedValue(new Error("Tavily 429"));
+
+    const error = await groundedAnswer("q", { allowProviderSide: true }).catch(e => e);
+
+    expect(error).toBeInstanceOf(GroundingUnavailableError);
+    expect(error.message).toContain("quota exhausted");
+    expect(error.message).toContain("Tavily 429");
+    expect(error.attempts.map((a: { rung: string }) => a.rung)).toEqual([
+      "retrieve-then-prompt-8b",
+      "retrieve-then-prompt",
+      "provider-side",
+    ]);
+  });
+});
+
+/**
+ * The rung that caused every "daily token quota exhausted" failure.
+ *
+ * Measured over 33 metered calls, provider-side search averaged 353,097 tokens
+ * against a 200,000/day pool and was 99.7% of all spend. These tests pin the two
+ * properties that keep it from draining a day again: it cannot be entered without
+ * an explicit opt-in, and when it does run its output is bounded.
+ *
+ * The failure being guarded against is specifically the *fallback* shape — a rung
+ * at the end of the chain runs exactly when the cheap rungs are already failing,
+ * which is the worst moment to spend a day's budget, and it does so invisibly.
+ */
+describe("provider-side is opt-in", () => {
+  beforeEach(() => {
+    invokeAI.mockReset();
+    tavilySearch.mockReset();
+    hasTavilyKey.mockReset().mockReturnValue(true);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("is not reached when both retrieval rungs fail and the caller did not opt in", async () => {
     tavilySearch.mockRejectedValue(new Error("Tavily 429"));
 
     const error = await groundedAnswer("q").catch(e => e);
 
     expect(error).toBeInstanceOf(GroundingUnavailableError);
-    expect(error.message).toContain("quota exhausted");
-    expect(error.message).toContain("Tavily 429");
+    expect(error.attempts.map((a: { rung: string }) => a.rung)).toEqual([
+      "retrieve-then-prompt-8b",
+      "retrieve-then-prompt",
+    ]);
+    // The load-bearing assertion: no web-search call was made. A caller sees an
+    // honest failure instead of a silent six-figure token charge.
+    expect(invokeAI).not.toHaveBeenCalled();
+  });
+
+  it("is not reached even when retrieval fails and Tavily has no key, absent opt-in", async () => {
+    hasTavilyKey.mockReturnValue(false);
+
+    const error = await groundedAnswer("q").catch(e => e);
+
+    expect(error).toBeInstanceOf(GroundingUnavailableError);
+    expect(
+      error.attempts.some((a: { rung: string }) => a.rung === "provider-side")
+    ).toBe(false);
+    expect(invokeAI).not.toHaveBeenCalled();
+  });
+
+  it("is reached as a last resort once allowProviderSide is set", async () => {
+    tavilySearch.mockRejectedValue(new Error("Tavily 429"));
+    invokeAI.mockResolvedValue(aiReply("A grounded answer from the search loop."));
+
+    const answer = await groundedAnswer("q", { allowProviderSide: true });
+
+    expect(answer.kind).toBe("provider-side");
+    expect(invokeAI).toHaveBeenCalledTimes(1);
+    expect(invokeAI.mock.calls[0][0].webSearch).toBe(true);
+  });
+
+  it("`only: provider-side` still reaches it without opt-in, so measurement scripts and the test button keep working", async () => {
+    invokeAI.mockResolvedValue(aiReply("measured answer"));
+
+    const answer = await groundedAnswer("q", { only: "provider-side" });
+
+    expect(answer.kind).toBe("provider-side");
+    expect(tavilySearch).not.toHaveBeenCalled();
+  });
+
+  it("always sends a bounded max_tokens, because the router's clamp only narrows a number already present", async () => {
+    invokeAI.mockResolvedValue(aiReply("bounded answer"));
+
+    await groundedAnswer("q", { only: "provider-side" });
+
+    const sent = invokeAI.mock.calls[0][0].max_tokens;
+    expect(sent).toBe(PROVIDER_SIDE_MAX_TOKENS);
+    expect(sent).toBeTypeOf("number");
+  });
+
+  it("never lets a caller's maxTokens raise the ceiling", async () => {
+    invokeAI.mockResolvedValue(aiReply("bounded answer"));
+
+    await groundedAnswer("q", { only: "provider-side", maxTokens: 200_000 });
+
+    expect(invokeAI.mock.calls[0][0].max_tokens).toBe(PROVIDER_SIDE_MAX_TOKENS);
+  });
+
+  it("honours a caller's lower maxTokens rather than forcing the ceiling", async () => {
+    invokeAI.mockResolvedValue(aiReply("bounded answer"));
+
+    await groundedAnswer("q", { only: "provider-side", maxTokens: 512 });
+
+    expect(invokeAI.mock.calls[0][0].max_tokens).toBe(512);
   });
 });
 

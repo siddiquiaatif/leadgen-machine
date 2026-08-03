@@ -4,9 +4,10 @@
  * The build order that produced this file came from an argument about volume:
  * a projected 30k searches/month was driving an infrastructure decision while
  * nothing was counting. The counter records TOKENS alongside searches because
- * tokens are the binding budget — at ~90k tokens per provider-side search,
- * Groq's 200k/day quota breaks after two calls, long before any search quota
- * is touched.
+ * tokens are the binding budget — and it earned its keep: it showed that
+ * provider-side search averaged 353,097 tokens per call (worst 830,809) and was
+ * 99.7% of all spend, so Groq's 200k/day quota broke on a single call, long
+ * before any search quota was touched. That reading is what made the rung opt-in.
  *
  * Recording must never break the thing it measures. Every write here swallows
  * its own errors: losing a usage row is a measurement gap, whereas throwing

@@ -17,6 +17,13 @@ Provider-side spent 44.8x the tokens. The 90,775 is NOT one prompt — Groq's
 `browser_search` runs internal search/read/reason iterations and bills every
 iteration, so the figure varies with query difficulty. Treat as order-of-magnitude.
 
+> **Superseded — read before quoting 90,775.** That query turned out to be a cheap
+> outlier. Metered over 33 real calls (`scripts/token-budget-report.ts`, detailed in
+> `provider-observations-2026-08-03.md`), provider-side averaged **353,097** tokens
+> per call with a worst case of **830,809** — roughly 4x and 9x this sample. Against
+> Groq's 200,000/day pool a single average call exhausts the day, which is why the
+> rung is now opt-in (`allowProviderSide`) and sends a bounded `max_tokens`.
+
 ### Second run, including the 8B pre-filter rung
 
 Same script on a shorter variant of the question, three rungs run sequentially:
@@ -117,14 +124,15 @@ unavailable regardless of price.
 ## Volume arithmetic (per user per day)
 
 Verified extraction = 2 grounded queries + 1 extraction pass ≈ 6,000 tokens/lead
-on the cheap rung. Generate-with-AI currently uses provider-side search
-≈ 94,000 tokens per product.
+on the cheap rung. Generate-with-AI used to call provider-side search directly
+(≈ 94,000 tokens per product on the outlier sample, ~353,000 at the measured mean);
+it now goes through `groundedAnswer` and takes the cheap rung first.
 
 | Scenario | Tokens/day | vs free TPD | Groq paid cost |
 |---|---|---|---|
 | 100 leads, 1 user (cheap rung) | ~600,000 | 6x over llama-70b's 100k | ~$2.20/day, ~$67/mo |
-| 100 leads, 1 user (provider-side) | ~9,400,000 | 47x over | — |
-| 2 Generate-with-AI clicks | ~188,000 | ~94% of 120b's 200k | — |
+| 100 leads, 1 user (provider-side, at measured mean) | ~35,300,000 | ~176x over | — |
+| 1 Generate-with-AI click on provider-side (measured mean) | ~353,000 | ~1.8x of 120b's 200k | — |
 
 With the pre-filter serving reads, that ~600,000 lands against the 8B model's
 500,000 TPD rather than the 70B model's 100,000 — still over, but 1.2x over

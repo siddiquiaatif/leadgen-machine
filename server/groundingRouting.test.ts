@@ -5,8 +5,9 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
  *
  * This is a routing decision, not a formatting one, and it was the whole point
  * of the migration: research passes used to call `invokeAI({ webSearch: true })`
- * directly, which pinned them to provider-side search at ~90k tokens per pass
- * and left them out of `grounding_usage` entirely.
+ * directly, which pinned them to provider-side search — measured at an average
+ * 353,097 tokens per pass against a 200k/day pool — and left them out of
+ * `grounding_usage` entirely.
  *
  * The choice per call site is deliberately not uniform:
  *   - enrichment  → pre-filter ON. Its output is only notes for a later strict

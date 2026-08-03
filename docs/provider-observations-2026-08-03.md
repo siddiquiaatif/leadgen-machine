@@ -60,3 +60,51 @@ Two conclusions, both load-bearing:
    well-formed JSON that silently dropped required keys — exactly the failure strict schema exists to
    prevent. So the fix for a schema-incapable rung is to remove it from a schema-demanding chain, not
    to relax the request.
+
+## Where the daily token budget actually went
+
+Read back from the `grounding_usage` table with `npx tsx scripts/token-budget-report.ts` — 33 metered
+calls, so this is recorded traffic rather than a single probe.
+
+| Rung | Calls | Tokens | Avg/call |
+|---|---|---|---|
+| `provider-side` | 11 | 3,884,072 | 353,097 |
+| `retrieve-then-prompt-8b` | 6 | 10,298 | 1,716 |
+| `retrieve-then-prompt` | 16 | 2,232 | 140 |
+
+Largest single calls, all `provider-side`: 830,809 · 806,530 · 608,658 · 561,546 · 547,104.
+
+Provider-side search is **99.7% of all token spend** and the sole cause of the repeated
+"daily token quota exhausted" failures. Groq's daily pool is 200,000 tokens per model, so the largest
+single call exceeded a whole day's allowance by more than 4x, and even the *average* provider-side call
+exceeded it by 1.8x. Two consequences:
+
+1. The 90,775-token figure quoted throughout the code comments came from one early query and was
+   unrepresentative — roughly 4x below the observed mean and 9x below the worst case. Comments citing
+   it have been corrected to the measured range.
+2. The rung was passing `max_tokens: undefined`, so nothing bounded the iterative search loop. It is
+   now capped by `PROVIDER_SIDE_MAX_TOKENS` and is **opt-in** (`allowProviderSide`) rather than an
+   automatic fallback rung.
+
+## Groq per-minute ceilings seen in headers
+
+| Model | TPM |
+|---|---|
+| `openai/gpt-oss-120b` | 8,000 |
+| `openai/gpt-oss-20b` | 8,000 |
+| `llama-3.3-70b-versatile` | 12,000 |
+| `llama-3.1-8b-instant` | 6,000 |
+
+## Conflict-flattening: first attempt inconclusive
+
+`npx tsx scripts/measure-conflict-flattening.ts` over 5 Indian companies, asking each rung the same
+directorship question and looking for disagreement markers in the answers.
+
+The 8B pre-filter answered 4 of 5 (1,484–2,952 tokens, 5 citations each) and surfaced a conflict or
+status marker in **every one** of those four (`resigned`, `however, source`, `disagree`). The 70B rung
+failed all 5 — the daily quota was already drained by provider-side spend — so the run produced
+**0 of 5 comparable pairs**.
+
+So the original worry (that the cheap 8B reader silently flattens source disagreements the 70B reader
+would flag) is neither confirmed nor refuted. `verifiedExtraction` keeps `skipPrefilter: true` on the
+conservative reading until the pairs can actually be compared, which needs a day with budget in it.

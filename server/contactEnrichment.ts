@@ -155,8 +155,9 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
 
   // Run all research passes in parallel — each is independent web research.
   // Via `groundedAnswer` so each pass takes the cheap rung first and is metered.
-  // Three passes on provider-side search cost ~272k tokens — more than the whole
-  // daily quota — which made enrichment fail for reasons that looked random.
+  // Three passes on provider-side search cost ~1.06M tokens at the measured mean
+  // of 353,097 per call — five times the whole daily quota — which made enrichment
+  // fail for reasons that looked random.
   //
   // The 8B pre-filter is left ON here, unlike verified extraction. These three
   // passes are gathering notes for a later strict extraction that re-reads every

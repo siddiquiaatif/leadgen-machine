@@ -704,6 +704,53 @@ which pinned them to the expensive rung and left them invisible to `grounding_us
 - [x] Verify live that a research run now writes `grounding_usage` rows — one comparison run wrote
       three rows: 8B pre-filter 2,113 tokens / 4.6s, 70B reader 2,232 / 10.2s, provider-side
       36,292 / 12.5s. The AI Providers table shows all three rungs in chain order.
+## Bug: recurring daily-token exhaustion has one cause, not many (03 Aug 2026)
+
+User asked why tokens keep running out. Read it back from `grounding_usage` instead of guessing
+(`scripts/token-budget-report.ts`). All 3.9M metered tokens were spent today, and the split is stark:
+
+| Rung | Calls | Tokens | Avg/call |
+|---|---|---|---|
+| `provider-side` | 11 | 3,884,072 | 353,097 |
+| `retrieve-then-prompt-8b` | 6 | 10,298 | 1,716 |
+| `retrieve-then-prompt` | 16 | 2,232 | 140 |
+
+`provider-side` is **99.7%** of all token spend. Worst single calls: 830,809 / 806,530 / 608,658.
+Against Groq's 200k-per-model daily pool, *one* such call exhausts the day's budget four times over.
+
+Two distinct defects behind that:
+
+1. The earlier measurement recorded provider-side at ~90k tokens and the chain was sized on that
+   figure. Real calls run to 830k — 9x worse. Groq's `browser_search` loop re-feeds retrieved pages
+   through the model each cycle, and nothing bounds how many cycles it runs.
+2. `providerSideAnswer` passes `max_tokens: maxTokens` — **undefined** at every call site, since none
+   of the three callers pass it. The TPM clamp added earlier only narrows a number that is already
+   there (`typeof adapted.max_tokens === "number"`), so the one rung that actually needs a ceiling is
+   the only one running without any.
+
+This also explains the "exhausted every time" pattern: each exhaustion looked like an isolated
+incident, but every one of them was preceded by a provider-side call in the same session.
+
+- [x] Give the provider-side rung a hard token ceiling instead of passing `undefined`, so a single
+      research call cannot consume a whole day's pool — `PROVIDER_SIDE_MAX_TOKENS` is now always sent,
+      which also lets the existing TPM clamp narrow it (that clamp only touches a number already there)
+- [x] Demote provider-side from an automatic chain rung to opt-in. It exists to reformulate bad
+      queries on obscure companies; paying 353k tokens on average for that, automatically, is not a
+      trade worth making by default when the retrieval rungs answer for 140–1,716. Gated behind
+      `allowProviderSide`; no current caller sets it, so the automatic chain is retrieval-only
+- [x] Correct the ~90k figure recorded in `webGrounding.ts`, `aiEngine.ts`, `contactEnrichment.ts`,
+      `aiProviderRouter.ts` and `groundingUsage.ts` — five files quote it as justification, and it is
+      wrong by roughly 4x on average and 9x at worst. Also corrected the two specs repeating it, the
+      AI Providers page copy, and annotated `cost-model.md` / `ai-provider-findings.md` where the
+      single-query sample is now explicitly marked superseded (including its stale volume arithmetic)
+- [x] Vitest: provider-side always sends a bounded `max_tokens`, and is not reachable without opt-in.
+      Six specs that assumed automatic escalation were rewritten rather than deleted, so they now pin
+      the opt-in boundary. Mutation-checked: removing the gate or the ceiling fails the suite
+- [ ] Re-run the conflict-flattening measurement once the budget is not being drained (first attempt
+      today produced 0 of 5 comparable pairs — the 8B rung answered 4 of 5 and flagged a conflict
+      marker in every one, but the 70B rung was starved by provider-side's spend, so the comparison
+      the item actually asks for could not be made)
+
 - [ ] Open question the measurement raised: the 8B answer omitted the source *disagreement* that the
       70B reader flagged (one registry listing an extra director). `looksUsable` cannot catch that,
       so decide whether enrichment should demand conflict reporting or accept the flattening.
@@ -751,10 +798,11 @@ noting: under loose `json_object` all three models returned valid JSON that *omi
 which is exactly the failure mode strict schema exists to prevent — so downgrading extraction to
 `json_object` is not a fix.
 
-- [ ] Remove `llama-3.3-70b-versatile` from the `extraction` chain (keep it for research/shaping,
-      where its low hallucination rate is usable and no schema is demanded)
-- [ ] Add a startup/registry invariant so a chain can never again list a rung whose capabilities
-      cannot satisfy that chain's task — this class of bug should fail a test, not a live run
+- [x] Removed `llama-3.3-70b-versatile` from the `extraction` chain, promoting `gpt-oss-20b` into the
+      freed slot so depth was not lost. The model stays registered and available for schema-free work.
+- [x] Added `TASK_CAPABILITIES` to `aiProviders.ts` declaring each task's hard requirements, so the
+      pairing of "what a task demands" and "where a task routes" is checkable rather than an implicit
+      agreement between `DEFAULT_ROUTES` and the capability gate in `adaptRequest`.
 - [x] Vitest: every task chain contains only rungs capable of that task
       (`server/aiProviders.chainCapabilities.test.ts`, mutation-tested by re-adding the bad rung —
       also pins that no chain lists an unresolvable slug, that extraction keeps >=3 rungs across >=2

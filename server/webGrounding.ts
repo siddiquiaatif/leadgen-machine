@@ -27,9 +27,28 @@
  * and 4.8s — 44.8x cheaper — and both named the identical current board.
  * Retrieve-then-prompt also reported that its sources disagreed on the founding
  * year instead of asserting one, which is the behaviour a "verified data"
- * pipeline wants. So it is the PRIMARY rung, not a fallback: at Groq's 200k
- * tokens/day, provider-side supports about two research passes per day
- * org-wide, which is not a pipeline.
+ * pipeline wants. So it is the PRIMARY rung, not a fallback.
+ *
+ * RE-MEASURED across a day of real traffic (`scripts/token-budget-report.ts`),
+ * because that single-query figure was far too kind to provider-side. Over 33
+ * metered calls:
+ *
+ *   provider-side            11 calls  3,884,072 tokens  avg 353,097  worst 830,809
+ *   retrieve-then-prompt-8b   6 calls     10,298 tokens  avg   1,716
+ *   retrieve-then-prompt     16 calls      2,232 tokens  avg     140
+ *
+ * Provider-side was 99.7% of all token spend. The 90,775 sample was a cheap
+ * outlier: the search loop runs as many cycles as it likes, and one call can cost
+ * 830k against a 200k/day pool — enough to exhaust the day four times over. That
+ * is the whole reason this project kept hitting "daily token quota exhausted".
+ *
+ * Consequences, both enforced below:
+ *   1. Provider-side is opt-in (`allowProviderSide`), never an automatic rung.
+ *      Its value is reformulating a bad query on an obscure company; that is
+ *      worth a deliberate call, not an invisible 353k-token default.
+ *   2. It always sends a bounded `max_tokens`. Passing `undefined` let the
+ *      router's TPM clamp skip it entirely, since that clamp only narrows a
+ *      number already present.
  */
 
 import { invokeAI, type AiResponse } from "./aiRouter";
@@ -42,6 +61,18 @@ import {
   type SearchHit,
 } from "./tavilySearch";
 import type { Route } from "./aiProviders";
+
+/**
+ * Output ceiling for provider-side search.
+ *
+ * Not tuned for answer quality — chosen so that a single call cannot swallow a
+ * whole day's pool. A grounded answer about a company's directors ran 464–1,313
+ * characters in the conflict measurement, so 4k output tokens is generous for the
+ * prose while capping the blast radius. It does NOT bound the search loop's own
+ * re-feeding, which is the larger cost, so opt-in gating carries the rest of the
+ * protection.
+ */
+export const PROVIDER_SIDE_MAX_TOKENS = 4096;
 
 export type GroundingKind =
   | "provider-side"
@@ -127,7 +158,10 @@ const providerSideAnswer = async (
   const response = await invokeAI({
     task: "research",
     webSearch: true,
-    max_tokens: maxTokens,
+    // Never `undefined`: the router's TPM clamp only narrows an existing number,
+    // so an absent value meant this rung — the only one that can spend six
+    // figures per call — was also the only one running unbounded.
+    max_tokens: Math.min(maxTokens ?? PROVIDER_SIDE_MAX_TOKENS, PROVIDER_SIDE_MAX_TOKENS),
     messages: [{ role: "user", content: query }],
   });
   return {
@@ -264,16 +298,31 @@ export type GroundedAnswerOptions = {
    * used for triage, where one stronger pass beats a weak reading.
    */
   skipPrefilter?: boolean;
+  /**
+   * Permit the provider-side search rung as a last resort.
+   *
+   * Off by default because it averaged 353,097 tokens per call over real traffic
+   * against Groq's 200k/day pool (see the file header). Turn it on only where a
+   * query genuinely needs reformulating and the caller accepts that one call may
+   * consume the day's budget.
+   */
+  allowProviderSide?: boolean;
 };
+
 
 /**
  * Answer `query` with web grounding, trying each rung in turn.
  *
- * Cheap-and-sourced first, expensive-and-iterative second — see the measurement
- * in the file header. Provider-side stays in the chain because it can reformulate
- * a bad query, which retrieval cannot; it earns its tokens on obscure companies
- * where the first page of results is unhelpful, and when Tavily is unavailable.
- */
+ * Both retrieval rungs run by default, cheapest reader first. Provider-side is
+ * NOT tried automatically: measured over real traffic it averaged 353k tokens per
+ * call against a 200k/day pool, so leaving it at the end of the chain meant any
+ * pair of retrieval failures silently spent the whole day's budget. Callers that
+ * genuinely want query reformulation opt in with `allowProviderSide`.
+ *
+ * The failure mode this replaces is worth stating plainly: a rung that only runs
+ * when the others fail looks harmless, but it runs precisely when something is
+ * already wrong — the worst moment to spend 353k tokens.
+*/
 export const groundedAnswer = async (
   query: string,
   options: GroundedAnswerOptions = {}
@@ -305,6 +354,15 @@ export const groundedAnswer = async (
 
   for (const rung of rungs) {
     if (options.only && options.only !== rung.name) continue;
+    // Opt-in only. `only: "provider-side"` still reaches it, which is how the
+    // measurement scripts and the provider test button exercise the rung.
+    if (
+      rung.name === "provider-side" &&
+      !options.allowProviderSide &&
+      options.only !== "provider-side"
+    ) {
+      continue;
+    }
     if (
       options.skipPrefilter &&
       rung.name === "retrieve-then-prompt-8b" &&

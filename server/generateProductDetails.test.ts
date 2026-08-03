@@ -85,7 +85,8 @@ describe("generateProductDetails", () => {
 
     // The research pass must go through grounding, not straight to a
     // search-capable model: direct `invokeAI({ webSearch: true })` pinned this
-    // to provider-side search at ~90,775 tokens and bypassed the meter.
+    // to provider-side search, which averaged 353,097 tokens per call over real
+    // traffic, and bypassed the meter.
     expect(mockGrounded).toHaveBeenCalledTimes(1);
     expect(mockGrounded.mock.calls[0][0]).toContain("RydLoad");
 
