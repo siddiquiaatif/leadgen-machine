@@ -280,8 +280,15 @@ export const ukAdapter: RegistryAdapter = {
       key,
     );
     const hits = (search?.items || []).filter(i => (i.company_number || "").trim());
-    // Drop hits that merely share a generic word with the query.
-    const relevant = hits.filter(i => isRelevantUkHit(q, i.title || ""));
+    // When the query IS a company number, the register has already resolved it
+    // to exactly one company, so filtering those hits by NAME tokens would
+    // wrongly discard the right answer. Probed 04 Aug 2026: q=01026167 returns
+    // exactly BARCLAYS BANK PLC. Only name queries need the relevance filter.
+    const isNumberQuery = /^(?:[0-9]{8}|[A-Z]{2}[0-9]{6})$/.test(q.replace(/\s+/g, "").toUpperCase());
+    const relevant = isNumberQuery
+      ? hits.filter(i => (i.company_number || "").trim().toUpperCase() === q.replace(/\s+/g, "").toUpperCase())
+      : // Drop hits that merely share a generic word with the query.
+        hits.filter(i => isRelevantUkHit(q, i.title || ""));
     if (!relevant.length) return [];
 
     // Officer lists are the expensive part, so only hydrate the top candidates.

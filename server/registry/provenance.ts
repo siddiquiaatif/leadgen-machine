@@ -586,3 +586,166 @@ export function matchWording(j: ProvJurisdiction, asOf?: string): string {
   const when = asOf ? ` as at ${asOf}` : "";
   return `Matches the ${p.register} record${when}.`;
 }
+
+/* ------------------------------------------------------------------ *
+ * GLEIF — the one GLOBAL source, deliberately kept outside
+ * REGISTRY_PROVENANCE.
+ *
+ * GLEIF is not a national register and has no ProvJurisdiction, so it cannot
+ * live in the table above without lying about which country's register a field
+ * came from. It is declared separately, and its provenance value downstream is
+ * `global_id_registry` rather than `registry`, so a GLEIF-sourced field can
+ * never be presented with national-register authority.
+ *
+ * Endpoint reachability and response shape probed with curl from this sandbox
+ * on 04 Aug 2026 — see notes/gleif-integration-plan.md for the raw evidence.
+ * ------------------------------------------------------------------ */
+
+/**
+ * How well GLEIF itself claims the entity's reference data has been checked
+ * against the local register. GLEIF publishes this per record, and it is the
+ * honest measure of how much weight a GLEIF answer deserves.
+ */
+export type CorroborationLevel =
+  /** GLEIF validated the data against the local authoritative register. */
+  | "FULLY_CORROBORATED"
+  /** Partially validated against the local register. */
+  | "PARTIALLY_CORROBORATED"
+  /** Supplied by the entity, never checked against a register. */
+  | "ENTITY_SUPPLIED_ONLY"
+  /** GLEIF returned a level we do not recognise. */
+  | "UNKNOWN";
+
+export interface GlobalIdProvenance {
+  source: "GLEIF";
+  register: string;
+  licence: string;
+  licenceUrl: string;
+  attribution: string;
+  /** Published LEI count, active issuance. Large/mid-cap skewed, NOT SMB coverage. */
+  entityCount: number;
+  /** Stated plainly because GLEIF is easy to mistake for a global company register. */
+  coverageCaveat: string;
+  publishesOfficers: false;
+  publishesContact: false;
+  refreshCadence: "daily";
+}
+
+export const GLEIF_PROVENANCE: GlobalIdProvenance = {
+  source: "GLEIF",
+  register: "GLEIF Legal Entity Identifier (LEI) index",
+  licence: "CC0 1.0 Universal (public domain dedication)",
+  licenceUrl: "https://www.gleif.org/en/meta/lei-data-terms-of-use",
+  attribution: "Contains information from the GLEIF LEI index, used under CC0 1.0.",
+  entityCount: 2_700_000,
+  coverageCaveat:
+    "The LEI index covers entities that needed an identifier for financial-market reporting, " +
+    "so it skews to large and mid-sized companies. Most small businesses have no LEI, and " +
+    "absence of an LEI says nothing about whether a company exists.",
+  publishesOfficers: false,
+  publishesContact: false,
+  refreshCadence: "daily",
+};
+
+/** How much weight a GLEIF record deserves, in plain English, for the UI. */
+export function corroborationWording(level: CorroborationLevel): string {
+  switch (level) {
+    case "FULLY_CORROBORATED":
+      return "GLEIF reports this record as fully corroborated against the local business register.";
+    case "PARTIALLY_CORROBORATED":
+      return "GLEIF reports this record as only partially corroborated against the local business register.";
+    case "ENTITY_SUPPLIED_ONLY":
+      return "GLEIF reports this record as supplied by the entity itself and not checked against any register.";
+    default:
+      return "GLEIF did not state how far this record has been corroborated, so treat it as unconfirmed.";
+  }
+}
+
+/**
+ * GLEIF's CC0 dedication places no restriction on reuse, including outbound.
+ * That is a statement about the LICENCE only: it does not make the underlying
+ * national register's own marketing restrictions go away, which is why routing
+ * through to the national adapter re-applies that register's gate.
+ */
+export function gleifMarketingBasis(): string {
+  return (
+    "GLEIF publishes the LEI index under CC0, which places no licence restriction on reuse. " +
+    "The originating national register may still restrict marketing use of the same company's record."
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Honest reporting for jurisdictions GLEIF can reach but we cannot.
+ *
+ * GLEIF is global; our live adapters are not. When GLEIF identifies a company
+ * in, say, Germany or Japan, the temptation is to quietly fall back to web
+ * search and present the result as if a register had answered. That is the
+ * exact failure this product exists to avoid, so the gap is stated instead.
+ * ------------------------------------------------------------------ */
+
+/** True when we hold declared provenance for an ISO country code. */
+export function isProvJurisdiction(code?: string): code is ProvJurisdiction {
+  return !!code && Object.prototype.hasOwnProperty.call(REGISTRY_PROVENANCE, code);
+}
+
+/**
+ * Plain-English reason a country's register cannot be searched from here.
+ *
+ * Two cases, deliberately worded differently:
+ *  - we have declared provenance but no live access (bulk-only, credential-gated,
+ *    blocked) — we can name the register and say precisely what is missing;
+ *  - we have nothing at all for that country — we say only that, with no
+ *    invented register name.
+ */
+export function registerGapReason(code?: string): string {
+  if (!code) {
+    return "GLEIF did not state a jurisdiction for this entity, so no national register can be identified.";
+  }
+  if (!isProvJurisdiction(code)) {
+    return (
+      `No official register is connected for ${code}, so nothing about this company can be ` +
+      "confirmed against a government source here."
+    );
+  }
+  const p = REGISTRY_PROVENANCE[code];
+  switch (p.accessMode) {
+    case "live_name_search":
+      return `${p.register} is connected but was not searched for this company.`;
+    case "live_number_only":
+      return `${p.register} can only be queried by registry number, not by name.`;
+    case "bulk_only":
+      return `${p.register} publishes a bulk download only — there is no live lookup to query.`;
+    case "credentials_required":
+      return `${p.register} requires credentials we do not yet hold${p.accessNote ? `: ${p.accessNote}` : "."}`;
+    case "blocked":
+      return `${p.register} is not reachable from this service${p.accessNote ? `: ${p.accessNote}` : "."}`;
+    default:
+      return `${p.register} cannot be queried from this service.`;
+  }
+}
+
+/** Country label for any ISO code, falling back to the code itself. */
+export function countryLabel(code?: string): string {
+  if (!code) return "an unstated jurisdiction";
+  if (isProvJurisdiction(code)) return REGISTRY_PROVENANCE[code].country;
+  return EXTRA_COUNTRY_NAMES[code] || code;
+}
+
+/**
+ * Country names for codes outside the 19-register programme.
+ *
+ * Only needed so a GLEIF answer can be reported in words rather than as a bare
+ * code. It is not a claim that any of these registers is queryable.
+ */
+const EXTRA_COUNTRY_NAMES: Record<string, string> = {
+  AE: "United Arab Emirates", AR: "Argentina", AT: "Austria", BG: "Bulgaria",
+  CH: "Switzerland", CL: "Chile", CN: "China", CO: "Colombia", CY: "Cyprus",
+  DE: "Germany", GR: "Greece", HK: "Hong Kong", HR: "Croatia", HU: "Hungary",
+  ID: "Indonesia", IE: "Ireland", IL: "Israel", IS: "Iceland", IT: "Italy",
+  KR: "South Korea", KY: "Cayman Islands", LI: "Liechtenstein", LT: "Lithuania",
+  LU: "Luxembourg", MA: "Morocco", MT: "Malta", MU: "Mauritius", MX: "Mexico",
+  MY: "Malaysia", NG: "Nigeria", PE: "Peru", PH: "Philippines", PK: "Pakistan",
+  PL: "Poland", PT: "Portugal", RO: "Romania", RS: "Serbia", SA: "Saudi Arabia",
+  SI: "Slovenia", SK: "Slovakia", TH: "Thailand", TR: "Türkiye", TW: "Taiwan",
+  UA: "Ukraine", US: "United States", VN: "Vietnam", ZA: "South Africa",
+};

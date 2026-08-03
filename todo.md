@@ -620,3 +620,34 @@ Two issues to fix:
 - [ ] Run one real end-to-end generation (Zoho Corporation) and report total time,
       finish reason and the six fields.
 - [ ] Update tests for the native route, snippet cap and own-domain preference.
+
+## GLEIF global pre-resolution layer (2026-08-04)
+
+- [x] Add `gleif` to the provenance catalogue with licence (CC0) and marketing status
+- [x] Build `server/registry/gleif.ts`: name -> LEI, jurisdiction, registeredAs (local registry number), corroboration level
+- [x] Respect GLEIF rate limits with exponential backoff on HTTP 429
+- [x] Tag GLEIF-derived fields with their own provenance source, not the national register's
+- [x] Wire GLEIF pre-resolution into `lookupCompany`: resolve jurisdiction + local number before choosing an adapter
+- [x] Route national adapter lookups by registry number when GLEIF supplies one, falling back to name search
+- [x] New outcome `identified_no_register` for "GLEIF identified the entity but no live adapter for that jurisdiction" (no silent web-search fallback)
+- [x] Surface GLEIF resolution + corroboration level in the registry lookup UI
+- [x] Make the registry vs web-enrichment authority boundary explicit in the UI (separate LEI INDEX chip, GLEIF block sits outside the register card)
+- [ ] Tests for the GLEIF adapter (parsing, backoff, no-match, jurisdiction with no adapter)
+- [ ] Tests for GLEIF-first routing in lookupCompany
+
+### Found while building the GLEIF layer (2026-08-04)
+- [x] Name-similarity term in GLEIF scoring — `entity.legalName` is a TOKEN filter, so
+      "Infosys Limited" also returns "PERFECT INFOSYS PRIVATE LIMITED" with identical
+      registry-quality signals; without it, exact matches were reported "ambiguous"
+- [x] Shared `server/registry/registryNumber.ts`: which jurisdictions can actually be
+      queried by number, and how to normalise a GLEIF `registeredAs` value
+- [x] UK adapter: skip the name-relevance filter when the query is a company number
+- [x] France adapter: document the verified SIREN-in-`q` behaviour
+- [x] `resolveEntity` identifier-confirmation path (an exact number match short-circuits
+      name scoring)
+- [x] Identifier-route match score no longer reports the irrelevant NAME score
+      (Barclays showed 10/100 on its strongest possible match); added `matchBasis`
+- [x] GLEIF routing hints are dropped when the user pins a different country, so a UK
+      company number can never be sent to the Czech register
+- [x] Registry-number cache hit is exact rather than by name when GLEIF supplied a number
+- [ ] Bulk-only Nordics/Benelux ingestion service — DEFERRED at user's request

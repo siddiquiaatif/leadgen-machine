@@ -23,6 +23,8 @@ import {
   Scale,
   Search,
   ShieldAlert,
+  Globe,
+  ArrowRight,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ *
@@ -36,6 +38,7 @@ import {
 
 type LookupResult = Awaited<ReturnType<ReturnType<typeof trpc.registry.lookup.useMutation>["mutateAsync"]>>;
 type Profile = NonNullable<LookupResult["profile"]>;
+type Gleif = NonNullable<LookupResult["gleif"]>;
 type Field = { value: unknown; provenance: string; source: string; note?: string };
 
 const JURISDICTIONS = [
@@ -114,11 +117,177 @@ function MarketabilityPanel({ profile }: { profile: Profile }) {
 function ProvenanceChip({ provenance }: { provenance: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     registry: { label: "REGISTRY", cls: "bg-foreground text-background" },
+    /*
+     * Deliberately NOT the same chip as "registry". GLEIF is an authoritative
+     * identifier registry, but it is not the company's own national register, and
+     * an LEI record is not a register filing. The outline treatment keeps that
+     * distinction visible at a glance wherever the field appears.
+     */
+    global_id_registry: { label: "LEI INDEX", cls: "border border-foreground text-foreground" },
     derived: { label: "DERIVED", cls: "border border-border text-muted-foreground" },
     not_published: { label: "NOT PUBLISHED", cls: "border border-dashed border-border text-muted-foreground" },
   };
   const s = map[provenance] || map.not_published;
   return <span className={`font-mono-label text-[9px] px-1.5 py-0.5 shrink-0 ${s.cls}`}>{s.label}</span>;
+}
+
+/**
+ * What the GLEIF LEI index contributed, kept in its own block.
+ *
+ * This sits OUTSIDE the register profile card on purpose. GLEIF establishes
+ * identity and tells us which register to ask; it is not the register's own
+ * answer, so it must never be read as one. The routing line states plainly
+ * whether the national register was then asked by number or by name, because
+ * that is what determines how much the eventual match is worth.
+ */
+function GleifPanel({ gleif }: { gleif: Gleif }) {
+  const id = gleif.identity;
+  const routing = gleif.routing;
+  return (
+    <div className="border border-border">
+      <div className="px-4 py-2.5 border-b border-border flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Globe className="h-3.5 w-3.5" />
+          <p className="font-mono-label text-[10px]">GLOBAL IDENTIFICATION (LEI)</p>
+        </div>
+        <span className="font-mono-label text-[9px] px-1.5 py-0.5 border border-foreground text-foreground">
+          {gleif.outcome === "resolved"
+            ? "IDENTIFIED"
+            : gleif.outcome === "ambiguous"
+              ? "MORE THAN ONE ENTITY"
+              : gleif.outcome === "no_lei"
+                ? "NO LEI ON RECORD"
+                : "LEI INDEX UNREACHABLE"}
+        </span>
+      </div>
+
+      <div className="p-4 space-y-3">
+        <p className="text-sm leading-relaxed">{gleif.explanation}</p>
+
+        {id ? (
+          <div className="pt-1">
+            <div className="py-2.5 border-b border-border">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-mono-label text-[10px] text-muted-foreground pt-0.5">LEI</p>
+                <ProvenanceChip provenance="global_id_registry" />
+              </div>
+              <div className="flex items-start gap-2 mt-1">
+                <p className="font-mono text-[13px] break-all">{id.lei}</p>
+                <span className="pt-0.5">
+                  <CopyButton text={id.lei} />
+                </span>
+              </div>
+            </div>
+            <FieldRow label="LEGAL NAME AS FILED" field={id.legalName as Field} />
+            <FieldRow label="LOCAL REGISTRY NUMBER" field={id.localRegistryNumber as Field} mono />
+            <FieldRow label="JURISDICTION" field={id.jurisdiction as Field} />
+            <FieldRow label="LEGAL ADDRESS" field={id.legalAddress as Field} />
+            <FieldRow label="ENTITY STATUS" field={id.entityStatus as Field} />
+
+            <div className="pt-3 space-y-1">
+              <p className="font-mono-label text-[10px] text-muted-foreground">HOW MUCH THIS RECORD IS WORTH</p>
+              <p className="text-xs leading-relaxed">{id.corroborationWording}</p>
+              {id.lastUpdated ? (
+                <p className="text-[11px] text-muted-foreground pt-1">
+                  LEI record last updated {new Date(id.lastUpdated).toLocaleDateString()}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {routing && routing.mode !== "not_attempted" ? (
+          <div className="pt-2 border-t border-border">
+            <div className="flex items-start gap-2">
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 mt-0.5 text-muted-foreground" />
+              <div>
+                <p className="font-mono-label text-[10px] text-muted-foreground mb-1">
+                  {routing.mode === "number" ? "REGISTER QUERIED BY NUMBER" : "REGISTER QUERIED BY NAME"}
+                </p>
+                <p className="text-xs leading-relaxed">{routing.detail}</p>
+                {routing.numberUnusableReason ? (
+                  <p className="text-[11px] text-muted-foreground mt-1.5 leading-relaxed border-l-2 border-border pl-3">
+                    {routing.numberUnusableReason}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="pt-2 border-t border-border space-y-1">
+          <p className="font-mono-label text-[10px] text-muted-foreground">SCOPE &amp; LICENCE</p>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">{gleif.coverageCaveat}</p>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">{gleif.marketingBasis}</p>
+          <p className="text-xs pt-1">
+            <a
+              href={gleif.licenceUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="underline hover:text-primary transition-colors"
+            >
+              {gleif.licence}
+            </a>
+          </p>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">{gleif.attribution}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The GLEIF candidates, shown when GLEIF could not tell entities apart.
+ *
+ * These are LEI records, not register records, so they are listed separately from
+ * register candidates and offer a re-search by the exact filed name rather than
+ * pretending to be a confirmed record.
+ */
+function GleifCandidates({
+  candidates,
+  onPick,
+}: {
+  candidates: Gleif["candidates"];
+  onPick: (legalName: string, country?: string) => void;
+}) {
+  if (!candidates.length) return null;
+  return (
+    <div className="border border-border">
+      <div className="px-4 py-2.5 border-b border-border">
+        <p className="font-mono-label text-[10px]">ENTITIES IN THE LEI INDEX ({candidates.length})</p>
+      </div>
+      <ul>
+        {candidates.map(c => (
+          <li key={c.lei} className="px-4 py-3 border-b border-border last:border-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{c.legalName}</p>
+                <p className="font-mono text-[11px] text-muted-foreground mt-0.5 break-all">
+                  LEI {c.lei}
+                  {c.localRegistryNumber ? ` · local no. ${c.localRegistryNumber}` : ""}
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  {c.countryLabel}
+                  {c.entityStatus ? ` · ${c.entityStatus.toLowerCase()}` : ""}
+                </p>
+                {c.legalAddress ? (
+                  <p className="text-xs text-muted-foreground mt-1 break-words">{c.legalAddress}</p>
+                ) : null}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 shrink-0"
+                onClick={() => onPick(c.legalName, c.country)}
+              >
+                <span className="font-mono-label text-[10px]">SEARCH THIS ONE</span>
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -390,6 +559,8 @@ export default function CompanyLookupPage() {
       setPickedNumber(null);
       if (r.outcome === "matched") toast.success(`Matched on ${r.sourceRegister}`);
       else if (r.outcome === "needs_review") toast.info("More than one plausible company — pick the right one");
+      else if (r.outcome === "identified_no_register")
+        toast.info("Identified by LEI, but its national register is not searchable here");
       else if (r.outcome === "no_match") toast.warning("No confident match on the official register");
     },
     onError: e => toast.error(e.message),
@@ -411,6 +582,25 @@ export default function CompanyLookupPage() {
       region: region.trim() || undefined,
       jurisdiction: jurisdiction === "auto" ? undefined : (jurisdiction as Jur),
       refresh,
+    });
+  }
+
+  /**
+   * Re-run the lookup against one specific LEI entity the user picked.
+   *
+   * Uses GLEIF's exact filed legal name rather than what the user typed, which is
+   * the whole point of choosing from the list. The country is pinned when GLEIF
+   * knows it so the right register is asked.
+   */
+  function runForGleifCandidate(legalName: string, country?: string) {
+    setCompanyName(legalName);
+    const supported = JURISDICTIONS.some(j => j.value === country);
+    if (supported && country) setJurisdiction(country);
+    lookup.mutate({
+      companyName: legalName,
+      region: region.trim() || undefined,
+      jurisdiction: supported && country ? (country as Jur) : undefined,
+      refresh: false,
     });
   }
 
@@ -508,15 +698,19 @@ export default function CompanyLookupPage() {
           description="Search a company to see exactly what its national register publishes about it — and exactly what it does not."
         />
       ) : result.outcome === "matched" && result.profile ? (
-        <ProfileCard
-          profile={result.profile}
-          matchScore={result.matchScore}
-          matchReasons={result.matchReasons}
-          fromCache={result.fromCache}
-          cachedAt={result.cachedAt}
-          onRefresh={() => run(true)}
-          refreshing={busy}
-        />
+        <div className="space-y-5">
+          <ProfileCard
+            profile={result.profile}
+            matchScore={result.matchScore}
+            matchReasons={result.matchReasons}
+            fromCache={result.fromCache}
+            cachedAt={result.cachedAt}
+            onRefresh={() => run(true)}
+            refreshing={busy}
+          />
+          {/* Below the register record, never inside it. */}
+          {result.gleif ? <GleifPanel gleif={result.gleif} /> : null}
+        </div>
       ) : (
         <div className="space-y-5">
           <div className="border border-border p-4 md:p-5">
@@ -530,12 +724,20 @@ export default function CompanyLookupPage() {
                       ? "COUNTRY NOT ESTABLISHED"
                       : result.outcome === "unavailable"
                         ? "REGISTER UNAVAILABLE"
-                        : "NO VERIFIED MATCH"}
+                        : result.outcome === "identified_no_register"
+                          ? "IDENTIFIED VIA LEI · NATIONAL REGISTER NOT SEARCHABLE"
+                          : "NO VERIFIED MATCH"}
                 </p>
                 <p className="text-sm leading-relaxed">{result.explanation}</p>
               </div>
             </div>
           </div>
+
+          {result.gleif ? <GleifPanel gleif={result.gleif} /> : null}
+
+          {result.gleif?.outcome === "ambiguous" ? (
+            <GleifCandidates candidates={result.gleif.candidates} onPick={runForGleifCandidate} />
+          ) : null}
 
           {result.candidates.length ? (
             <div className="border border-border">
