@@ -23,7 +23,6 @@ import { useIsMobile } from "@/hooks/useMobile";
 import {
   Activity as ActivityIcon,
   BarChart3,
-  Bot,
   Columns3,
   FileText,
   Inbox,
@@ -53,7 +52,6 @@ const menuItems = [
   { icon: FileText, label: "Templates", path: "/templates" },
   { icon: BarChart3, label: "Analytics", path: "/analytics" },
   { icon: ActivityIcon, label: "Activity", path: "/activity" },
-  { icon: Bot, label: "AI Providers", path: "/ai-providers" },
 ];
 
 const SIDEBAR_WIDTH_KEY = "sidebar-width";

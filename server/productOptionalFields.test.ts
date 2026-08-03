@@ -6,10 +6,7 @@ import { describe, expect, it, vi } from "vitest";
  * undefined optional fields through to db.createProduct.
  */
 
-// Declared with the argument it actually receives. Previously `vi.fn(async () => 42)`
-// typed the recorded call tuple as `[]`, so `mock.calls[0][0]` was a type-level
-// fiction that only worked because specs were excluded from typecheck.
-const createProductMock = vi.fn(async (_input: Record<string, unknown>) => 42);
+const createProductMock = vi.fn(async () => 42);
 const logActivityMock = vi.fn(async () => undefined);
 
 vi.mock("./db", async importOriginal => {
@@ -36,7 +33,7 @@ describe("products.create with only a name", () => {
     expect(createProductMock).toHaveBeenCalledWith(
       expect.objectContaining({ name: "Grow Max India Pvt Ltd", userId: 7 }),
     );
-    const arg = createProductMock.mock.calls[0][0];
+    const arg = createProductMock.mock.calls[0][0] as Record<string, unknown>;
     expect(arg.description).toBeUndefined();
     expect(arg.valueProposition).toBeUndefined();
   });

@@ -34,37 +34,6 @@ export function textContent(raw: unknown): string {
   return "";
 }
 
-/**
- * Reads the text of a whole assistant message, not just its `content`.
- *
- * Reasoning models (OpenRouter's gpt-oss free slugs, among others) can return
- * `content: null` and put the answer in `reasoning` — usually when the
- * completion budget runs out during the thinking phase. Reading only `content`
- * scores those responses as empty, which upstream reports as "no research data
- * available" and blames the wrong thing. Preferring `content` and falling back
- * to the reasoning fields keeps a partial answer usable while still returning
- * "" for a genuinely empty message.
- */
-export function messageText(message: unknown): string {
-  if (!message || typeof message !== "object") return "";
-  const m = message as Record<string, unknown>;
-  const primary = textContent(m.content).trim();
-  if (primary) return primary;
-  const reasoningDetails = m.reasoning_details ?? m.reasoningDetails;
-  if (Array.isArray(reasoningDetails)) {
-    const joined = reasoningDetails
-      .map(d =>
-        d && typeof d === "object" && "text" in d
-          ? String((d as { text: unknown }).text ?? "")
-          : ""
-      )
-      .join("")
-      .trim();
-    if (joined) return joined;
-  }
-  return textContent(m.reasoning).trim();
-}
-
 /** Strips markdown fences and any prose surrounding the JSON body. */
 function stripToJson(text: string): string {
   let t = text.trim();

@@ -21,19 +21,16 @@ const extract: VerifiedExtract = {
       title: "Founder & Managing Director",
       role: "both",
       since: "2004",
-      emails: [{ value: "ravi@acmetraders.co.in", status: "verified", reason: "Deliverable", method: "syntax+mx", confidence: "mailbox_confirmed", onCompanyDomain: true, isRoleAddress: false, source: "MCA" }],
+      emails: [{ value: "ravi@acmetraders.co.in", status: "verified", reason: "Deliverable", method: "syntax+mx", onCompanyDomain: true, isRoleAddress: false, source: "MCA" }],
       phones: [{ value: "+91 98765 43210", normalized: "+919876543210", status: "verified", reason: "Valid mobile", kind: "mobile", source: "MCA" }],
       linkedinUrl: "",
       source: "MCA registry",
     },
   ],
-  companyEmails: [{ value: "info@acmetraders.co.in", status: "verified", reason: "Deliverable", method: "syntax+mx", confidence: "domain_only", onCompanyDomain: true, isRoleAddress: true, source: "official site" }],
+  companyEmails: [{ value: "info@acmetraders.co.in", status: "verified", reason: "Deliverable", method: "syntax+mx", onCompanyDomain: true, isRoleAddress: true, source: "official site" }],
   companyPhones: [{ value: "011-41019939", normalized: "+911141019939", status: "verified", reason: "Valid landline", kind: "landline", source: "official site" }],
   summary: "Ravi Sharma founded the company in 2004 and still runs it.",
-  // `confirmedMailboxes` vs `domainOnlyEmails` is the distinction the UI leans on:
-  // only the former means a specific mailbox was proven to exist. The two emails
-  // above are deliberately one of each.
-  stats: { verifiedEmails: 2, riskyEmails: 0, confirmedMailboxes: 1, domainOnlyEmails: 1, verifiedPhones: 2, people: 1 },
+  stats: { verifiedEmails: 2, riskyEmails: 0, verifiedPhones: 2, people: 1 },
   extractedAt: Date.now(),
 };
 

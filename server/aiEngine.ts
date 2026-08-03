@@ -1,7 +1,6 @@
-import { invokeAI } from "./aiRouter";
+import { invokeLLM } from "./_core/llm";
 import type { Lead, Product } from "../drizzle/schema";
-import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
-import { groundedAnswer } from "./webGrounding";
+import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 function icpSummary(product: Product): string {
   return [
@@ -58,34 +57,27 @@ export interface GeneratedProductDetails {
 
 export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
   // Step 1: web-grounded research of the product/company name.
-  // Goes through `groundedAnswer` rather than `invokeAI({ webSearch: true })`
-  // so it (a) lands on the cheap retrieve-then-prompt rung first and (b) is
-  // counted by the meter. Calling invokeAI directly pinned this pass to
-  // provider-side search — which over 33 metered calls averaged 353,097 tokens
-  // and peaked at 830,809, against a 200k/day pool, so one product could spend
-  // several days' quota — and left it invisible to `grounding_usage`.
   let researchSummary = "";
   let foundOnWeb = false;
   try {
-    const research = await groundedAnswer(
-      `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`
-    );
-    // Keep the rung's citations with the prose. The retrieve-then-prompt rung
-    // returns them separately, so dropping them here would make its research
-    // summary look unsourced next to provider-side's inline URLs.
-    researchSummary = research.citations.length > 0
-      ? `${research.text}\n\nSources consulted:\n${research.citations
-          .map(c => `- ${c.title ? `${c.title} — ` : ""}${c.url}`)
-          .join("\n")}`
-      : research.text;
+    const research = await invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [
+        {
+          role: "user",
+          content: `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Use web search to find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`,
+        },
+      ],
+      tools: [{ type: "web_search" } as never],
+    });
+    researchSummary = textContent(research.choices[0]?.message?.content).trim();
     foundOnWeb = researchSummary.toUpperCase().startsWith("FOUND");
   } catch {
     researchSummary = "";
   }
 
   // Step 2: structured extraction into product fields.
-  const response = await invokeAI({
-    task: "extraction",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -129,23 +121,13 @@ If research was not found, infer sensible values from what the product name impl
     response.choices[0]?.message?.content,
   );
   if (!result) {
-    // The router now fails over on schema violations, so reaching here means
-    // every rung produced unusable output. "Try again" would be false advice —
-    // report which routes were attempted so the cause (usually a spent daily
-    // quota) is visible instead of hidden behind a generic retry prompt.
-    const tried = response.attempts?.length
-      ? ` Providers tried: ${response.attempts.map(a => `${a.route.provider}/${a.route.model}`).join(", ")}.`
-      : "";
-    throw new Error(
-      `No AI provider returned usable product details.${tried} This usually means the day's free quota is spent — check Settings → AI Providers for reset times, or fill the fields in manually.`,
-    );
+    throw new Error("AI returned an unexpected response — please try Generate with AI again.");
   }
   return { ...result.data, researchSummary, foundOnWeb };
 }
 
 export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {
-  const response = await invokeAI({
-    task: "extraction",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -211,8 +193,7 @@ export interface ResearchResult {
 }
 
 export async function researchAndScoreLead(product: Product, lead: Lead): Promise<ResearchResult> {
-  const response = await invokeAI({
-    task: "scoring",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -273,8 +254,7 @@ export async function generateOutreach(product: Product, lead: Lead): Promise<Ou
     lead.icpRelevance ? `ICP relevance: ${lead.icpRelevance}` : "",
   ].filter(Boolean).join("\n");
 
-  const response = await invokeAI({
-    task: "outreach",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -335,8 +315,7 @@ export interface FollowUpResult {
 }
 
 export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
-  const response = await invokeAI({
-    task: "outreach",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -387,8 +366,7 @@ Return exactly two steps with dayLabel "Day 3" and "Day 7". Subjects under 60 ch
 
 /* ---------- Meeting request generation ---------- */
 export async function generateMeetingRequest(product: Product, lead: Lead): Promise<string> {
-  const response = await invokeAI({
-    task: "outreach",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -416,8 +394,7 @@ export async function generateReplySuggestion(product: Product, lead: Lead, repl
     lead.painPoints ? `Pain points: ${lead.painPoints}` : "",
   ].filter(Boolean).join("\n");
 
-  const response = await invokeAI({
-    task: "outreach",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {

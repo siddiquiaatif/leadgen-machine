@@ -51,11 +51,9 @@ describe("searchVerifiedBusinessesMulti", () => {
   });
 
   it("runs one search per type x location combination and merges deduped results", async () => {
-    // `makeRequest` accepts `Record<string, unknown>`; typing the stub's params as
-    // `Record<string, string>` made it incompatible with the signature it replaces.
-    mockRequest.mockImplementation(async (path: string, params?: Record<string, unknown>) => {
+    mockRequest.mockImplementation(async (path: string, params?: Record<string, string>) => {
       if (path.includes("textsearch")) {
-        const q = String(params?.query ?? "");
+        const q = params?.query ?? "";
         // Each combo must be an individual short query, never the full long input
         expect(q.length).toBeLessThanOrEqual(300);
         if (q.startsWith("logistics") && q.includes("Hubli")) return placesResult(["L-Hubli-1", "Shared"]) as never;
@@ -112,9 +110,9 @@ describe("searchVerifiedBusinessesMulti", () => {
 
   it("never sends a Places query over 300 chars even with overlong single terms", async () => {
     const queries: string[] = [];
-    mockRequest.mockImplementation(async (path: string, params?: Record<string, unknown>) => {
+    mockRequest.mockImplementation(async (path: string, params?: Record<string, string>) => {
       if (path.includes("textsearch")) {
-        queries.push(String(params?.query ?? ""));
+        queries.push(params?.query ?? "");
         return placesResult(["A"]) as never;
       }
       return { status: "OK", result: {} } as never;

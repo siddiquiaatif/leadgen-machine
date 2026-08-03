@@ -1,7 +1,6 @@
-import { invokeAI } from "./aiRouter";
+import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
-import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
-import { groundedAnswer } from "./webGrounding";
+import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 /* ---------- Validation: reject masked/partial/junk contact data ---------- */
 
@@ -154,31 +153,18 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
   ];
 
   // Run all research passes in parallel — each is independent web research.
-  // Via `groundedAnswer` so each pass takes the cheap rung first and is metered.
-  // Three passes on provider-side search cost ~1.06M tokens at the measured mean
-  // of 353,097 per call — five times the whole daily quota — which made enrichment
-  // fail for reasons that looked random.
-  //
-  // The 8B pre-filter is left ON here, unlike verified extraction. These three
-  // passes are gathering notes for a later strict extraction that re-reads every
-  // value and drops masked or incomplete ones, so a weaker first reading costs
-  // recall at worst, not correctness — and three parallel passes are exactly
-  // where the largest daily token pool is worth spending.
   const settled = await Promise.allSettled(passes.map(prompt =>
-    groundedAnswer(
-      prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.`,
-    ),
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
+      tools: [{ type: "web_search" } as never],
+    }),
   ));
   const findings: string[] = [];
   let anyFound = false;
   for (const s of settled) {
     if (s.status !== "fulfilled") continue;
-    const answer = s.value;
-    const text = answer.citations.length > 0
-      ? `${answer.text}\n\nSources consulted:\n${answer.citations
-          .map(c => `- ${c.title ? `${c.title} — ` : ""}${c.url}`)
-          .join("\n")}`
-      : answer.text;
+    const text = textContent(s.value.choices[0]?.message?.content).trim();
     if (text) {
       findings.push(text);
       if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
@@ -190,8 +176,7 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
   }
 
   // Structured extraction with strict anti-masking instructions
-  const response = await invokeAI({
-    task: "extraction",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {

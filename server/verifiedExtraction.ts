@@ -1,17 +1,10 @@
-import { invokeAI } from "./aiRouter";
-import { groundedAnswer, type GroundedAnswer } from "./webGrounding";
-import {
-  buildCacheKey,
-  readResearchCache,
-  writeResearchCache,
-  invalidateResearchCache,
-} from "./researchCache";
+import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
 import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
-import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
+import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
 /**
  * How many addresses to verify at once.
@@ -316,11 +309,7 @@ function rolePriority(role: VerifiedPerson["role"]): number {
  * email/phone through the free verification layer. Existing enrichment
  * findings are used as input context so nothing already discovered is lost.
  */
-export async function extractVerifiedInfo(
-  lead: Lead,
-  enrichment: EnrichedContact | null,
-  options: { refresh?: boolean } = {},
-): Promise<VerifiedExtract> {
+export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContact | null): Promise<VerifiedExtract> {
   const stageStart = Date.now();
   const stageTimings: Record<string, number> = {};
   const mark = (name: string, from: number) => {
@@ -334,28 +323,6 @@ export async function extractVerifiedInfo(
     lead.website ? `Website: ${lead.website}` : "",
   ].filter(Boolean).join("\n");
 
-  // Cache lookup happens before any spend, and covers the whole extraction —
-  // research, distillation and verification — because that is the unit a
-  // second user asking about the same company would otherwise repeat in full.
-  const cacheKey = buildCacheKey({
-    companyName: lead.companyName,
-    website: lead.website,
-    location: lead.location,
-  });
-
-  if (options.refresh) {
-    await invalidateResearchCache(cacheKey);
-  } else {
-    const cached = await readResearchCache<VerifiedExtract>(cacheKey);
-    if (cached.hit) {
-      console.log(`[verifiedExtraction] ${lead.companyName}: cache hit (${cacheKey})`);
-      // `extractedAt` deliberately keeps the ORIGINAL research date rather than
-      // being stamped to now: the UI shows the user how fresh the facts are,
-      // and a cache hit does not make week-old research newer than it is.
-      return cached.payload;
-    }
-  }
-
   const priorFindings = enrichment
     ? [
         enrichment.summary ? `Summary: ${enrichment.summary}` : "",
@@ -368,8 +335,11 @@ export async function extractVerifiedInfo(
   // Leadership-history research: who established the company, who runs it now.
   const researchStart = Date.now();
   const research = await Promise.allSettled([
-    groundedAnswer(
-      `Research the leadership history of the company below and determine two things precisely:
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{
+        role: "user",
+        content: `Research the leadership history of the company below and determine two things precisely:
 1. FOUNDER(S)/PROMOTER(S): who originally established/incorporated the company, and in which year.
 2. CURRENT DIRECTOR(S)/MANAGEMENT: who is in charge TODAY (active directors, managing director, CEO, proprietor, partners) with appointment year if available. Explicitly note anyone who has resigned or is no longer active — those must be excluded.
 If the founder is still the current director, say so explicitly.
@@ -386,64 +356,36 @@ Never report masked or partial contact values.
 
 ${identity}
 
-${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`
-      ,
-      // No 8B pre-filter on this path. Its output is surfaced to the user as
-      // verified data with a provenance trail, and the distinction that matters
-      // most here — an active director versus a resigned one, contradictory
-      // registry records — is precisely what a small model flattens. One
-      // stronger pass is cheaper than a confidently wrong director name.
-      { skipPrefilter: true }
-    ),
-    groundedAnswer(
-      `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
+${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`,
+      }],
+      tools: [{ type: "web_search" } as never],
+    }),
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{
+        role: "user",
+        content: `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
 
 ${identity}
 
-${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`
-      ,
-      { skipPrefilter: true }
-    ),
+${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
+      }],
+      tools: [{ type: "web_search" } as never],
+    }),
   ]);
   mark("research", researchStart);
 
-  const grounded = research
-    .filter((r): r is PromiseFulfilledResult<GroundedAnswer> => r.status === "fulfilled")
-    .map(r => r.value);
-
-  // Append the rung's own citations to each note. Provider-side search embeds
-  // URLs in its prose already, but the Tavily rung keeps them in a separate
-  // field, so without this the distiller would see unsourced claims from one
-  // rung and sourced ones from the other.
-  const notes = grounded
-    .map(g =>
-      g.citations.length > 0
-        ? `${g.text}\n\nSources consulted:\n${g.citations
-            .map(c => `- ${c.title ? `${c.title} — ` : ""}${c.url}`)
-            .join("\n")}`
-        : g.text
-    )
-    .filter(n => n.trim());
+  const notes = research
+    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeLLM>>> => r.status === "fulfilled")
+    .map(r => textContent(r.value.choices[0]?.message?.content).trim())
+    .filter(Boolean);
 
   if (notes.length === 0 && !priorFindings) {
-    // Name the actual cause. "Run Find Contact Info first" is a guess about
-    // operator error, and it sent us down the wrong path once already: the real
-    // reason was every AI provider being quota-exhausted, which no amount of
-    // re-running fixes. Surface the provider errors so the message distinguishes
-    // "nothing was found" from "nothing could be asked".
-    const reasons = research
-      .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-      .map(r => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
-    throw new Error(
-      reasons.length > 0
-        ? `Verified extraction failed — research could not be performed. ${reasons[0]}`
-        : "Verified extraction failed — research returned no usable content. Run Find Contact Info first."
-    );
+    throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
   }
 
   const distillStart = Date.now();
-  const response = await invokeAI({
-    task: "extraction",
+  const response = await invokeLLM({
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -632,7 +574,7 @@ Return empty arrays rather than guesses.`,
       `(${allEmails.length} email(s), ${allPhones.length} phone(s))`,
   );
 
-  const result: VerifiedExtract = {
+  return {
     companyDomain,
     legalName: (raw.legalName || "").trim().slice(0, 300),
     profile: {
@@ -654,18 +596,4 @@ Return empty arrays rather than guesses.`,
     },
     extractedAt: Date.now(),
   };
-
-  // Record what this miss cost so the cache can report its own savings later
-  // in the currency that binds. The grounding rungs plus the distillation pass
-  // are all charged to this entry, since a hit avoids every one of them.
-  const missTokens =
-    grounded.reduce((n, g) => n + (g.tokens ?? 0), 0) +
-    ((response as { usage?: { total_tokens?: number } })?.usage?.total_tokens ?? 0);
-
-  await writeResearchCache(cacheKey, identity.replace(/\n/g, " | "), result, {
-    sourceRung: grounded[0]?.kind,
-    sourceTokens: missTokens,
-  });
-
-  return result;
 }

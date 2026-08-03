@@ -297,13 +297,6 @@ const computeBackoffDelay = (
   return Math.min(Math.max(jittered, retryAfterMs ?? 0), RETRY_MAX_DELAY_MS);
 };
 
-// Which non-2xx statuses can plausibly succeed on a retry.
-// 412 in particular means the account's AI allowance is spent: retrying cannot
-// change the answer, it only adds ~30s of backoff to a request that is already
-// doomed and delays the failover to another provider.
-const isRetryableStatus = (status: number): boolean =>
-  status === 408 || status === 409 || status === 429 || status >= 500;
-
 // Retries non-2xx responses and network errors with exponential backoff, then
 // returns the final Response so callers keep their existing error handling.
 const fetchWithBackoff = async (
@@ -315,11 +308,7 @@ const fetchWithBackoff = async (
   for (let attempt = 0; attempt <= RETRY_MAX_RETRIES; attempt++) {
     try {
       const response = await fetch(url, init);
-      if (
-        response.ok ||
-        attempt === RETRY_MAX_RETRIES ||
-        !isRetryableStatus(response.status)
-      ) {
+      if (response.ok || attempt === RETRY_MAX_RETRIES) {
         return response;
       }
 
@@ -423,17 +412,9 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
 
   if (!response.ok) {
     const errorText = await response.text();
-    const error = new Error(
+    throw new Error(
       `LLM invoke failed: ${response.status} ${response.statusText} – ${errorText}`
-    ) as Error & { status?: number; body?: string; retryAfterMs?: number };
-    // The router classifies failures (quota vs rate limit vs upstream blip) to
-    // decide whether to fail over and for how long to park the provider, so the
-    // status has to survive as structured data rather than only inside a string.
-    error.status = response.status;
-    error.body = errorText;
-    const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
-    if (retryAfterMs !== undefined) error.retryAfterMs = retryAfterMs;
-    throw error;
+    );
   }
 
   return (await response.json()) as InvokeResult;
