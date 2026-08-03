@@ -43,7 +43,10 @@ import {
 } from "./tavilySearch";
 import type { Route } from "./aiProviders";
 
-export type GroundingKind = "provider-side" | "retrieve-then-prompt";
+export type GroundingKind =
+  | "provider-side"
+  | "retrieve-then-prompt"
+  | "retrieve-then-prompt-8b";
 
 export type Citation = { title: string; url: string };
 
@@ -146,11 +149,51 @@ const renderSources = (hits: SearchHit[]): string =>
     )
     .join("\n\n");
 
-/** Primary rung: retrieve first, then ask a plain chat model to read the sources. */
+/**
+ * Groq's highest-volume free model, pinned as the *first* reader of retrieved
+ * sources.
+ *
+ * Why a separate rung rather than another entry in the extraction chain: the
+ * binding budget is tokens-per-day, and each Groq model has its own daily pool
+ * — 500k for 8B against 200k for 120B and 100k for 70B. Reading five Tavily
+ * snippets is a summarisation job, which is the kind of work an 8B model does
+ * acceptably, so spending the *largest* pool on it first leaves the more
+ * faithful models for extraction and for queries the cheap reader botches.
+ *
+ * It is a pre-filter, not a replacement: 8B is materially weaker at noticing
+ * that sources contradict each other, which is exactly the behaviour this
+ * pipeline values. Its answer is therefore accepted only when it clears
+ * `looksUsable` below; anything doubtful falls through at a cost of one extra
+ * model pass.
+ */
+const PREFILTER_ROUTES: Route[] = [
+  { provider: "groq", model: "llama-3.1-8b-instant" },
+];
+
+/**
+ * Accept a pre-filter answer only when it shows evidence of having read the
+ * supplied sources.
+ *
+ * Deliberately shallow — this cannot judge correctness, only whether the reply
+ * has the *shape* of a sourced answer. A very short reply, or one that cites no
+ * source number when numbered sources were supplied, is the failure mode small
+ * models actually exhibit here: fluent generic prose that ignores the retrieved
+ * text. Rejecting it costs one stronger pass; accepting it silently would put
+ * unsourced claims into a product whose entire proposition is verification.
+ */
+export const looksUsable = (text: string): boolean => {
+  const trimmed = text.trim();
+  if (trimmed.length < 80) return false;
+  return /\[\d+\]/.test(trimmed);
+};
+
+/** Retrieve first, then ask a plain chat model to read the sources. */
 const retrieveThenPromptAnswer = async (
   query: string,
   maxTokens?: number,
-  maxResults = 5
+  maxResults = 5,
+  routes?: Route[],
+  kind: GroundingKind = "retrieve-then-prompt"
 ): Promise<GroundedAnswer> => {
   const started = Date.now();
   if (!hasTavilyKey()) throw new TavilyKeyMissingError();
@@ -166,6 +209,10 @@ const retrieveThenPromptAnswer = async (
   const response = await invokeAI({
     task: "extraction",
     max_tokens: maxTokens,
+    // Pinning routes is what makes this a distinct rung: 8B cannot do strict
+    // schemas or provider search, so it must never be reachable through the
+    // shared extraction chain, only through an explicit override like this.
+    ...(routes ? { routes } : {}),
     messages: [
       {
         role: "system",
@@ -180,10 +227,24 @@ const retrieveThenPromptAnswer = async (
     ],
   });
 
+  const text = messageText(response.choices?.[0]?.message);
+
+  // An unsourced pre-filter answer is this rung's failure, not the caller's
+  // result. The Tavily credit is already spent either way, so escalating costs
+  // one model pass rather than one credit.
+  if (kind === "retrieve-then-prompt-8b" && !looksUsable(text)) {
+    const err = new Error(
+      "8B pre-filter answer did not cite the supplied sources; escalating to a stronger reader"
+    ) as Error & { tokens?: number; credits?: number };
+    err.tokens = tokensOf(response);
+    err.credits = search.creditsUsed;
+    throw err;
+  }
+
   return {
-    text: messageText(response.choices?.[0]?.message),
+    text,
     citations: search.hits.map(h => ({ title: h.title, url: h.url })),
-    kind: "retrieve-then-prompt",
+    kind,
     servedBy: response.servedBy,
     tokens: tokensOf(response),
     credits: search.creditsUsed,
@@ -196,6 +257,13 @@ export type GroundedAnswerOptions = {
   maxResults?: number;
   /** Force one rung, for measurement and for the provider test button. */
   only?: GroundingKind;
+  /**
+   * Skip the 8B pre-filter and read the sources with the full extraction chain.
+   *
+   * For callers whose text is shown to the user as verified data rather than
+   * used for triage, where one stronger pass beats a weak reading.
+   */
+  skipPrefilter?: boolean;
 };
 
 /**
@@ -214,6 +282,17 @@ export const groundedAnswer = async (
 
   const rungs: { name: GroundingKind; run: () => Promise<GroundedAnswer> }[] = [
     {
+      name: "retrieve-then-prompt-8b",
+      run: () =>
+        retrieveThenPromptAnswer(
+          query,
+          options.maxTokens,
+          options.maxResults,
+          PREFILTER_ROUTES,
+          "retrieve-then-prompt-8b"
+        ),
+    },
+    {
       name: "retrieve-then-prompt",
       run: () =>
         retrieveThenPromptAnswer(query, options.maxTokens, options.maxResults),
@@ -226,6 +305,13 @@ export const groundedAnswer = async (
 
   for (const rung of rungs) {
     if (options.only && options.only !== rung.name) continue;
+    if (
+      options.skipPrefilter &&
+      rung.name === "retrieve-then-prompt-8b" &&
+      options.only !== "retrieve-then-prompt-8b"
+    ) {
+      continue;
+    }
     const startedAt = Date.now();
     try {
       const answer = await rung.run();
@@ -259,12 +345,18 @@ export const groundedAnswer = async (
       return answer;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // A rejected pre-filter answer still burned tokens and a credit. Carry
+      // them onto the record, or the meter reports the cheap rung as free when
+      // it is not, and the pre-filter's true cost stays invisible.
+      const spent = error as { tokens?: number; credits?: number };
       // Failures are counted deliberately: a rung permanently skipped for a
       // missing key, or failing on exhausted quota, is indistinguishable from
       // an unused rung unless the attempt itself is recorded.
       void recordGroundingUsage({
         rung: rung.name,
         ok: false,
+        tokens: typeof spent?.tokens === "number" ? spent.tokens : undefined,
+        credits: typeof spent?.credits === "number" ? spent.credits : undefined,
         ms: Date.now() - startedAt,
         query,
         error: message,

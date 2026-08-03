@@ -667,3 +667,31 @@ strict schemas, so the router trusted the 200 and handed unusable output to the 
 - [x] Replace the generic "try again" error with routes tried and the likely quota cause
 - [x] Vitest: failover on unparseable JSON, on missing required fields, no-op without a schema
 - [x] Vitest: registry neither advertises nor routes the non-compliant slug for schema work
+
+## Feature 33 — route every web-research path through the metered cheap rung
+
+Measured: provider-side search costs ~90,775 tokens/call vs ~2,026 for retrieve-then-prompt.
+`generateProductDetails` and `contactEnrichment` called `invokeAI({ webSearch: true })` directly,
+which pinned them to the expensive rung and left them invisible to `grounding_usage`.
+
+- [x] `generateProductDetails` research pass calls `groundedAnswer`
+- [x] `contactEnrichment`'s three research passes call `groundedAnswer`
+- [x] Both keep rung citations attached to the prose so summaries stay sourced
+- [x] Add `llama-3.1-8b-instant` as a cheap pre-filter rung so the unused 500k/day quota gets used
+      (own rung `retrieve-then-prompt-8b`, pinned via explicit `routes` so 8B stays unreachable
+      through the shared extraction chain, where it would break strict-schema work)
+- [x] Accept the 8B answer only when it clears `looksUsable` (cites a numbered source, not trivially
+      short) — the small-model failure mode here is fluent prose that ignores the retrieved text
+- [x] Charge a rejected pre-filter's tokens and credit to the meter, so the cheap rung is not
+      recorded as free when it escalates
+- [x] Pre-filter ON for product research and enrichment (notes feeding a later strict extraction);
+      OFF via `skipPrefilter` for `verifiedExtraction`, whose output is shown as verified data and
+      whose key distinction (active vs resigned director) is what a small model flattens
+- [x] Vitest: both migrated call sites route via grounding, not via direct provider-side search
+      (server/groundingRouting.test.ts pins the per-call-site pre-filter decision too)
+- [x] Verify live that a research run now writes `grounding_usage` rows — one comparison run wrote
+      three rows: 8B pre-filter 2,113 tokens / 4.6s, 70B reader 2,232 / 10.2s, provider-side
+      36,292 / 12.5s. The AI Providers table shows all three rungs in chain order.
+- [ ] Open question the measurement raised: the 8B answer omitted the source *disagreement* that the
+      70B reader flagged (one registry listing an extra director). `looksUsable` cannot catch that,
+      so decide whether enrichment should demand conflict reporting or accept the flattening.

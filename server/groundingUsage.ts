@@ -16,8 +16,19 @@ import { desc, gte, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { groundingUsage, type InsertGroundingUsage } from "../drizzle/schema";
 
-/** "cache" is a first-class rung: a hit is an answer served for zero cost. */
-export type UsageRung = "cache" | "retrieve-then-prompt" | "provider-side";
+/**
+ * "cache" is a first-class rung: a hit is an answer served for zero cost.
+ *
+ * The two retrieve-then-prompt variants are kept apart rather than merged
+ * because the point of the 8B pre-filter is that it draws on a different daily
+ * token pool. Blending them into one row would hide both its escalation rate
+ * and whether it is actually saving the stronger models' quota.
+ */
+export type UsageRung =
+  | "cache"
+  | "retrieve-then-prompt-8b"
+  | "retrieve-then-prompt"
+  | "provider-side";
 
 export type UsageRecord = {
   rung: UsageRung;

@@ -387,6 +387,13 @@ Never report masked or partial contact values.
 ${identity}
 
 ${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`
+      ,
+      // No 8B pre-filter on this path. Its output is surfaced to the user as
+      // verified data with a provenance trail, and the distinction that matters
+      // most here — an active director versus a resigned one, contradictory
+      // registry records — is precisely what a small model flattens. One
+      // stronger pass is cheaper than a confidently wrong director name.
+      { skipPrefilter: true }
     ),
     groundedAnswer(
       `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
@@ -394,6 +401,8 @@ ${priorFindings ? `Previously gathered research (verify and build on this):\n${p
 ${identity}
 
 ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`
+      ,
+      { skipPrefilter: true }
     ),
   ]);
   mark("research", researchStart);

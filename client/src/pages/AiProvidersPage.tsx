@@ -54,13 +54,24 @@ const RUNG_COPY: Record<string, { label: string; blurb: string }> = {
     label: "Retrieve → prompt",
     blurb: "We fetch ranked sources, then one model pass reads them.",
   },
+  "retrieve-then-prompt-8b": {
+    label: "Retrieve → prompt (8B pre-filter)",
+    blurb:
+      "The same sources, read first by a small model with its own larger daily quota. Answers that do not cite the sources are escalated.",
+  },
   "provider-side": {
     label: "Provider-side search",
     blurb: "The model runs and refines its own searches. Token-heavy.",
   },
 };
 
-const RUNG_ORDER = ["cache", "retrieve-then-prompt", "provider-side"];
+// Chain order, cheapest first, so the table reads as the path a query takes.
+const RUNG_ORDER = [
+  "cache",
+  "retrieve-then-prompt-8b",
+  "retrieve-then-prompt",
+  "provider-side",
+];
 
 const compact = (n: number) =>
   n >= 1_000_000

@@ -66,6 +66,12 @@ const main = async () => {
   const rows = [
     await run(query, "provider-side"),
     await run(query, "retrieve-then-prompt"),
+    // The pre-filter reads the same Tavily sources as the rung above it, so the
+    // only differences are the reader model and the daily pool it draws on.
+    // Printing all three side by side is the only way to judge whether the
+    // cheap reading is good enough to keep first in the chain, or whether it
+    // merely adds a wasted pass before the stronger one.
+    await run(query, "retrieve-then-prompt-8b"),
   ];
 
   console.log("rung                  ok   tokens  credits    ms  chars  cites  servedBy");
@@ -94,6 +100,20 @@ const main = async () => {
     console.log(
       "Token cost alone does not settle the order — read both answers below and " +
         "judge whether the cheaper one actually names the same verified facts."
+    );
+  }
+
+  const prefilter = rows[2];
+  if (prefilter.ok && retrieve.ok) {
+    console.log(
+      `\n8B pre-filter: ${prefilter.tokens} tokens against ${retrieve.tokens} for the ` +
+        `stronger reader, drawn from a separate 500k/day pool. Compare the two answers ` +
+        `below on whether the cheap one still reports source disagreements.`
+    );
+  } else if (!prefilter.ok) {
+    console.log(
+      `\n8B pre-filter produced no usable answer: ${prefilter.detail}\n` +
+        `In normal operation this escalates automatically, costing one extra pass.`
     );
   }
 

@@ -1,6 +1,7 @@
 import { invokeAI } from "./aiRouter";
 import type { Lead } from "../drizzle/schema";
 import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
+import { groundedAnswer } from "./webGrounding";
 
 /* ---------- Validation: reject masked/partial/junk contact data ---------- */
 
@@ -153,18 +154,30 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
   ];
 
   // Run all research passes in parallel — each is independent web research.
+  // Via `groundedAnswer` so each pass takes the cheap rung first and is metered.
+  // Three passes on provider-side search cost ~272k tokens — more than the whole
+  // daily quota — which made enrichment fail for reasons that looked random.
+  //
+  // The 8B pre-filter is left ON here, unlike verified extraction. These three
+  // passes are gathering notes for a later strict extraction that re-reads every
+  // value and drops masked or incomplete ones, so a weaker first reading costs
+  // recall at worst, not correctness — and three parallel passes are exactly
+  // where the largest daily token pool is worth spending.
   const settled = await Promise.allSettled(passes.map(prompt =>
-    invokeAI({
-      task: "research",
-      webSearch: true,
-      messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
-    }),
+    groundedAnswer(
+      prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.`,
+    ),
   ));
   const findings: string[] = [];
   let anyFound = false;
   for (const s of settled) {
     if (s.status !== "fulfilled") continue;
-    const text = messageText(s.value.choices[0]?.message);
+    const answer = s.value;
+    const text = answer.citations.length > 0
+      ? `${answer.text}\n\nSources consulted:\n${answer.citations
+          .map(c => `- ${c.title ? `${c.title} — ` : ""}${c.url}`)
+          .join("\n")}`
+      : answer.text;
     if (text) {
       findings.push(text);
       if (text.toUpperCase().startsWith("FOUND")) anyFound = true;

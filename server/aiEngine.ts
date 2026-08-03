@@ -1,6 +1,7 @@
 import { invokeAI } from "./aiRouter";
 import type { Lead, Product } from "../drizzle/schema";
 import { JSON_MAX_TOKENS, messageText, parseLLMJson, textContent } from "./llmJson";
+import { groundedAnswer } from "./webGrounding";
 
 function icpSummary(product: Product): string {
   return [
@@ -57,20 +58,25 @@ export interface GeneratedProductDetails {
 
 export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
   // Step 1: web-grounded research of the product/company name.
+  // Goes through `groundedAnswer` rather than `invokeAI({ webSearch: true })`
+  // so it (a) lands on the cheap retrieve-then-prompt rung first and (b) is
+  // counted by the meter. Calling invokeAI directly pinned this pass to
+  // provider-side search — measured at ~90,775 tokens, ~45% of the whole daily
+  // quota for one product — and left it invisible to `grounding_usage`.
   let researchSummary = "";
   let foundOnWeb = false;
   try {
-    const research = await invokeAI({
-      task: "research",
-      webSearch: true,
-      messages: [
-        {
-          role: "user",
-          content: `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Use web search to find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`,
-        },
-      ],
-    });
-    researchSummary = messageText(research.choices[0]?.message);
+    const research = await groundedAnswer(
+      `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`
+    );
+    // Keep the rung's citations with the prose. The retrieve-then-prompt rung
+    // returns them separately, so dropping them here would make its research
+    // summary look unsourced next to provider-side's inline URLs.
+    researchSummary = research.citations.length > 0
+      ? `${research.text}\n\nSources consulted:\n${research.citations
+          .map(c => `- ${c.title ? `${c.title} — ` : ""}${c.url}`)
+          .join("\n")}`
+      : research.text;
     foundOnWeb = researchSummary.toUpperCase().startsWith("FOUND");
   } catch {
     researchSummary = "";

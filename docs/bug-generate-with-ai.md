@@ -71,3 +71,21 @@ The 20B slug failed identically on three separate attempts, so this is
 deterministic behaviour for that slug, not a flaky sample. The other two return
 clean, complete JSON. `strictSchema` therefore has to be corrected for the 20B
 free slug only — the registry is right about the rest.
+
+## Live browser verification — 03 Aug 2026, 09:22 IST
+
+Ran Generate with AI on `/products` in the sandbox preview.
+
+| Run | Product | HTTP | Duration | Outcome |
+|---|---|---|---|---|
+| Before fix (08:40) | RydLoad | 500 | 138.2s | `AI returned an unexpected response`, thrown at aiEngine.ts:125 |
+| After fix (09:22) | LoadGo | 200 | 86.2s | All six fields populated, `foundOnWeb: true` |
+
+The successful response filled description, value proposition and all four ICP
+fields, and the research summary carried inline source markers.
+
+Open observation, not a regression: 86.2s exceeds the dialog's "~20–40 seconds"
+copy and leaves thin headroom against the 180s Autoscale request timeout in
+production. The pre-fix run took 138.2s because it walked the whole chain before
+throwing — a run that failed over on a slower day could approach the ceiling.
+Worth tracking as its own item.
