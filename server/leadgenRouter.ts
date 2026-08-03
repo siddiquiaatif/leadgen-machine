@@ -10,6 +10,13 @@ import { importsRouter } from "./importRouter";
 import { bulkActionsRouter } from "./bulkActionsRouter";
 import { enrichLeadContacts, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 import { extractVerifiedInfo, type VerifiedExtract } from "./verifiedExtraction";
+import {
+  AI_BASE_URL_SETTING,
+  AI_MODEL_SETTING,
+  DEFAULT_AI_BASE_URL,
+  DEFAULT_AI_MODEL,
+  getAiConfig,
+} from "./selfHostedAi";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -725,4 +732,36 @@ export const leadgenRouter = router({
   imports: importsRouter,
   /* ---------- Feature 30: Queued bulk lead actions (no selection cap) ---------- */
   bulkActions: bulkActionsRouter,
+
+  /* ---------- Self-hosted AI stack settings ---------- */
+  settings: router({
+    getAiConfig: protectedProcedure.query(async () => {
+      const config = await getAiConfig();
+      return { ...config, defaults: { baseUrl: DEFAULT_AI_BASE_URL, model: DEFAULT_AI_MODEL } };
+    }),
+    setAiConfig: protectedProcedure
+      .input(z.object({
+        // Not `.min(1)`: clearing a field is a supported action meaning
+        // "fall back to the built-in default", so empty strings are valid input.
+        baseUrl: z.string().trim().max(500),
+        model: z.string().trim().max(200),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const baseUrl = input.baseUrl.replace(/\/+$/, "");
+        if (baseUrl && !/^https?:\/\/\S+$/i.test(baseUrl)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "AI base URL must start with http:// or https://",
+          });
+        }
+        await db.setSetting(AI_BASE_URL_SETTING, baseUrl || null);
+        await db.setSetting(AI_MODEL_SETTING, input.model || null);
+        await db.logActivity({
+          userId: ctx.user.id,
+          type: "ai_settings_updated",
+          detail: `Self-hosted AI settings updated: ${baseUrl || DEFAULT_AI_BASE_URL} / ${input.model || DEFAULT_AI_MODEL}`,
+        });
+        return getAiConfig();
+      }),
+  }),
 });

@@ -538,3 +538,43 @@ and neither can be honestly ticked from this sandbox.
       duplicate-ping guard is unit-tested and mutation-tested, but the real race is cross-process
       (dev server vs cron worker) and cannot be reproduced in-process, because the `inFlight` lock
       makes a second same-process drain return "busy".
+
+## Feature 30: Self-hosted AI stack for "Generate with AI" (SearXNG + Ollama)
+
+Option A scope, user-confirmed: rewire `aiEngine.ts` only. `contactEnrichment.ts` and
+`verifiedExtraction.ts` stay on the built-in LLM for now.
+
+- [x] Add `server/selfHostedAi.ts`: SearXNG search client (`/search/search?q=<encoded>&format=json`,
+      top 5 results per query, dedupe by URL, 20s timeout) and Ollama chat client
+      (`/ollama/v1/chat/completions`, OpenAI-compatible, `Authorization: Bearer ollama`,
+      temperature 0.3, max_tokens 2000, 120s timeout). Every request to the user's base URL sends
+      the `ngrok-skip-browser-warning: 1` header.
+- [x] Defensive parsing: strip `<think>...</think>` blocks and markdown code fences before
+      `JSON.parse`.
+- [x] Read "AI base URL" and "AI model" from `app_settings` at call time (not module load), with
+      defaults `https://leadline.ngrok-free.app` and `qwen3:8b`.
+- [x] Rewire `generateProductDetails`: build 2-3 queries from the product name, feed the deduped
+      snippets plus name/hints into the local model, map the parsed JSON to the same six product
+      fields. Remove the `invokeLLM` call and the `tools: [{ type: "web_search" }]` usage from this
+      path. No built-in LLM fallback under any circumstances.
+- [x] Failure handling: on timeout, non-200, or unparseable JSON surface exactly "Local AI stack
+      unreachable — make sure start.sh is running on your laptop." and do not retry the built-in LLM.
+- [x] Add `leadgen.settings.getAiConfig` / `setAiConfig` procedures and a Settings page with
+      editable "AI base URL" and "AI model" fields, plus a sidebar entry.
+- [x] Tests: query construction, top-5 cap and URL dedupe, think-block/fence stripping, timeout and
+      non-200 failure messaging, settings override honoured at call time, and a guard proving the
+      product-details path never calls the built-in LLM.
+
+### Deferred — Option B follow-up pass (user-confirmed; do not start unprompted)
+
+User will validate output quality on the product-details path first. Constraints recorded now so
+they are not lost:
+
+- [ ] Rewire `contactEnrichment.ts` (1 call site, 3 prompts) and `verifiedExtraction.ts` (2 call
+      sites) onto the self-hosted stack.
+- [ ] Re-tune those enrichment prompts for raw SearXNG snippet input rather than provider-synthesised
+      prose.
+- [ ] Raise `max_tokens` to ~8000 for those paths — 2000 is sized only for the six short product
+      fields.
+- [ ] Convert the 3-5 parallel `Promise.allSettled` LLM passes to sequential calls: the user's local
+      server processes one request at a time, so parallel calls queue and hit timeouts.

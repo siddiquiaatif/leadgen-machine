@@ -1,6 +1,14 @@
 import { invokeLLM } from "./_core/llm";
 import type { Lead, Product } from "../drizzle/schema";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
+import {
+  LocalAiError,
+  formatSearchResults,
+  getAiConfig,
+  ollamaChat,
+  parseLocalAiJson,
+  runSearchQueries,
+} from "./selfHostedAi";
 
 function icpSummary(product: Product): string {
   return [
@@ -55,75 +63,89 @@ export interface GeneratedProductDetails {
   foundOnWeb: boolean;
 }
 
+/** The three queries used to ground product-detail generation. */
+export function productResearchQueries(productName: string): string[] {
+  const name = productName.trim();
+  return [name, `${name} pricing features`, `${name} target customers use cases`];
+}
+
+const PRODUCT_FIELDS = [
+  "description",
+  "valueProposition",
+  "icpIndustry",
+  "icpCompanySize",
+  "icpJobTitles",
+  "icpGeography",
+] as const;
+
+type ProductFields = Record<(typeof PRODUCT_FIELDS)[number], string>;
+
+/**
+ * Generates product description + ICP fields using the user's self-hosted stack
+ * (SearXNG for grounding, local Ollama model for extraction).
+ *
+ * Deliberately has no built-in-LLM fallback. The user's requirement is that a
+ * down tunnel is visible immediately rather than being papered over by metered
+ * inference, so every failure — search wipeout, chat timeout, non-200, or a reply
+ * that is not JSON — surfaces the same actionable message.
+ */
 export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
-  // Step 1: web-grounded research of the product/company name.
-  let researchSummary = "";
-  let foundOnWeb = false;
-  try {
-    const research = await invokeLLM({
-      model: "gemini-3-flash-preview",
-      messages: [
-        {
-          role: "user",
-          content: `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Use web search to find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`,
-        },
-      ],
-      tools: [{ type: "web_search" } as never],
-    });
-    researchSummary = textContent(research.choices[0]?.message?.content).trim();
-    foundOnWeb = researchSummary.toUpperCase().startsWith("FOUND");
-  } catch {
-    researchSummary = "";
+  const { baseUrl, model } = await getAiConfig();
+
+  // Step 1: grounding. SearXNG returns link + snippet only; there is no scraper,
+  // so the snippets plus the user's own hints are the whole evidence base.
+  const results = await runSearchQueries(baseUrl, productResearchQueries(productName));
+  const snippets = formatSearchResults(results);
+  const foundOnWeb = results.length > 0;
+
+  // Step 2: extraction by the local model. `/no_think` must lead the system
+  // message — Qwen3 treats it as a directive only in that position.
+  const raw = await ollamaChat(baseUrl, model, [
+    {
+      role: "system",
+      content: `/no_think
+You are a B2B go-to-market strategist. Using the web search results provided, produce concise fields for a lead-generation tool.
+
+Return ONLY a JSON object — no prose, no markdown fences, no explanation — with exactly these six string keys:
+- "description": 2-3 sentences describing what the product does, grounded in the search results when they cover it.
+- "valueProposition": 1-2 sentence benefit statement usable in a cold outreach email.
+- "icpIndustry": comma-separated target industries, under 200 characters.
+- "icpCompanySize": target company size range, e.g. "1-50 employees (small businesses, local operators)", under 150 characters.
+- "icpJobTitles": comma-separated decision-maker titles to target, under 200 characters.
+- "icpGeography": target geography or region, under 150 characters.
+
+If the search results do not cover this specific product, infer sensible values from what the name implies and stay generic rather than inventing specific false claims.`,
+    },
+    {
+      role: "user",
+      content: `PRODUCT NAME: ${productName}
+${hints ? `USER CONTEXT: ${hints}\n` : ""}
+WEB SEARCH RESULTS:
+${snippets || "(no search results — infer from the name)"}`,
+    },
+  ]);
+
+  const parsed = parseLocalAiJson<Partial<ProductFields>>(raw);
+  if (!parsed || typeof parsed !== "object") {
+    throw new LocalAiError("local model reply was not parseable JSON");
   }
 
-  // Step 2: structured extraction into product fields.
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You are a B2B go-to-market strategist. Based on the research about a product/company, produce concise fields for a lead-generation tool:
-- description: 2-3 sentences describing what the product does (factual, grounded in research when available).
-- valueProposition: 1-2 sentence compelling benefit statement usable in cold outreach emails.
-- icpIndustry: comma-separated target industries (keep under 200 chars).
-- icpCompanySize: target company size range, e.g. "1-50 employees (small businesses, local operators)" (keep under 150 chars).
-- icpJobTitles: comma-separated decision-maker titles to target (keep under 200 chars).
-- icpGeography: target geography/region (keep under 150 chars).
-If research was not found, infer sensible values from what the product name implies, staying generic rather than inventing specific false claims.`,
-      },
-      {
-        role: "user",
-        content: `PRODUCT NAME: ${productName}\n${hints ? `USER CONTEXT: ${hints}\n` : ""}\nRESEARCH:\n${researchSummary || "(no research available — infer from the name)"}`,
-      },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "product_details",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            description: { type: "string" },
-            valueProposition: { type: "string" },
-            icpIndustry: { type: "string" },
-            icpCompanySize: { type: "string" },
-            icpJobTitles: { type: "string" },
-            icpGeography: { type: "string" },
-          },
-          required: ["description", "valueProposition", "icpIndustry", "icpCompanySize", "icpJobTitles", "icpGeography"],
-          additionalProperties: false,
-        },
-      },
-    },
-  });
-  const result = parseLLMJson<Omit<GeneratedProductDetails, "researchSummary" | "foundOnWeb">>(
-    response.choices[0]?.message?.content,
-  );
-  if (!result) {
-    throw new Error("AI returned an unexpected response — please try Generate with AI again.");
+  const fields = {} as ProductFields;
+  for (const key of PRODUCT_FIELDS) {
+    const value = parsed[key];
+    fields[key] = typeof value === "string" ? value.trim() : "";
   }
-  return { ...result.data, researchSummary, foundOnWeb };
+  if (PRODUCT_FIELDS.every(key => fields[key].length === 0)) {
+    throw new LocalAiError("local model returned no usable product fields");
+  }
+
+  const researchSummary = results.length
+    ? `Grounded in ${results.length} web result${results.length === 1 ? "" : "s"} via self-hosted search:\n${results
+        .map(r => `- ${r.title || r.url} (${r.url})`)
+        .join("\n")}`
+    : "";
+
+  return { ...fields, researchSummary, foundOnWeb };
 }
 
 export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {

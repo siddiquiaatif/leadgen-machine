@@ -32,6 +32,7 @@ import {
   Menu,
   Package,
   PanelLeft,
+  Settings as SettingsIcon,
   Upload,
   Users,
 } from "lucide-react";
@@ -52,6 +53,7 @@ const menuItems = [
   { icon: FileText, label: "Templates", path: "/templates" },
   { icon: BarChart3, label: "Analytics", path: "/analytics" },
   { icon: ActivityIcon, label: "Activity", path: "/activity" },
+  { icon: SettingsIcon, label: "Settings", path: "/settings" },
 ];
 
 const SIDEBAR_WIDTH_KEY = "sidebar-width";
