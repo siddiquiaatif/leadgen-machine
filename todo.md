@@ -651,3 +651,19 @@ instrument and cache first, revisit SearXNG when a real number exists.
 - [x] Vitest: usage recording never throws, key normalisation, TTL expiry, hit accounting
 - [x] Surface per-rung searches/tokens and cache savings in the AI Providers page
 - [ ] Re-examine SearXNG vs BYO-key once a week of real usage data exists
+
+## Bug: "AI returned an unexpected response" on Generate with AI (03 Aug 2026)
+
+Root cause: `openai/gpt-oss-20b:free` on OpenRouter accepted a strict JSON schema, returned HTTP 200
+with `finish_reason: "stop"`, and answered with a markdown table. The registry claimed it supported
+strict schemas, so the router trusted the 200 and handed unusable output to the caller.
+
+- [x] Reproduce and capture the raw provider response rather than guessing at the cause
+- [x] Probe every OpenRouter free slug for real strict-schema compliance
+- [x] Correct `strictSchema: false` for `openai/gpt-oss-20b:free`
+- [x] Remove the non-compliant slug from the extraction chain; keep verified slugs as depth
+- [x] Treat a schema-violating 200 as a rung failure in `invokeAI` so the chain fails over
+- [x] Bill tokens burned by a rejected response so the throttle ledger stays honest
+- [x] Replace the generic "try again" error with routes tried and the likely quota cause
+- [x] Vitest: failover on unparseable JSON, on missing required fields, no-op without a schema
+- [x] Vitest: registry neither advertises nor routes the non-compliant slug for schema work

@@ -39,6 +39,7 @@ import {
   recordTokens,
 } from "./aiThrottle";
 import { currentRoutes } from "./aiRoutePreferences";
+import { parseLLMJson } from "./llmJson";
 
 export type AiRequest = Omit<InvokeParams, "model"> & {
   task: AiTask;
@@ -78,6 +79,59 @@ const isRateLimited = (status: number) => status === 429;
 
 const isRetryableUpstream = (status: number) =>
   status === 408 || status === 409 || status >= 500;
+
+/**
+ * Names of the top-level keys a strict schema requires, if the request carries
+ * one. Used to check that a rung actually answered in the requested shape.
+ */
+const requiredSchemaKeys = (params: AiRequest): string[] => {
+  const rf =
+    params.responseFormat ??
+    params.response_format ??
+    params.outputSchema ??
+    params.output_schema;
+  if (!rf || typeof rf !== "object" || !("json_schema" in rf)) return [];
+  const schema = (rf as {
+    json_schema?: { strict?: boolean; schema?: { required?: unknown } };
+  }).json_schema;
+  if (!schema?.strict) return [];
+  const required = schema.schema?.required;
+  return Array.isArray(required) ? required.map(String) : [];
+};
+
+/**
+ * Did this rung answer in the shape the caller demanded?
+ *
+ * A provider that ignores `response_format` returns HTTP 200 with
+ * `finish_reason: "stop"` and confident prose — the single worst failure mode in
+ * the chain, because every transport-level signal says success while the payload
+ * is unusable. Observed 2026-08-03 on `openai/gpt-oss-20b:free`, which answered a
+ * six-field product schema with a markdown table of field names.
+ *
+ * Validating here rather than at each call site means one unusable answer costs a
+ * failover instead of a user-visible error, and the capability registry stops
+ * being the only line of defence against a provider that misreports itself.
+ */
+const schemaViolation = (
+  params: AiRequest,
+  result: InvokeResult
+): string | null => {
+  const required = requiredSchemaKeys(params);
+  if (required.length === 0) return null;
+
+  const content = result.choices?.[0]?.message?.content;
+  const parsed = parseLLMJson<Record<string, unknown>>(content);
+  if (!parsed) return "response was not parseable JSON despite a strict schema";
+
+  if (!parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) {
+    return "response JSON was not an object despite a strict schema";
+  }
+  const missing = required.filter(k => !(k in parsed.data));
+  if (missing.length > 0) {
+    return `response omitted required schema fields: ${missing.join(", ")}`;
+  }
+  return null;
+};
 
 const parseRetryAfterMs = (value: string | null): number | undefined => {
   if (!value) return undefined;
@@ -293,6 +347,17 @@ export async function invokeAI(params: AiRequest): Promise<AiResponse> {
         route.provider === "manus"
           ? await invokeLLM(adapted)
           : await callOpenAiCompatible(provider, adapted);
+      // A rung can return 200 with an answer that ignores the schema. That is a
+      // failure of this rung, not of the request, so bill the tokens it burned
+      // and move on rather than handing the caller something unusable.
+      const violation = schemaViolation(params, result);
+      if (violation) {
+        const burned = (result as { usage?: { total_tokens?: number } })?.usage
+          ?.total_tokens;
+        if (typeof burned === "number") recordTokens(key, burned);
+        attempts.push({ route, error: violation });
+        continue;
+      }
       // Bill the local ledger with the provider's own figure so the next
       // pre-flight check knows how much daily budget is actually left.
       const spent = (result as { usage?: { total_tokens?: number } })?.usage

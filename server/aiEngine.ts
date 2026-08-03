@@ -122,7 +122,16 @@ If research was not found, infer sensible values from what the product name impl
     response.choices[0]?.message?.content,
   );
   if (!result) {
-    throw new Error("AI returned an unexpected response — please try Generate with AI again.");
+    // The router now fails over on schema violations, so reaching here means
+    // every rung produced unusable output. "Try again" would be false advice —
+    // report which routes were attempted so the cause (usually a spent daily
+    // quota) is visible instead of hidden behind a generic retry prompt.
+    const tried = response.attempts?.length
+      ? ` Providers tried: ${response.attempts.map(a => `${a.route.provider}/${a.route.model}`).join(", ")}.`
+      : "";
+    throw new Error(
+      `No AI provider returned usable product details.${tried} This usually means the day's free quota is spent — check Settings → AI Providers for reset times, or fill the fields in manually.`,
+    );
   }
   return { ...result.data, researchSummary, foundOnWeb };
 }

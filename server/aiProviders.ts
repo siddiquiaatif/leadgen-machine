@@ -241,22 +241,29 @@ export const PROVIDERS: ProviderSpec[] = [
     models: [
       {
         id: "openai/gpt-oss-20b:free",
-        label: "GPT-OSS 20B (free slug, strict schema)",
+        label: "GPT-OSS 20B (free slug, prose only)",
         capabilities: {
           // Search is provided by OpenRouter's plugin layer rather than the
           // model, so it is available on every slug here (probe-confirmed).
           webSearch: true,
-          strictSchema: true,
+          // Probe-corrected 2026-08-03: OpenRouter does NOT enforce
+          // `response_format` for this slug. Three identical schema-constrained
+          // requests each returned a markdown table of field *names* with
+          // `finish_reason: "stop"` — a confident, unparseable answer, which is
+          // worse than an error because the chain treats it as success. Its
+          // Groq-hosted sibling honours schemas; this OpenRouter-hosted copy
+          // does not, so the flag has to be per-route, not per-weights.
+          strictSchema: false,
           jsonObject: true,
           toolUse: true,
         },
         contextWindow: 131072,
         notes:
-          "Same weights as the Groq 20B entry, reached through a different quota pool — useful precisely because it does not share Groq's daily cap. Slower to first token (~8s observed).",
+          "Same weights as the Groq 20B entry, reached through a different quota pool. Usable only for prose tasks: structured outputs are not enforced here (verified 2026-08-03), so the router skips it for schema-constrained work. Slower to first token (~8s observed).",
       },
       {
         id: "nvidia/nemotron-3-super-120b-a12b:free",
-        label: "Nemotron 3 Super 120B (free slug, strict schema)",
+        label: "Nemotron 3 Super 120B (free slug, strict schema verified)",
         capabilities: {
           webSearch: true,
           strictSchema: true,
@@ -264,11 +271,11 @@ export const PROVIDERS: ProviderSpec[] = [
           toolUse: true,
         },
         contextWindow: 262144,
-        notes: "Largest free slug that advertises structured outputs.",
+        notes: "Largest free slug with structured outputs verified end-to-end (2026-08-03): returned complete, schema-valid JSON. Slow — ~27s observed.",
       },
       {
         id: "google/gemma-4-26b-a4b-it:free",
-        label: "Gemma 4 26B (free slug, strict schema)",
+        label: "Gemma 4 26B (free slug, strict schema verified)",
         capabilities: {
           webSearch: true,
           strictSchema: true,
@@ -276,7 +283,7 @@ export const PROVIDERS: ProviderSpec[] = [
           toolUse: true,
         },
         contextWindow: 262144,
-        notes: "Fastest of the verified free slugs (~1s).",
+        notes: "Fastest of the verified free slugs (~5s on the schema probe) and returned complete, schema-valid JSON (verified 2026-08-03).",
       },
     ],
   },
@@ -328,7 +335,11 @@ export type Route = { provider: ProviderId; model: string };
  * - extraction: pure schema shaping from supplied notes. Faithfulness dominates,
  *   so the lowest-hallucination model leads, backed by strict-schema models.
  *   No web search is involved, so OpenRouter's free slugs are genuinely $0 here
- *   and provide real failover depth once Groq is exhausted.
+ *   and provide real failover depth once Groq is exhausted — but only the slugs
+ *   whose schema compliance was verified end-to-end. `gpt-oss-20b:free` was
+ *   removed on 2026-08-03 after it answered schema-constrained requests with a
+ *   markdown table; Gemma leads the OpenRouter rungs because it is ~5x faster
+ *   than Nemotron on the same probe.
  * - scoring / outreach: judgement work, where general reasoning matters more
  *   than faithfulness, so the strongest model leads. Also search-free, so the
  *   free OpenRouter slugs are safe as the last rung.
@@ -343,8 +354,8 @@ export const DEFAULT_ROUTES: Record<AiTask, Route[]> = {
     { provider: "groq", model: "llama-3.3-70b-versatile" },
     { provider: "groq", model: "openai/gpt-oss-120b" },
     { provider: "manus", model: "gemini-3-flash-preview" },
-    { provider: "openrouter", model: "openai/gpt-oss-20b:free" },
     { provider: "openrouter", model: "google/gemma-4-26b-a4b-it:free" },
+    { provider: "openrouter", model: "nvidia/nemotron-3-super-120b-a12b:free" },
   ],
   scoring: [
     { provider: "manus", model: "gemini-3-flash-preview" },
