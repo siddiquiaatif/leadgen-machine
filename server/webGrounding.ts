@@ -22,10 +22,14 @@
  * difference invisible. Instead each rung reports what it spent, so the
  * trade-off is measured rather than assumed — see `scripts/compare-grounding.ts`.
  *
- * A consequence worth stating: retrieve-then-prompt is not merely a fallback.
- * If it is genuinely cheaper in tokens, it may deserve to run BEFORE the free
- * provider-side budget is exhausted, preserving that budget for the work that
- * actually needs iterative search.
+ * MEASURED (2026-08-03, scripts/compare-grounding.ts, same query): provider-side
+ * spent 90,775 tokens / 18.6s; retrieve-then-prompt spent 2,026 tokens, 1 credit
+ * and 4.8s — 44.8x cheaper — and both named the identical current board.
+ * Retrieve-then-prompt also reported that its sources disagreed on the founding
+ * year instead of asserting one, which is the behaviour a "verified data"
+ * pipeline wants. So it is the PRIMARY rung, not a fallback: at Groq's 200k
+ * tokens/day, provider-side supports about two research passes per day
+ * org-wide, which is not a pipeline.
  */
 
 import { invokeAI, type AiResponse } from "./aiRouter";
@@ -110,7 +114,7 @@ const citationsFromResponse = (response: AiResponse): Citation[] => {
   return out.filter(c => (seen.has(c.url) ? false : (seen.add(c.url), true)));
 };
 
-/** Rung 1: let the model run its own searches. */
+/** Fallback rung: let the model run and refine its own searches. */
 const providerSideAnswer = async (
   query: string,
   maxTokens?: number
@@ -141,7 +145,7 @@ const renderSources = (hits: SearchHit[]): string =>
     )
     .join("\n\n");
 
-/** Rung 2: retrieve first, then ask a plain chat model to read the sources. */
+/** Primary rung: retrieve first, then ask a plain chat model to read the sources. */
 const retrieveThenPromptAnswer = async (
   query: string,
   maxTokens?: number,
@@ -196,9 +200,10 @@ export type GroundedAnswerOptions = {
 /**
  * Answer `query` with web grounding, trying each rung in turn.
  *
- * Order is provider-side first while its free budget lasts, then Tavily. Both
- * are free; the ordering reflects quality today, and is expected to be revisited
- * once the cost comparison has real numbers behind it.
+ * Cheap-and-sourced first, expensive-and-iterative second — see the measurement
+ * in the file header. Provider-side stays in the chain because it can reformulate
+ * a bad query, which retrieval cannot; it earns its tokens on obscure companies
+ * where the first page of results is unhelpful, and when Tavily is unavailable.
  */
 export const groundedAnswer = async (
   query: string,
@@ -208,13 +213,13 @@ export const groundedAnswer = async (
 
   const rungs: { name: GroundingKind; run: () => Promise<GroundedAnswer> }[] = [
     {
-      name: "provider-side",
-      run: () => providerSideAnswer(query, options.maxTokens),
-    },
-    {
       name: "retrieve-then-prompt",
       run: () =>
         retrieveThenPromptAnswer(query, options.maxTokens, options.maxResults),
+    },
+    {
+      name: "provider-side",
+      run: () => providerSideAnswer(query, options.maxTokens),
     },
   ];
 

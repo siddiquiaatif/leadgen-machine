@@ -31,24 +31,10 @@ describe("groundedAnswer", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it("uses provider-side search first and reports zero credits for it", async () => {
-    invokeAI.mockResolvedValue(aiReply("Founded 1982 by the Virani brothers. https://example.com/a"));
-
-    const answer = await groundedAnswer("who founded Balaji Wafers");
-
-    expect(answer.kind).toBe("provider-side");
-    expect(answer.credits).toBe(0);
-    expect(answer.tokens).toBe(1200);
-    expect(tavilySearch).not.toHaveBeenCalled();
-    expect(invokeAI).toHaveBeenCalledWith(
-      expect.objectContaining({ task: "research", webSearch: true })
-    );
-  });
-
-  it("falls back to retrieve-then-prompt when provider-side search fails", async () => {
-    invokeAI
-      .mockRejectedValueOnce(new Error("all routes failed: quota exhausted"))
-      .mockResolvedValueOnce(aiReply("The founders were the Virani brothers [1]."));
+  // Order matters and is the whole point of the measurement: provider-side cost
+  // 44.8x the tokens for the same answer, so the cheap rung must run first.
+  it("uses retrieve-then-prompt first and never touches provider-side search when it succeeds", async () => {
+    invokeAI.mockResolvedValue(aiReply("The founders were the Virani brothers [1]."));
     tavilySearch.mockResolvedValue({
       query: "q",
       answer: "",
@@ -63,12 +49,12 @@ describe("groundedAnswer", () => {
     expect(answer.citations).toEqual([
       { title: "Wikipedia", url: "https://en.wikipedia.org/x" },
     ]);
+    expect(invokeAI).toHaveBeenCalledTimes(1);
+    expect(invokeAI.mock.calls[0][0].webSearch).toBeFalsy();
   });
 
-  it("reads sources with the extraction chain, not the search-capable one — otherwise the fallback dies with the thing it is backing up", async () => {
-    invokeAI
-      .mockRejectedValueOnce(new Error("no search-capable route available"))
-      .mockResolvedValueOnce(aiReply("answer [1]"));
+  it("reads sources with the extraction chain, not the search-capable one — otherwise the cheap rung dies whenever the expensive chain is spent", async () => {
+    invokeAI.mockResolvedValue(aiReply("answer [1]"));
     tavilySearch.mockResolvedValue({
       query: "q",
       answer: "",
@@ -78,29 +64,43 @@ describe("groundedAnswer", () => {
 
     await groundedAnswer("q");
 
-    const secondCall = invokeAI.mock.calls[1][0];
-    expect(secondCall.task).toBe("extraction");
-    expect(secondCall.webSearch).toBeFalsy();
+    const call = invokeAI.mock.calls[0][0];
+    expect(call.task).toBe("extraction");
+    expect(call.webSearch).toBeFalsy();
     // The retrieved text must actually reach the model.
-    expect(JSON.stringify(secondCall.messages)).toContain("body");
+    expect(JSON.stringify(call.messages)).toContain("body");
   });
 
-  it("skips the Tavily rung with a clear reason when no key is configured", async () => {
+  it("falls back to provider-side search when Tavily has no key configured", async () => {
+    hasTavilyKey.mockReturnValue(false);
+    invokeAI.mockResolvedValue(aiReply("Founded 1982. https://example.com/a"));
+
+    const answer = await groundedAnswer("q");
+
+    expect(answer.kind).toBe("provider-side");
+    expect(answer.credits).toBe(0);
+    expect(answer.tokens).toBe(1200);
+    expect(tavilySearch).not.toHaveBeenCalled();
+    expect(invokeAI).toHaveBeenCalledWith(
+      expect.objectContaining({ task: "research", webSearch: true })
+    );
+  });
+
+  it("names the missing key in the failure when neither rung can run", async () => {
     hasTavilyKey.mockReturnValue(false);
     invokeAI.mockRejectedValue(new Error("quota exhausted"));
 
-    await expect(groundedAnswer("q")).rejects.toBeInstanceOf(GroundingUnavailableError);
-    expect(tavilySearch).not.toHaveBeenCalled();
+    const error = await groundedAnswer("q").catch(e => e);
 
-    await groundedAnswer("q").catch((e: InstanceType<typeof GroundingUnavailableError>) => {
-      expect(e.message).toMatch(/TAVILY_API_KEY is not set/);
-    });
+    expect(error).toBeInstanceOf(GroundingUnavailableError);
+    expect(error.message).toMatch(/TAVILY_API_KEY is not set/);
+    expect(error.message).toContain("quota exhausted");
   });
 
-  it("treats an empty provider-side answer as a failure and moves down the chain", async () => {
+  it("treats an empty retrieval answer as a failure and moves down the chain", async () => {
     invokeAI
       .mockResolvedValueOnce(aiReply("   "))
-      .mockResolvedValueOnce(aiReply("real answer [1]"));
+      .mockResolvedValueOnce(aiReply("real answer from provider search"));
     tavilySearch.mockResolvedValue({
       query: "q",
       answer: "",
@@ -110,12 +110,12 @@ describe("groundedAnswer", () => {
 
     const answer = await groundedAnswer("q");
 
-    expect(answer.kind).toBe("retrieve-then-prompt");
-    expect(answer.text).toBe("real answer [1]");
+    expect(answer.kind).toBe("provider-side");
+    expect(answer.text).toBe("real answer from provider search");
   });
 
   it("honours `only` so a rung can be measured in isolation without the other silently covering for it", async () => {
-    invokeAI.mockResolvedValue(aiReply("answer [1]"));
+    invokeAI.mockResolvedValue(aiReply("answer with sources"));
     tavilySearch.mockResolvedValue({
       query: "q",
       answer: "",
@@ -123,14 +123,16 @@ describe("groundedAnswer", () => {
       creditsUsed: 1,
     });
 
-    const answer = await groundedAnswer("q", { only: "retrieve-then-prompt" });
+    const answer = await groundedAnswer("q", { only: "provider-side" });
 
-    expect(answer.kind).toBe("retrieve-then-prompt");
+    expect(answer.kind).toBe("provider-side");
+    expect(tavilySearch).not.toHaveBeenCalled();
     expect(invokeAI).toHaveBeenCalledTimes(1);
-    expect(invokeAI.mock.calls[0][0].task).toBe("extraction");
+    expect(invokeAI.mock.calls[0][0].task).toBe("research");
   });
 
   it("prefers structured annotations over scraped URLs for provider-side citations", async () => {
+    hasTavilyKey.mockReturnValue(false);
     invokeAI.mockResolvedValue(
       aiReply("Founded 1982. https://scraped.example.com/ignored", {
         annotations: [
@@ -145,6 +147,7 @@ describe("groundedAnswer", () => {
   });
 
   it("de-duplicates repeated URLs scraped from prose", async () => {
+    hasTavilyKey.mockReturnValue(false);
     invokeAI.mockResolvedValue(
       aiReply("See https://a.example.com/p, and again https://a.example.com/p.")
     );
@@ -165,4 +168,3 @@ describe("groundedAnswer", () => {
     expect(error.message).toContain("Tavily 429");
   });
 });
-
