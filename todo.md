@@ -981,3 +981,15 @@ and they split into two groups with very different value:
 - `webGrounding.test.ts`: top-level `await` needs a newer `module`.
   These pass under Vitest because esbuild transpiles with different settings than `tsc` uses here, so
   including specs also means giving them a `target`/`module` that matches how they actually run.
+
+## Local development environment (03 Aug 2026)
+
+- [x] Document running the project from a fresh GitHub clone (`docs/running-locally.md`)
+- [x] Document self-hosting outside Manus, incl. what breaks (`docs/self-hosting.md`)
+- [x] Add `server/_core/localDevAuth.ts` — env-gated local sign-in, since Manus OAuth cannot
+      complete on `http://localhost` (`Secure` cookies + unregistered redirect URI)
+- [x] Wire the fallback into `createContext` so it never overrides a real session
+- [x] Add `pnpm seed:dev-user` (`scripts/seed-dev-user.mjs`), idempotent, refuses non-local databases
+- [x] Pin all three safety gates in `server/localDevAuth.test.ts` (9 specs, mutation-checked)
+- [ ] Replace the Manus Maps proxy with a direct Google Places key so verified discovery works locally
+- [ ] Provide a local cron substitute for the Heartbeat-driven jobs (follow-ups, imports, bulk queues)
