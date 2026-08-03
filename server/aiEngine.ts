@@ -1,4 +1,4 @@
-import { invokeLLM } from "./_core/llm";
+import { invokeAI } from "./aiRouter";
 import type { Lead, Product } from "../drizzle/schema";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
@@ -60,15 +60,15 @@ export async function generateProductDetails(productName: string, hints?: string
   let researchSummary = "";
   let foundOnWeb = false;
   try {
-    const research = await invokeLLM({
-      model: "gemini-3-flash-preview",
+    const research = await invokeAI({
+      task: "research",
+      webSearch: true,
       messages: [
         {
           role: "user",
           content: `Research the product or company named "${productName}"${hints ? ` (context: ${hints})` : ""}. Use web search to find its official website, app store listings, LinkedIn page, news, or any related public information. Summarize in under 200 words: what the product/company does, its key features, target customers, market/geography, and anything relevant for B2B outreach targeting. Start your reply with "FOUND:" if you located credible public info about this specific product/company, or "NOT_FOUND:" if you could not (then describe what the name most plausibly implies instead).`,
         },
       ],
-      tools: [{ type: "web_search" } as never],
     });
     researchSummary = textContent(research.choices[0]?.message?.content).trim();
     foundOnWeb = researchSummary.toUpperCase().startsWith("FOUND");
@@ -77,7 +77,8 @@ export async function generateProductDetails(productName: string, hints?: string
   }
 
   // Step 2: structured extraction into product fields.
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "extraction",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -127,7 +128,8 @@ If research was not found, infer sensible values from what the product name impl
 }
 
 export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "extraction",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -193,7 +195,8 @@ export interface ResearchResult {
 }
 
 export async function researchAndScoreLead(product: Product, lead: Lead): Promise<ResearchResult> {
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "scoring",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -254,7 +257,8 @@ export async function generateOutreach(product: Product, lead: Lead): Promise<Ou
     lead.icpRelevance ? `ICP relevance: ${lead.icpRelevance}` : "",
   ].filter(Boolean).join("\n");
 
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "outreach",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -315,7 +319,8 @@ export interface FollowUpResult {
 }
 
 export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "outreach",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -366,7 +371,8 @@ Return exactly two steps with dayLabel "Day 3" and "Day 7". Subjects under 60 ch
 
 /* ---------- Meeting request generation ---------- */
 export async function generateMeetingRequest(product: Product, lead: Lead): Promise<string> {
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "outreach",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {
@@ -394,7 +400,8 @@ export async function generateReplySuggestion(product: Product, lead: Lead, repl
     lead.painPoints ? `Pain points: ${lead.painPoints}` : "",
   ].filter(Boolean).join("\n");
 
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "outreach",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {

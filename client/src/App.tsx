@@ -17,6 +17,7 @@ import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
 import ImportHistoryPage from "./pages/ImportHistoryPage";
 import CompanyLookupPage from "./pages/CompanyLookupPage";
+import AiProvidersPage from "./pages/AiProvidersPage";
 
 function Router() {
   return (
@@ -35,6 +36,7 @@ function Router() {
           <Route path={"/templates"} component={TemplatesPage} />
           <Route path={"/analytics"} component={AnalyticsPage} />
           <Route path={"/activity"} component={ActivityPage} />
+          <Route path={"/ai-providers"} component={AiProvidersPage} />
           <Route path={"/404"} component={NotFound} />
           <Route component={NotFound} />
         </Switch>

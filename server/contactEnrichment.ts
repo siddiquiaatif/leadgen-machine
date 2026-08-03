@@ -1,4 +1,4 @@
-import { invokeLLM } from "./_core/llm";
+import { invokeAI } from "./aiRouter";
 import type { Lead } from "../drizzle/schema";
 import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
 
@@ -154,10 +154,10 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
 
   // Run all research passes in parallel — each is independent web research.
   const settled = await Promise.allSettled(passes.map(prompt =>
-    invokeLLM({
-      model: "gemini-3-flash-preview",
+    invokeAI({
+      task: "research",
+      webSearch: true,
       messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
-      tools: [{ type: "web_search" } as never],
     }),
   ));
   const findings: string[] = [];
@@ -176,7 +176,8 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
   }
 
   // Structured extraction with strict anti-masking instructions
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "extraction",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {

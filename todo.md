@@ -538,3 +538,43 @@ and neither can be honestly ticked from this sandbox.
       duplicate-ping guard is unit-tested and mutation-tested, but the real race is cross-process
       (dev server vs cron worker) and cannot be reproduced in-process, because the `inFlight` lock
       makes a second same-process drain return "busy".
+
+## Feature 30: Multi-provider AI layer with model selection (user request)
+
+Goal: stop depending on a single paid proxy. Route Info Extraction and Research through 3-4
+selectable models (free tiers first), with capability-aware routing and automatic failover.
+
+- [x] Provider registry (`server/aiProviders.ts`): OpenAI-compatible adapters for Groq, Cerebras,
+      Manus built-in proxy, and OpenRouter — each declaring base URL, key env var, and capabilities
+- [x] Capability metadata per provider/model: `strictSchema`, `toolUse`, `webSearch`, contextWindow,
+      RPM and RPD limits, plus a `trainsOnData` flag so privacy-unsafe tiers can be excluded
+- [x] Capability-aware routing: never send `strict: true` to a provider without constrained decoding,
+      never send `web_search` to a provider that lacks it — skip the candidate instead of trusting it
+- [x] Failover chain on 412 / 429 / 5xx: walk the priority list, record which provider served the call
+- [x] RPM throttle so the parallel enrichment passes (`Promise.allSettled` in contactEnrichment,
+      `mapWithConcurrency` in verifiedExtraction) cannot trip per-minute limits
+- [x] Task-to-model routing table with independent choices for `extraction`, `research`, `scoring`,
+      `outreach` — extraction/research default to free tiers, scoring keeps the strongest model
+- [x] CORRECTED, no work needed: I planned to split `web_search` + `json_schema` calls into two
+      passes. Auditing all 13 `invokeLLM` blocks by brace-matching (see /home/ubuntu/callsite-audit.md)
+      shows **no call site binds both** — the pipeline already separates 4 gather calls (web_search,
+      free text, model hardcoded to gemini-3-flash-preview) from 8 shape calls (strict json_schema,
+      no tools, no model field). The two-pass design I proposed is already the existing architecture.
+- [x] Route the 8 schema-only calls, which currently send no `model` at all and silently inherit the
+      proxy default, through explicit task-based model selection
+- [x] Handle the non-function `{ type: "web_search" }` tool shape properly instead of the current
+      `as never` cast, since each provider expresses web search differently
+- [x] Short-circuit 412 in the retry path — non-retryable statuses now fail fast and carry the HTTP
+      status on the thrown error so the router can classify quota vs transient failures
+- [x] Persist model preferences in `app_settings` (`ai_route_preferences`), sanitised against the
+      registry on read, cached for 5s, with the default chain always appended as failover depth
+- [x] Settings page `/ai-providers`: per-task model dropdowns, provider health cards (key set / no key,
+      free-vs-paid, no-training-on-data), live per-model minute/day usage and cooldown reason, and a
+      per-model "test" button that pins the single route so a pass cannot be faked by failover
+- [x] Clear degradation message naming the real cause when every provider is exhausted — the router
+      raises an AggregateAiError listing each attempted route and its reason
+- [x] Vitest coverage: capability filtering, failover order, throttle behaviour, routing persistence,
+      preference sanitisation/merging, and privacy-flag exclusion (563 tests passing)
+- [ ] Add GROQ_API_KEY (and optionally OPENROUTER_API_KEY) so the free tiers actually take traffic —
+      until then every chain falls through to the paid Manus proxy
+- [ ] Verify from the published site that free providers are not blocking Cloud Run data-centre IPs

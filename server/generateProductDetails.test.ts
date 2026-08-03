@@ -1,16 +1,16 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-vi.mock("./_core/llm", () => ({
-  invokeLLM: vi.fn(),
+vi.mock("./aiRouter", () => ({
+  invokeAI: vi.fn(),
 }));
 vi.mock("./db", () => ({
   logActivity: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { invokeLLM } from "./_core/llm";
+import { invokeAI } from "./aiRouter";
 import { generateProductDetails } from "./aiEngine";
 
-const mockInvoke = vi.mocked(invokeLLM);
+const mockInvoke = vi.mocked(invokeAI);
 
 function llmResponse(content: string) {
   return { choices: [{ message: { role: "assistant", content } }] } as never;
@@ -46,12 +46,16 @@ describe("generateProductDetails", () => {
     expect(result.icpJobTitles).toContain("Owner");
     expect(result.icpGeography).toContain("India");
 
-    // First call must request the web_search builtin tool
-    const firstCall = mockInvoke.mock.calls[0][0] as { tools?: unknown[] };
-    expect(firstCall.tools).toEqual([{ type: "web_search" }]);
+    // First call is the grounded research pass. It declares the intent and lets
+    // the router attach whatever tool shape the chosen provider understands,
+    // rather than hardcoding one provider's web_search dialect here.
+    const firstCall = mockInvoke.mock.calls[0][0];
+    expect(firstCall.task).toBe("research");
+    expect(firstCall.webSearch).toBe(true);
 
-    // Second call must request strict JSON schema output
-    const secondCall = mockInvoke.mock.calls[1][0] as { response_format?: { type: string } };
+    // Second call must request strict JSON schema output on the extraction route
+    const secondCall = mockInvoke.mock.calls[1][0];
+    expect(secondCall.task).toBe("extraction");
     expect(secondCall.response_format?.type).toBe("json_schema");
   });
 

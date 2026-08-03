@@ -1,4 +1,4 @@
-import { invokeLLM } from "./_core/llm";
+import { invokeAI } from "./aiRouter";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
@@ -335,8 +335,9 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
   // Leadership-history research: who established the company, who runs it now.
   const researchStart = Date.now();
   const research = await Promise.allSettled([
-    invokeLLM({
-      model: "gemini-3-flash-preview",
+    invokeAI({
+      task: "research",
+      webSearch: true,
       messages: [{
         role: "user",
         content: `Research the leadership history of the company below and determine two things precisely:
@@ -358,10 +359,10 @@ ${identity}
 
 ${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`,
       }],
-      tools: [{ type: "web_search" } as never],
     }),
-    invokeLLM({
-      model: "gemini-3-flash-preview",
+    invokeAI({
+      task: "research",
+      webSearch: true,
       messages: [{
         role: "user",
         content: `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
@@ -370,13 +371,12 @@ ${identity}
 
 ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
       }],
-      tools: [{ type: "web_search" } as never],
     }),
   ]);
   mark("research", researchStart);
 
   const notes = research
-    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeLLM>>> => r.status === "fulfilled")
+    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeAI>>> => r.status === "fulfilled")
     .map(r => textContent(r.value.choices[0]?.message?.content).trim())
     .filter(Boolean);
 
@@ -385,7 +385,8 @@ ${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
   }
 
   const distillStart = Date.now();
-  const response = await invokeLLM({
+  const response = await invokeAI({
+    task: "extraction",
     max_tokens: JSON_MAX_TOKENS,
     messages: [
       {

@@ -1,0 +1,202 @@
+import { describe, expect, it, beforeEach, vi, afterEach } from "vitest";
+
+import { adaptRequest, resolveRoutes } from "./aiRouter";
+import { DEFAULT_ROUTES, getModel, getProvider, PROVIDERS } from "./aiProviders";
+import {
+  __resetThrottle,
+  acquireSlot,
+  checkAvailability,
+  markUnavailable,
+} from "./aiThrottle";
+
+const groq = getProvider("groq")!;
+const strictModel = getModel("groq", "openai/gpt-oss-120b")!;
+const plainModel = getModel("groq", "llama-3.3-70b-versatile")!;
+
+const strictSchemaRequest = {
+  task: "extraction" as const,
+  messages: [{ role: "user" as const, content: "hi" }],
+  response_format: {
+    type: "json_schema" as const,
+    json_schema: { name: "x", strict: true, schema: { type: "object" } },
+  },
+};
+
+describe("adaptRequest capability filtering", () => {
+  it("skips a model that cannot honour a strict schema", () => {
+    // llama-3.3-70b on Groq has no constrained decoding. Sending it a strict
+    // schema would yield plausible but unvalidated JSON, so it must be skipped.
+    expect(adaptRequest(strictSchemaRequest, groq, plainModel)).toBeNull();
+  });
+
+  it("accepts a model that supports strict schemas and stamps the model id", () => {
+    const adapted = adaptRequest(strictSchemaRequest, groq, strictModel);
+    expect(adapted).not.toBeNull();
+    expect(adapted!.model).toBe("openai/gpt-oss-120b");
+  });
+
+  it("skips a model without web search when the caller requires it", () => {
+    const request = {
+      task: "research" as const,
+      webSearch: true,
+      messages: [{ role: "user" as const, content: "find x" }],
+    };
+    expect(adaptRequest(request, groq, plainModel)).toBeNull();
+  });
+
+  it("attaches the web_search tool only for search-capable models", () => {
+    const adapted = adaptRequest(
+      {
+        task: "research",
+        webSearch: true,
+        messages: [{ role: "user", content: "find x" }],
+      },
+      groq,
+      strictModel
+    );
+    expect(adapted).not.toBeNull();
+    expect(adapted!.tools).toEqual([{ type: "web_search" }]);
+  });
+
+  it("does not attach a search tool when the caller did not ask for one", () => {
+    const adapted = adaptRequest(strictSchemaRequest, groq, strictModel);
+    expect(adapted!.tools).toBeUndefined();
+  });
+
+  it("strips routing-only fields so they never reach the provider payload", () => {
+    const adapted = adaptRequest(
+      {
+        task: "extraction",
+        routes: [{ provider: "groq", model: "openai/gpt-oss-120b" }],
+        messages: [{ role: "user", content: "hi" }],
+      },
+      groq,
+      strictModel
+    );
+    expect(adapted).not.toBeNull();
+    expect("task" in adapted!).toBe(false);
+    expect("routes" in adapted!).toBe(false);
+    expect("webSearch" in adapted!).toBe(false);
+  });
+
+  it("also detects strict schemas passed via the outputSchema alias", () => {
+    const request = {
+      task: "extraction" as const,
+      messages: [{ role: "user" as const, content: "hi" }],
+      outputSchema: {
+        type: "json_schema" as const,
+        json_schema: { name: "x", strict: true, schema: { type: "object" } },
+      },
+    };
+    expect(adaptRequest(request, groq, plainModel)).toBeNull();
+    expect(adaptRequest(request, groq, strictModel)).not.toBeNull();
+  });
+});
+
+describe("routing table", () => {
+  it("uses the task chain by default and an override when supplied", async () => {
+    await expect(resolveRoutes({ task: "scoring", messages: [] })).resolves.toEqual(
+      DEFAULT_ROUTES.scoring
+    );
+    const override = [{ provider: "groq" as const, model: "x" }];
+    await expect(
+      resolveRoutes({ task: "scoring", messages: [], routes: override })
+    ).resolves.toBe(override);
+  });
+
+  it("leads extraction with the lowest-hallucination model available", () => {
+    const first = DEFAULT_ROUTES.extraction[0];
+    const model = getModel(first.provider, first.model)!;
+    const rates = PROVIDERS.flatMap(p => p.models)
+      .map(m => m.hallucinationRate)
+      .filter((r): r is number => typeof r === "number");
+    expect(model.hallucinationRate).toBe(Math.min(...rates));
+  });
+
+  it("leads every research route with a web-search-capable model", () => {
+    for (const route of DEFAULT_ROUTES.research) {
+      const model = getModel(route.provider, route.model)!;
+      expect(model.capabilities.webSearch).toBe(true);
+    }
+  });
+
+  it("gives extraction a fallback chain rather than a single provider", () => {
+    const providers = new Set(DEFAULT_ROUTES.extraction.map(r => r.provider));
+    expect(providers.size).toBeGreaterThan(1);
+  });
+
+  it("references only models that exist in the registry", () => {
+    for (const [, routes] of Object.entries(DEFAULT_ROUTES)) {
+      for (const route of routes) {
+        expect(getModel(route.provider, route.model)).toBeDefined();
+      }
+    }
+  });
+});
+
+describe("privacy constraints on the registry", () => {
+  it("contains no provider that trains on submitted data", () => {
+    // This pipeline handles third-party names, phones and emails. A tier that
+    // trains on submissions would create GDPR/DPDP exposure, so none may be
+    // registered even when the free quota is attractive.
+    expect(PROVIDERS.filter(p => p.trainsOnData)).toEqual([]);
+  });
+
+  it("does not claim Cerebras is usable without a payment method", () => {
+    expect(getProvider("cerebras")!.freeWithoutCard).toBe(false);
+  });
+});
+
+describe("throttle", () => {
+  beforeEach(() => {
+    __resetThrottle();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reports a provider as available before any traffic", () => {
+    expect(checkAvailability("k", { rpm: 2, rpd: 5 }).ok).toBe(true);
+  });
+
+  it("blocks further calls once the daily allowance is spent", async () => {
+    const limits = { rpm: 10, rpd: 2 };
+    await acquireSlot("k", limits);
+    await acquireSlot("k", limits);
+    const state = checkAvailability("k", limits);
+    expect(state.ok).toBe(false);
+    if (!state.ok) expect(state.reason).toBe("daily request limit reached");
+  });
+
+  it("paces callers that exceed the per-minute ceiling instead of failing them", async () => {
+    const limits = { rpm: 1, rpd: 100 };
+    await acquireSlot("k", limits);
+    let released = false;
+    const pending = acquireSlot("k", limits).then(() => {
+      released = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(released).toBe(false); // still held back inside the same minute
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+    expect(released).toBe(true);
+  });
+
+  it("parks a provider after a quota error so later calls skip it", () => {
+    markUnavailable("k", "quota exhausted", 15 * 60_000);
+    const state = checkAvailability("k", { rpm: 10, rpd: 10 });
+    expect(state.ok).toBe(false);
+    if (!state.ok) {
+      expect(state.reason).toBe("quota exhausted");
+      expect(state.retryAfterMs).toBeGreaterThan(0);
+    }
+  });
+
+  it("lets a parked provider recover once the cooldown elapses", async () => {
+    markUnavailable("k", "rate limited", 60_000);
+    expect(checkAvailability("k", {}).ok).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(checkAvailability("k", {}).ok).toBe(true);
+  });
+});
