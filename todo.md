@@ -632,8 +632,8 @@ Two issues to fix:
 - [x] New outcome `identified_no_register` for "GLEIF identified the entity but no live adapter for that jurisdiction" (no silent web-search fallback)
 - [x] Surface GLEIF resolution + corroboration level in the registry lookup UI
 - [x] Make the registry vs web-enrichment authority boundary explicit in the UI (separate LEI INDEX chip, GLEIF block sits outside the register card)
-- [ ] Tests for the GLEIF adapter (parsing, backoff, no-match, jurisdiction with no adapter)
-- [ ] Tests for GLEIF-first routing in lookupCompany
+- [x] Tests for the GLEIF adapter (parsing, backoff, no-match, jurisdiction with no adapter) — server/gleifResolution.test.ts, 29 specs
+- [x] Tests for GLEIF-first routing in lookupCompany (number-route normalisation, blocked-route reasons, identifier-confirmed resolution)
 
 ### Found while building the GLEIF layer (2026-08-04)
 - [x] Name-similarity term in GLEIF scoring — `entity.legalName` is a TOKEN filter, so
@@ -651,3 +651,7 @@ Two issues to fix:
       company number can never be sent to the Czech register
 - [x] Registry-number cache hit is exact rather than by name when GLEIF supplied a number
 - [ ] Bulk-only Nordics/Benelux ingestion service — DEFERRED at user's request
+- [x] Research and document the exact registration path for the three free-credential registries (docs/registry-credentials-registration.md)
+- [ ] Wire Australia ABR adapter once the authentication GUID is supplied (ABR_AUTH_GUID)
+- [ ] Wire Japan NTA corporate-number adapter once the application ID is supplied (NTA_HOUJIN_APP_ID), including the mandatory NTA attribution string in the JP provenance record
+- [ ] Wire New Zealand NZBN adapter once the subscription key is supplied (NZBN_SUBSCRIPTION_KEY), using Ocp-Apim-Subscription-Key and ETag/If-None-Match on refresh
