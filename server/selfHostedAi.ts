@@ -29,9 +29,32 @@ export const DEFAULT_AI_MODEL = "qwen3:8b";
 export const AI_BASE_URL_SETTING = "self_hosted_ai_base_url";
 export const AI_MODEL_SETTING = "self_hosted_ai_model";
 
-/** Single user-facing failure message for every unreachable/unusable state. */
+/**
+ * Base failure message. Kept exported and unchanged so existing callers and tests
+ * that match on it keep working, but user-facing errors now append which leg of
+ * the stack failed — a broken `/ollama` tunnel route and a broken `/search` route
+ * need different fixes, and one generic sentence made that undiagnosable.
+ */
 export const LOCAL_AI_UNREACHABLE =
   "Local AI stack unreachable — make sure start.sh is running on your laptop.";
+
+/** Which half of the stack a failure came from. */
+export type AiLeg = "search" | "model";
+
+export const LEG_LABEL: Record<AiLeg, string> = {
+  search: "SearXNG web search",
+  model: "Ollama model",
+};
+
+/** Endpoint each leg actually talks to, so the user can curl the same URL. */
+export function legEndpoint(baseUrl: string, leg: AiLeg): string {
+  const base = trimTrailingSlash(baseUrl);
+  return leg === "search" ? `${base}/search/search` : `${base}/ollama/v1/chat/completions`;
+}
+
+export function legFailureMessage(leg: AiLeg, endpoint: string): string {
+  return `${LOCAL_AI_UNREACHABLE} Failing leg: ${LEG_LABEL[leg]} (${endpoint}).`;
+}
 
 /** SearXNG is a local index hit; 20s is already generous. */
 export const SEARCH_TIMEOUT_MS = 20_000;
@@ -58,13 +81,21 @@ export interface ChatMessage {
   content: string;
 }
 
-/** Thrown for every failure of the local stack so callers can map one message. */
+/**
+ * Thrown for every failure of the local stack.
+ *
+ * `message` is what the user sees, and it now names the failing leg and its
+ * endpoint. `detail` stays server-side for logs.
+ */
 export class LocalAiError extends Error {
   readonly cause?: unknown;
-  constructor(detail: string, cause?: unknown) {
-    super(LOCAL_AI_UNREACHABLE);
+  readonly leg?: AiLeg;
+  readonly detail: string;
+  constructor(detail: string, cause?: unknown, leg?: AiLeg, endpoint?: string) {
+    super(leg && endpoint ? legFailureMessage(leg, endpoint) : LOCAL_AI_UNREACHABLE);
     this.name = "LocalAiError";
-    // `detail` stays server-side for logs; the user only ever sees `message`.
+    this.leg = leg;
+    this.detail = detail;
     this.cause = cause ?? detail;
   }
 }
@@ -109,6 +140,8 @@ async function fetchWithTimeout(
   init: RequestInit,
   timeoutMs: number,
   what: string,
+  leg: AiLeg,
+  baseUrl: string,
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -119,6 +152,8 @@ async function fetchWithTimeout(
     throw new LocalAiError(
       aborted ? `${what} timed out after ${timeoutMs}ms` : `${what} request failed`,
       err,
+      leg,
+      legEndpoint(baseUrl, leg),
     );
   } finally {
     clearTimeout(timer);
@@ -136,19 +171,32 @@ export async function searxngSearch(baseUrl: string, query: string): Promise<Sea
     { method: "GET", headers: tunnelHeaders({ Accept: "application/json" }) },
     SEARCH_TIMEOUT_MS,
     "SearXNG search",
+    "search",
+    baseUrl,
   );
+  const searchEndpoint = legEndpoint(baseUrl, "search");
   if (!res.ok) {
-    throw new LocalAiError(`SearXNG search returned HTTP ${res.status}`);
+    throw new LocalAiError(
+      `SearXNG search returned HTTP ${res.status}`,
+      undefined,
+      "search",
+      searchEndpoint,
+    );
   }
   let body: unknown;
   try {
     body = await res.json();
   } catch (err) {
-    throw new LocalAiError("SearXNG search returned a non-JSON body", err);
+    throw new LocalAiError("SearXNG search returned a non-JSON body", err, "search", searchEndpoint);
   }
   const raw = (body as { results?: unknown })?.results;
   if (!Array.isArray(raw)) {
-    throw new LocalAiError("SearXNG search response had no results array");
+    throw new LocalAiError(
+      "SearXNG search response had no results array",
+      undefined,
+      "search",
+      searchEndpoint,
+    );
   }
   return raw
     .map(item => {
@@ -194,7 +242,12 @@ export async function runSearchQueries(baseUrl: string, queries: string[]): Prom
   }
 
   if (cleaned.length > 0 && failures === cleaned.length) {
-    throw new LocalAiError("every SearXNG query failed");
+    throw new LocalAiError(
+      "every SearXNG query failed",
+      undefined,
+      "search",
+      legEndpoint(baseUrl, "search"),
+    );
   }
   return merged;
 }
@@ -220,21 +273,30 @@ export async function ollamaChat(
     },
     CHAT_TIMEOUT_MS,
     "Ollama chat",
+    "model",
+    baseUrl,
   );
+  const chatEndpoint = legEndpoint(baseUrl, "model");
   if (!res.ok) {
-    throw new LocalAiError(`Ollama chat returned HTTP ${res.status}`);
+    // 404 here is the classic "model not pulled" or "tunnel route missing" case.
+    throw new LocalAiError(
+      `Ollama chat returned HTTP ${res.status}`,
+      undefined,
+      "model",
+      chatEndpoint,
+    );
   }
   let body: unknown;
   try {
     body = await res.json();
   } catch (err) {
-    throw new LocalAiError("Ollama chat returned a non-JSON body", err);
+    throw new LocalAiError("Ollama chat returned a non-JSON body", err, "model", chatEndpoint);
   }
   const content = (body as { choices?: { message?: { content?: unknown } }[] })
     ?.choices?.[0]?.message?.content;
   const text = typeof content === "string" ? content : "";
   if (!text.trim()) {
-    throw new LocalAiError("Ollama chat returned empty content");
+    throw new LocalAiError("Ollama chat returned empty content", undefined, "model", chatEndpoint);
   }
   return text;
 }
@@ -290,4 +352,87 @@ export function formatSearchResults(results: SearchResult[]): string {
   return results
     .map((r, i) => `[${i + 1}] ${r.title || "(untitled)"}\nURL: ${r.url}\n${r.content}`)
     .join("\n\n");
+}
+
+export interface LegStatus {
+  leg: AiLeg;
+  label: string;
+  endpoint: string;
+  ok: boolean;
+  /** Server-side detail, safe to show the owner: they own the machine. */
+  detail: string;
+  latencyMs: number;
+}
+
+export interface ConnectionReport {
+  baseUrl: string;
+  model: string;
+  legs: LegStatus[];
+  ok: boolean;
+}
+
+/**
+ * Probes both legs independently with a trivial workload, so the user can tell a
+ * broken search route from a broken model route without creating a product.
+ *
+ * Sequential, like the real path: the user's box handles one request at a time.
+ */
+export async function testConnection(): Promise<ConnectionReport> {
+  const { baseUrl, model } = await getAiConfig();
+  const legs: LegStatus[] = [];
+
+  const searchStart = Date.now();
+  try {
+    const results = await searxngSearch(baseUrl, "ping");
+    legs.push({
+      leg: "search",
+      label: LEG_LABEL.search,
+      endpoint: legEndpoint(baseUrl, "search"),
+      ok: true,
+      detail: `returned ${results.length} result${results.length === 1 ? "" : "s"}`,
+      latencyMs: Date.now() - searchStart,
+    });
+  } catch (err) {
+    legs.push({
+      leg: "search",
+      label: LEG_LABEL.search,
+      endpoint: legEndpoint(baseUrl, "search"),
+      ok: false,
+      detail: err instanceof LocalAiError ? err.detail : String(err),
+      latencyMs: Date.now() - searchStart,
+    });
+  }
+
+  const modelStart = Date.now();
+  try {
+    // Tiny prompt with a tiny budget: this is a reachability check, not a sample.
+    const reply = await ollamaChat(
+      baseUrl,
+      model,
+      [
+        { role: "system", content: "/no_think Reply with the single word OK." },
+        { role: "user", content: "ping" },
+      ],
+      32,
+    );
+    legs.push({
+      leg: "model",
+      label: LEG_LABEL.model,
+      endpoint: legEndpoint(baseUrl, "model"),
+      ok: true,
+      detail: `${model} replied: ${stripThinkBlock(reply).slice(0, 60) || "(empty after think-strip)"}`,
+      latencyMs: Date.now() - modelStart,
+    });
+  } catch (err) {
+    legs.push({
+      leg: "model",
+      label: LEG_LABEL.model,
+      endpoint: legEndpoint(baseUrl, "model"),
+      ok: false,
+      detail: err instanceof LocalAiError ? err.detail : String(err),
+      latencyMs: Date.now() - modelStart,
+    });
+  }
+
+  return { baseUrl, model, legs, ok: legs.every(l => l.ok) };
 }

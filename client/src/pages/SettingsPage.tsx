@@ -41,6 +41,15 @@ export default function SettingsPage() {
     onError: err => toast.error(err.message),
   });
 
+  const test = trpc.leadgen.settings.testConnection.useMutation({
+    onSuccess: report => {
+      if (report.ok) toast.success("Both legs reachable");
+      else toast.error("Connection test found problems — see details below");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const report = test.data;
+
   const defaults = data?.defaults;
   const dirty = hydrated && (baseUrl !== (data?.baseUrl ?? "") || model !== (data?.model ?? ""));
 
@@ -130,6 +139,63 @@ export default function SettingsPage() {
 
       <Card>
         <CardHeader>
+          <CardTitle className="swiss-heading text-lg">Test connection</CardTitle>
+          <CardDescription>
+            Probes search and the model separately, so you can tell which half of the
+            stack is not answering without creating a product.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              onClick={() => test.mutate()}
+              disabled={test.isPending}
+              className="font-mono-label text-xs"
+            >
+              {test.isPending ? "Testing…" : "Run test"}
+            </Button>
+            {dirty ? (
+              <span className="font-mono-label text-[10px] text-muted-foreground">
+                Save first — the test uses the stored values
+              </span>
+            ) : null}
+          </div>
+
+          {test.isPending ? (
+            <p className="text-xs text-muted-foreground">
+              Waiting for your machine. The model leg can take up to two minutes on a
+              cold start.
+            </p>
+          ) : null}
+
+          {report ? (
+            <div className="space-y-2">
+              {report.legs.map(leg => (
+                <div key={leg.leg} className="border border-border p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-mono-label text-[11px]">{leg.label}</span>
+                    <span
+                      className={`font-mono-label text-[10px] ${leg.ok ? "text-muted-foreground" : "text-primary"}`}
+                    >
+                      {leg.ok ? `OK · ${leg.latencyMs}ms` : "FAILED"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground break-all">{leg.endpoint}</p>
+                  <p className="text-[11px] text-muted-foreground">{leg.detail}</p>
+                </div>
+              ))}
+              <p className="text-[11px] text-muted-foreground">
+                Tested <code className="font-mono-label">{report.baseUrl}</code> with model{" "}
+                <code className="font-mono-label">{report.model}</code>.
+              </p>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle className="swiss-heading text-lg">If generation fails</CardTitle>
         </CardHeader>
         <CardContent className="text-sm text-muted-foreground space-y-2 leading-relaxed">
@@ -138,6 +204,15 @@ export default function SettingsPage() {
             the stack with <code className="font-mono-label">start.sh</code>, confirm SearXNG
             and Ollama respond locally, and check the tunnel URL above still matches the one
             ngrok printed.
+          </p>
+          <p>
+            If <code className="font-mono-label">start.sh</code> shows the local checks
+            passing but the <em>public</em> ones failing, the stack is fine and only the
+            tunnel is down. The usual cause is a missing ngrok authtoken — run{" "}
+            <code className="font-mono-label">ngrok config add-authtoken &lt;token&gt;</code>,
+            then <code className="font-mono-label">./stop.sh &amp;&amp; ./start.sh</code>. A
+            response mentioning <code className="font-mono-label">ERR_NGROK_3200</code> means
+            the domain exists but no agent is connected to it.
           </p>
           <p>
             Generation is never silently handed to a paid provider — if your machine is

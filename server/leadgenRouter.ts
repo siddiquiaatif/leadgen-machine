@@ -16,6 +16,7 @@ import {
   DEFAULT_AI_BASE_URL,
   DEFAULT_AI_MODEL,
   getAiConfig,
+  testConnection,
 } from "./selfHostedAi";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
@@ -763,5 +764,14 @@ export const leadgenRouter = router({
         });
         return getAiConfig();
       }),
+    /**
+     * Probes both legs of the local stack so the user can validate a tunnel
+     * without creating a product. Deliberately never throws for an unreachable
+     * stack — an unreachable stack IS the result being reported, and a thrown
+     * error would collapse two independent leg statuses into one message.
+     */
+    testConnection: protectedProcedure.mutation(async () => {
+      return testConnection();
+    }),
   }),
 });

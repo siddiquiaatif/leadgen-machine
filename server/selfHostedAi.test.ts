@@ -8,14 +8,18 @@ import {
   AI_MODEL_SETTING,
   DEFAULT_AI_BASE_URL,
   DEFAULT_AI_MODEL,
+  LEG_LABEL,
   LOCAL_AI_UNREACHABLE,
   formatSearchResults,
   getAiConfig,
+  legEndpoint,
+  ollamaChat,
   parseLocalAiJson,
   runSearchQueries,
   searchUrl,
   searxngSearch,
   stripThinkBlock,
+  testConnection,
 } from "./selfHostedAi";
 
 afterEach(() => {
@@ -185,3 +189,117 @@ describe("formatSearchResults", () => {
   });
 });
 
+describe("per-leg failure reporting", () => {
+  it("names the search leg and its endpoint when search fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
+    await expect(searxngSearch("https://host.test", "acme")).rejects.toThrow(
+      /SearXNG web search \(https:\/\/host\.test\/search\/search\)/,
+    );
+  });
+
+  it("names the model leg and its endpoint when the model fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
+    await expect(ollamaChat("https://host.test", "qwen3:8b", [])).rejects.toThrow(
+      /Ollama model \(https:\/\/host\.test\/ollama\/v1\/chat\/completions\)/,
+    );
+  });
+
+  it("still carries the base unreachable sentence so existing copy stays true", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
+    await expect(ollamaChat("https://host.test", "m", [])).rejects.toThrow(LOCAL_AI_UNREACHABLE);
+  });
+
+  it("keeps the two legs distinguishable so one message cannot be mistaken for the other", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
+    const searchErr = await searxngSearch("https://host.test", "q").catch(e => e as Error);
+    const modelErr = await ollamaChat("https://host.test", "m", []).catch(e => e as Error);
+    expect(searchErr.message).not.toBe(modelErr.message);
+    expect(searchErr.message).toContain(LEG_LABEL.search);
+    expect(modelErr.message).toContain(LEG_LABEL.model);
+  });
+});
+
+describe("legEndpoint", () => {
+  it("builds both endpoints from one base URL, tolerating a trailing slash", () => {
+    expect(legEndpoint("https://host.test/", "search")).toBe("https://host.test/search/search");
+    expect(legEndpoint("https://host.test", "model")).toBe(
+      "https://host.test/ollama/v1/chat/completions",
+    );
+  });
+});
+
+describe("testConnection", () => {
+  it("reports both legs OK when the stack answers", async () => {
+    getSetting.mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).includes("/search/search")
+        ? jsonResponse({ results: [{ title: "A", url: "https://a.test", content: "x" }] })
+        : jsonResponse({ choices: [{ message: { content: "OK" } }] }),
+    ));
+    const report = await testConnection();
+    expect(report.ok).toBe(true);
+    expect(report.legs.map(l => l.leg)).toEqual(["search", "model"]);
+    expect(report.legs.every(l => l.ok)).toBe(true);
+  });
+
+  it("isolates a dead model route while search still works", async () => {
+    getSetting.mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).includes("/search/search")
+        ? jsonResponse({ results: [] })
+        : jsonResponse({}, false, 404),
+    ));
+    const report = await testConnection();
+    expect(report.ok).toBe(false);
+    const search = report.legs.find(l => l.leg === "search")!;
+    const model = report.legs.find(l => l.leg === "model")!;
+    expect(search.ok).toBe(true);
+    expect(model.ok).toBe(false);
+    // The HTTP status must survive into the detail: an ngrok "offline" page is a
+    // 404, and that number is what makes the case diagnosable.
+    expect(model.detail).toContain("404");
+  });
+
+  it("reports both legs down without throwing, so the UI can render the diagnosis", async () => {
+    getSetting.mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("ENOTFOUND");
+    }));
+    const report = await testConnection();
+    expect(report.ok).toBe(false);
+    expect(report.legs.every(l => !l.ok)).toBe(true);
+  });
+
+  it("probes the stored tunnel URL and model, not the defaults", async () => {
+    getSetting.mockImplementation(async (key: string) => {
+      if (key === AI_BASE_URL_SETTING) return { settingValue: "https://other.test" };
+      if (key === AI_MODEL_SETTING) return { settingValue: "llama3.1:8b" };
+      return undefined;
+    });
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).includes("/search/search")
+        ? jsonResponse({ results: [] })
+        : jsonResponse({ choices: [{ message: { content: "OK" } }] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const report = await testConnection();
+    expect(report.baseUrl).toBe("https://other.test");
+    expect(report.model).toBe("llama3.1:8b");
+    expect(fetchMock.mock.calls.every(c => String(c[0]).startsWith("https://other.test"))).toBe(true);
+    expect(report.baseUrl).not.toBe(DEFAULT_AI_BASE_URL);
+    expect(report.model).not.toBe(DEFAULT_AI_MODEL);
+  });
+
+  it("strips the think block out of the model's probe reply", async () => {
+    getSetting.mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).includes("/search/search")
+        ? jsonResponse({ results: [] })
+        : jsonResponse({ choices: [{ message: { content: "<think>hmm</think>OK" } }] }),
+    ));
+    const report = await testConnection();
+    const model = report.legs.find(l => l.leg === "model")!;
+    expect(model.detail).toContain("OK");
+    expect(model.detail).not.toContain("<think>");
+  });
+});

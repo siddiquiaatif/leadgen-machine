@@ -578,3 +578,19 @@ they are not lost:
       fields.
 - [ ] Convert the 3-5 parallel `Promise.allSettled` LLM passes to sequential calls: the user's local
       server processes one request at a time, so parallel calls queue and hit timeouts.
+
+### Field report — 2026-08-03 screen recording (self-hosted AI generation failed)
+User's own health check confirmed `FAILED: Ollama (public)
+(https://leadline.ngrok-free.app/ollama/api/tags)`, so the "unreachable" message was accurate.
+Two issues to fix:
+- [x] Bug: the NEW PRODUCT modal closes itself when AI generation fails, discarding the typed
+      product name. The modal must stay open, keep the entered name, and surface the error so the
+      user can retry after starting the tunnel.
+- [x] Diagnostics: report which leg failed (SearXNG search vs Ollama model) instead of one generic
+      message, so a broken `/ollama` tunnel route is diagnosable from the app.
+- [x] Add a "Test connection" action on the Settings page that pings search and model separately and
+      shows per-leg status, so the user can validate the tunnel without creating a product.
+- [x] Diagnosed the reported generation failure: user skipped the ngrok authtoken prompt in
+      setup.sh (^C), so the agent never bound the reserved domain — both public endpoints
+      return HTTP 404 with ERR_NGROK_3200 while all local checks pass. No app-side bug in the
+      request path; documented in notes/self-hosted-ai-debug.md.

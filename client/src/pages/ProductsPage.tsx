@@ -43,6 +43,9 @@ export default function ProductsPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState<ProductForm>(emptyForm);
+  // Kept in state (not read off the mutation) so it survives a retry and can be
+  // cleared explicitly. A failed generation must never lose the typed name.
+  const [genError, setGenError] = useState<string>("");
 
   const createMutation = trpc.leadgen.products.create.useMutation({
     onSuccess: () => {
@@ -69,6 +72,7 @@ export default function ProductsPage() {
   });
   const generateMutation = trpc.leadgen.products.generateDetails.useMutation({
     onSuccess: details => {
+      setGenError("");
       setForm(f => ({
         ...f,
         description: details.description,
@@ -84,7 +88,12 @@ export default function ProductsPage() {
           : "No public info found — details inferred from the name; review before saving",
       );
     },
-    onError: e => toast.error(`AI generation failed: ${e.message}`),
+    onError: e => {
+      // Surface inline as well as via toast: the dialog stays open so the user can
+      // start their tunnel and hit Generate again without retyping anything.
+      setGenError(e.message);
+      toast.error(`AI generation failed: ${e.message}`);
+    },
   });
 
   const generateWithAI = () => {
@@ -92,6 +101,7 @@ export default function ProductsPage() {
       toast.error("Enter a product name first");
       return;
     }
+    setGenError("");
     const hints = [form.description.trim(), form.valueProposition.trim()].filter(Boolean).join(". ");
     generateMutation.mutate({ name: form.name.trim(), hints: hints || undefined });
   };
@@ -99,6 +109,7 @@ export default function ProductsPage() {
   const openCreate = () => {
     setEditing(null);
     setForm(emptyForm);
+    setGenError("");
     setDialogOpen(true);
   };
 
@@ -108,6 +119,7 @@ export default function ProductsPage() {
     if (params.get("new") === "1") {
       setEditing(null);
       setForm(emptyForm);
+      setGenError("");
       setDialogOpen(true);
     }
   }, []);
@@ -123,6 +135,7 @@ export default function ProductsPage() {
       icpJobTitles: p.icpJobTitles ?? "",
       icpGeography: p.icpGeography ?? "",
     });
+    setGenError("");
     setDialogOpen(true);
   };
 
@@ -149,6 +162,12 @@ export default function ProductsPage() {
   };
 
   const pending = createMutation.isPending || updateMutation.isPending;
+  // While a generation is in flight the dialog is locked: an accidental
+  // outside-click or Esc must not discard an in-progress research run.
+  const closeDialog = () => {
+    if (generateMutation.isPending) return;
+    setDialogOpen(false);
+  };
 
   return (
     <div className="container py-6">
@@ -231,8 +250,16 @@ export default function ProductsPage() {
         </div>
       )}
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <Dialog open={dialogOpen} onOpenChange={next => (next ? setDialogOpen(true) : closeDialog())}>
+        <DialogContent
+          className="max-w-lg max-h-[90vh] overflow-y-auto"
+          onInteractOutside={e => {
+            if (generateMutation.isPending) e.preventDefault();
+          }}
+          onEscapeKeyDown={e => {
+            if (generateMutation.isPending) e.preventDefault();
+          }}
+        >
           <DialogHeader>
             <DialogTitle className="swiss-heading text-xl flex items-center gap-2">
               <span className="swiss-square" />
@@ -266,6 +293,34 @@ export default function ProductsPage() {
                   {generateMutation.data.researchSummary.replace(/^(FOUND|NOT_FOUND):\s*/i, "")}
                 </p>
               ) : null}
+              {genError && !generateMutation.isPending ? (
+                <div className="border border-primary p-2 mt-1 space-y-1.5">
+                  <p className="font-mono-label text-[10px] text-primary">AI generation failed</p>
+                  <p className="text-[11px] text-muted-foreground">{genError}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Nothing you typed was lost — fix the stack and press Retry, or fill the fields in
+                    by hand and save.
+                  </p>
+                  <div className="flex gap-2 pt-0.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={generateWithAI}
+                      className="font-mono-label text-[10px] h-7"
+                    >
+                      Retry
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => window.open("/settings", "_blank", "noopener")}
+                      className="font-mono-label text-[10px] h-7"
+                    >
+                      Check AI settings
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <Label className="font-mono-label text-[10px]">Description <span className="text-muted-foreground normal-case">(optional)</span></Label>
@@ -297,10 +352,15 @@ export default function ProductsPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)} className="font-mono-label text-xs">
+            <Button
+              variant="outline"
+              onClick={closeDialog}
+              disabled={generateMutation.isPending}
+              className="font-mono-label text-xs"
+            >
               Cancel
             </Button>
-            <Button onClick={submit} disabled={pending} className="font-mono-label text-xs">
+            <Button onClick={submit} disabled={pending || generateMutation.isPending} className="font-mono-label text-xs">
               {pending ? "Saving…" : editing ? "Save changes" : "Create product"}
             </Button>
           </DialogFooter>
