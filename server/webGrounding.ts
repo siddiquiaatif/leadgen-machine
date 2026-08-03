@@ -34,6 +34,7 @@
 
 import { invokeAI, type AiResponse } from "./aiRouter";
 import { messageText } from "./llmJson";
+import { recordGroundingUsage } from "./groundingUsage";
 import {
   hasTavilyKey,
   tavilySearch,
@@ -225,17 +226,52 @@ export const groundedAnswer = async (
 
   for (const rung of rungs) {
     if (options.only && options.only !== rung.name) continue;
+    const startedAt = Date.now();
     try {
       const answer = await rung.run();
       if (!answer.text.trim()) {
+        // An empty answer is a failed attempt that still burned tokens, so it
+        // goes on the record with its real cost rather than being skipped.
+        void recordGroundingUsage({
+          rung: rung.name,
+          ok: false,
+          tokens: answer.tokens,
+          credits: answer.credits,
+          ms: answer.ms,
+          provider: answer.servedBy?.provider,
+          model: answer.servedBy?.model,
+          query,
+          error: "returned an empty answer",
+        });
         attempts.push({ rung: rung.name, error: "returned an empty answer" });
         continue;
       }
+      void recordGroundingUsage({
+        rung: rung.name,
+        ok: true,
+        tokens: answer.tokens,
+        credits: answer.credits,
+        ms: answer.ms,
+        provider: answer.servedBy?.provider,
+        model: answer.servedBy?.model,
+        query,
+      });
       return answer;
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Failures are counted deliberately: a rung permanently skipped for a
+      // missing key, or failing on exhausted quota, is indistinguishable from
+      // an unused rung unless the attempt itself is recorded.
+      void recordGroundingUsage({
+        rung: rung.name,
+        ok: false,
+        ms: Date.now() - startedAt,
+        query,
+        error: message,
+      });
       attempts.push({
         rung: rung.name,
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
       });
     }
   }

@@ -1,5 +1,11 @@
 import { invokeAI } from "./aiRouter";
 import { groundedAnswer, type GroundedAnswer } from "./webGrounding";
+import {
+  buildCacheKey,
+  readResearchCache,
+  writeResearchCache,
+  invalidateResearchCache,
+} from "./researchCache";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
@@ -310,7 +316,11 @@ function rolePriority(role: VerifiedPerson["role"]): number {
  * email/phone through the free verification layer. Existing enrichment
  * findings are used as input context so nothing already discovered is lost.
  */
-export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContact | null): Promise<VerifiedExtract> {
+export async function extractVerifiedInfo(
+  lead: Lead,
+  enrichment: EnrichedContact | null,
+  options: { refresh?: boolean } = {},
+): Promise<VerifiedExtract> {
   const stageStart = Date.now();
   const stageTimings: Record<string, number> = {};
   const mark = (name: string, from: number) => {
@@ -323,6 +333,28 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
     lead.industry ? `Industry: ${lead.industry}` : "",
     lead.website ? `Website: ${lead.website}` : "",
   ].filter(Boolean).join("\n");
+
+  // Cache lookup happens before any spend, and covers the whole extraction —
+  // research, distillation and verification — because that is the unit a
+  // second user asking about the same company would otherwise repeat in full.
+  const cacheKey = buildCacheKey({
+    companyName: lead.companyName,
+    website: lead.website,
+    location: lead.location,
+  });
+
+  if (options.refresh) {
+    await invalidateResearchCache(cacheKey);
+  } else {
+    const cached = await readResearchCache<VerifiedExtract>(cacheKey);
+    if (cached.hit) {
+      console.log(`[verifiedExtraction] ${lead.companyName}: cache hit (${cacheKey})`);
+      // `extractedAt` deliberately keeps the ORIGINAL research date rather than
+      // being stamped to now: the UI shows the user how fresh the facts are,
+      // and a cache hit does not make week-old research newer than it is.
+      return cached.payload;
+    }
+  }
 
   const priorFindings = enrichment
     ? [
@@ -591,7 +623,7 @@ Return empty arrays rather than guesses.`,
       `(${allEmails.length} email(s), ${allPhones.length} phone(s))`,
   );
 
-  return {
+  const result: VerifiedExtract = {
     companyDomain,
     legalName: (raw.legalName || "").trim().slice(0, 300),
     profile: {
@@ -613,4 +645,18 @@ Return empty arrays rather than guesses.`,
     },
     extractedAt: Date.now(),
   };
+
+  // Record what this miss cost so the cache can report its own savings later
+  // in the currency that binds. The grounding rungs plus the distillation pass
+  // are all charged to this entry, since a hit avoids every one of them.
+  const missTokens =
+    grounded.reduce((n, g) => n + (g.tokens ?? 0), 0) +
+    ((response as { usage?: { total_tokens?: number } })?.usage?.total_tokens ?? 0);
+
+  await writeResearchCache(cacheKey, identity.replace(/\n/g, " | "), result, {
+    sourceRung: grounded[0]?.kind,
+    sourceTokens: missTokens,
+  });
+
+  return result;
 }

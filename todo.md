@@ -632,3 +632,22 @@ rung fulfils it its own way.
 - [ ] Vitest: rung selection, missing-key skip, citation normalisation, and no billable path
 - [ ] Surface the rungs and their measured cost in the AI Providers UI
 - [ ] Verify from the published site that free providers are not blocking Cloud Run data-centre IPs
+
+## Feature 32 — measure before scaling search infrastructure
+
+Context: a projected 30k searches/month was being used to justify self-hosted SearXNG on an Oracle
+Always Free VM. The measured rung comparison showed the token budget breaks roughly 10x harder than
+the search budget, and the volume figure was an estimate with nothing counting behind it. Decision:
+instrument and cache first, revisit SearXNG when a real number exists.
+
+- [x] `grounding_usage` table recording rung, tokens, credits, ms, provider/model and errors
+- [x] `research_cache` table keyed by normalised company identity with TTL
+- [x] Usage helpers that never throw, so measurement cannot break the thing it measures
+- [x] Record usage from every rung inside the grounding chain, failures included
+- [x] Record cache hits as a zero-rung row so cache leverage is visible in the same table
+- [x] Normalise company identity into a cache key: domain when known, else slugged name + region
+- [x] Cache the final research output, not raw search hits, so a hit saves tokens AND credits
+- [x] Bypass/refresh path so stale research can be forced to re-run
+- [x] Vitest: usage recording never throws, key normalisation, TTL expiry, hit accounting
+- [x] Surface per-rung searches/tokens and cache savings in the AI Providers page
+- [ ] Re-examine SearXNG vs BYO-key once a week of real usage data exists

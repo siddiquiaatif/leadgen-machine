@@ -45,6 +45,154 @@ const TASK_COPY: Record<string, { title: string; blurb: string }> = {
 
 const routeKey = (r: Route) => `${r.provider}:${r.model}`;
 
+const RUNG_COPY: Record<string, { label: string; blurb: string }> = {
+  cache: {
+    label: "Cache",
+    blurb: "Served from an earlier research run on the same company. Costs nothing.",
+  },
+  "retrieve-then-prompt": {
+    label: "Retrieve → prompt",
+    blurb: "We fetch ranked sources, then one model pass reads them.",
+  },
+  "provider-side": {
+    label: "Provider-side search",
+    blurb: "The model runs and refines its own searches. Token-heavy.",
+  },
+};
+
+const RUNG_ORDER = ["cache", "retrieve-then-prompt", "provider-side"];
+
+const compact = (n: number) =>
+  n >= 1_000_000
+    ? `${(n / 1_000_000).toFixed(1)}M`
+    : n >= 1_000
+      ? `${(n / 1_000).toFixed(1)}k`
+      : String(n);
+
+/**
+ * Measured grounding spend, per rung.
+ *
+ * Tokens lead and searches follow, deliberately: the two budgets deplete at
+ * very different rates, and a call-count-only view would show ample headroom
+ * on the exact day the token quota ran dry.
+ */
+function GroundingUsagePanel() {
+  const { data, isLoading } = trpc.aiProviders.groundingUsage.useQuery();
+
+  const rows = (data?.rungs ?? [])
+    .slice()
+    .sort((a, b) => RUNG_ORDER.indexOf(a.rung) - RUNG_ORDER.indexOf(b.rung));
+  const totalCalls = rows.reduce((n, r) => n + r.calls, 0);
+
+  return (
+    <section className="space-y-4">
+      <div>
+        <h2 className="font-mono-label text-xs text-muted-foreground">
+          Measured grounding cost{data ? ` — last ${data.days} days` : ""}
+        </h2>
+        <p className="text-xs text-muted-foreground mt-2 max-w-2xl leading-relaxed">
+          Every grounding attempt records what it spent, so routing and infrastructure decisions
+          rest on observed cost rather than projections. Tokens are shown first because they are
+          the budget that runs out first: one provider-side search costs roughly 90k tokens against
+          a 200k daily allowance, while the same question costs a single search credit.
+        </p>
+      </div>
+
+      {isLoading ? (
+        <div className="border border-border p-4 flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading measurements…
+        </div>
+      ) : totalCalls === 0 ? (
+        <div className="border border-border border-dashed p-6 text-center">
+          <p className="text-xs text-muted-foreground leading-relaxed max-w-md mx-auto">
+            No grounded research recorded yet. Figures appear here as soon as leads are researched;
+            until then there is nothing measured to report, and anything shown would be a guess.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="border border-border overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-border text-left">
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3">Rung</th>
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3 text-right">Tokens</th>
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3 text-right">Calls</th>
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3 text-right">Credits</th>
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3 text-right">Avg tokens</th>
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3 text-right">Avg time</th>
+                  <th className="font-mono-label text-[9px] text-muted-foreground p-3 text-right">Failed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(r => {
+                  const copy = RUNG_COPY[r.rung] ?? { label: r.rung, blurb: "" };
+                  const failed = r.calls - r.successes;
+                  return (
+                    <tr key={r.rung} className="border-b border-border last:border-0 align-top">
+                      <td className="p-3">
+                        <div className="font-medium">{copy.label}</div>
+                        <div className="text-[10px] text-muted-foreground mt-0.5 leading-relaxed max-w-xs">
+                          {copy.blurb}
+                        </div>
+                      </td>
+                      <td className="p-3 text-right font-mono-label tabular-nums">{compact(r.tokens)}</td>
+                      <td className="p-3 text-right font-mono-label tabular-nums">{r.calls}</td>
+                      <td className="p-3 text-right font-mono-label tabular-nums">{r.credits}</td>
+                      <td className="p-3 text-right font-mono-label tabular-nums">
+                        {r.successes > 0 ? compact(Math.round(r.tokens / r.successes)) : "—"}
+                      </td>
+                      <td className="p-3 text-right font-mono-label tabular-nums">
+                        {r.avgMs > 0 ? `${(r.avgMs / 1000).toFixed(1)}s` : "—"}
+                      </td>
+                      <td className="p-3 text-right font-mono-label tabular-nums">
+                        {failed > 0 ? (
+                          <span className="text-destructive">{failed}</span>
+                        ) : (
+                          "0"
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {data ? (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="border border-border p-4">
+                <div className="font-mono-label text-[9px] text-muted-foreground">Cache hit rate</div>
+                <div className="text-xl mt-1 tabular-nums">
+                  {(data.cache.hitRate * 100).toFixed(0)}%
+                </div>
+                <div className="text-[10px] text-muted-foreground mt-1 leading-relaxed">
+                  {data.cache.hits} hit(s) against {data.cache.misses} real research pass(es).
+                </div>
+              </div>
+              <div className="border border-border p-4">
+                <div className="font-mono-label text-[9px] text-muted-foreground">Tokens saved by cache</div>
+                <div className="text-xl mt-1 tabular-nums">{compact(data.cache.tokensSaved)}</div>
+                <div className="text-[10px] text-muted-foreground mt-1 leading-relaxed">
+                  Estimated as hits × {compact(data.cache.avgTokensPerMiss)} average tokens per real
+                  pass in this window.
+                </div>
+              </div>
+              <div className="border border-border p-4">
+                <div className="font-mono-label text-[9px] text-muted-foreground">Cached companies</div>
+                <div className="text-xl mt-1 tabular-nums">{data.cacheTable.entries}</div>
+                <div className="text-[10px] text-muted-foreground mt-1 leading-relaxed">
+                  Reused {data.cacheTable.hits} time(s) since first researched.
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function AiProvidersPage() {
   const utils = trpc.useUtils();
   const { data, isLoading, error } = trpc.aiProviders.status.useQuery();
@@ -358,6 +506,8 @@ export default function AiProvidersPage() {
           would answer with unvalidated text.
         </p>
       </section>
+
+      <GroundingUsagePanel />
     </div>
   );
 }

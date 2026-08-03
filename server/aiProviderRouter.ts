@@ -17,6 +17,12 @@ import {
   saveRoutePreferences,
   selectableRoutes,
 } from "./aiRoutePreferences";
+import {
+  estimateCacheSavings,
+  recentGroundingUsage,
+  summariseGroundingUsage,
+} from "./groundingUsage";
+import { researchCacheStats } from "./researchCache";
 
 const PROVIDER_IDS = PROVIDERS.map(p => p.id) as [ProviderId, ...ProviderId[]];
 
@@ -99,5 +105,27 @@ export const aiProviderRouter = router({
           error: message.slice(0, 500),
         };
       }
+    }),
+
+  /**
+   * Measured grounding cost per rung.
+   *
+   * Reports tokens alongside searches because the two budgets deplete at very
+   * different rates: one provider-side search costs ~90k tokens against a 200k
+   * daily allowance, while the same question costs one credit against a monthly
+   * thousand. A searches-only view would show ample headroom on the very day
+   * the pipeline stopped working.
+   */
+  groundingUsage: adminProcedure
+    .input(z.object({ days: z.number().int().min(1).max(90).default(7) }).optional())
+    .query(async ({ input }) => {
+      const days = input?.days ?? 7;
+      const [rungs, cache, cacheTable, recent] = await Promise.all([
+        summariseGroundingUsage(days),
+        estimateCacheSavings(days),
+        researchCacheStats(),
+        recentGroundingUsage(20),
+      ]);
+      return { days, rungs, cache, cacheTable, recent };
     }),
 });
