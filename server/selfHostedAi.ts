@@ -375,23 +375,23 @@ export async function searxngSearch(baseUrl: string, query: string): Promise<Sea
 export async function runSearchQueries(baseUrl: string, queries: string[]): Promise<SearchResult[]> {
   const seen = new Set<string>();
   const merged: SearchResult[] = [];
-  let failures = 0;
   const cleaned = queries.map(q => q.trim()).filter(Boolean);
 
   // Reset per call so a previous hosted fallback cannot mislabel this one.
   lastSearchEngine = "searxng";
 
-  for (const query of cleaned) {
-    try {
-      const results = await searxngSearch(baseUrl, query);
-      for (const r of results) {
-        const key = r.url.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        merged.push(r);
-      }
-    } catch {
-      failures++;
+  // Run all queries concurrently — the sequential loop was the dominant cost:
+  // 6 queries × ~7 s each = ~43 s wall-clock, versus ~7 s when parallel.
+  // SearXNG is a hosted service so there is no local-GPU contention to worry about.
+  const settled = await Promise.allSettled(cleaned.map(q => searxngSearch(baseUrl, q)));
+  let failures = 0;
+  for (const outcome of settled) {
+    if (outcome.status === "rejected") { failures++; continue; }
+    for (const r of outcome.value) {
+      const key = r.url.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(r);
     }
   }
 
@@ -431,16 +431,19 @@ async function runHostedSearchQueries(queries: string[]): Promise<SearchResult[]
 
   const seen = new Set<string>();
   const merged: SearchResult[] = [];
-  for (const query of queries) {
-    try {
-      for (const r of await hostedSearch(query)) {
-        const key = r.url.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        merged.push(r);
-      }
-    } catch (err) {
-      console.warn(`[search] hosted search failed for "${query}": ${(err as Error).message}`);
+  // Mirror the SearXNG parallelism: hosted search is also a remote API.
+  const settled = await Promise.allSettled(queries.map(q => hostedSearch(q)));
+  for (let i = 0; i < settled.length; i++) {
+    const outcome = settled[i];
+    if (outcome.status === "rejected") {
+      console.warn(`[search] hosted search failed for "${queries[i]}": ${(outcome.reason as Error).message}`);
+      continue;
+    }
+    for (const r of outcome.value) {
+      const key = r.url.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(r);
     }
   }
   if (merged.length > 0) {

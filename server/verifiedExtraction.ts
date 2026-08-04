@@ -606,7 +606,7 @@ ${evidence}`;
    * ----------------------------------------------------------------- */
   const profileRawResult = await providerJsonCall<Omit<RawExtract, "people">>({
     label: "verifiedExtraction.profile",
-    maxTokens: 1200,
+    maxTokens: 2000,
     timeoutMs: EXTRACTION_TIMEOUT_MS,
     schema: PROFILE_PASS_SCHEMA,
     system: `Summarise the TARGET company's profile and its general contact channels. Use exactly these keys: "companyDomain", "legalName", "industry", "location", "companySize", "companyEmails", "companyPhones", "summary".
