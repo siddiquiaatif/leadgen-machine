@@ -673,9 +673,66 @@ Two issues to fix:
 - [x] Registry-number cache hit is exact rather than by name when GLEIF supplied a number
 - [ ] Bulk-only Nordics/Benelux ingestion service — DEFERRED at user's request
 - [x] Research and document the exact registration path for the three free-credential registries (docs/registry-credentials-registration.md)
-- [ ] Wire Australia ABR adapter once the authentication GUID is supplied (ABR_AUTH_GUID)
-- [ ] Wire Japan NTA corporate-number adapter once the application ID is supplied (NTA_HOUJIN_APP_ID), including the mandatory NTA attribution string in the JP provenance record
-- [ ] Wire New Zealand NZBN adapter once the subscription key is supplied (NZBN_SUBSCRIPTION_KEY), using Ocp-Apim-Subscription-Key and ETag/If-None-Match on refresh
+- [x] Wire Australia ABR adapter — `server/registry/australiaAdapter.ts`, reads `ABR_GUID`
+- [x] Wire Japan NTA corporate-number adapter — `server/registry/japanAdapter.ts`, reads
+      `NTA_APP_ID`; the mandatory 法人番号システム attribution string is carried in the JP
+      provenance record
+- [x] Wire New Zealand NZBN adapter — `server/registry/newZealandAdapter.ts`, reads
+      `NZBN_API_KEY`, sent as `Ocp-Apim-Subscription-Key`
+- [x] Unit tests for all three credential-gated adapters — 76 tests across
+      `australiaAdapter.test.ts` (27), `japanAdapter.test.ts` (21) and
+      `newZealandAdapter.test.ts` (28). Each file pins the credential gate (no
+      network call at all when ungated, whitespace-only key treated as absent, and
+      a reason string that names the env var and where to get it), the two live
+      traps below, per-call fan-out caps, and status mappings that refuse to invent
+      a status. NZ additionally asserts `marketingStatus === "prohibited"` in
+      provenance, so loosening the licence gate breaks a test rather than quietly
+      admitting NZ records into an outreach list.
+
+### Credential-gated adapters — SHIPPED DORMANT (04 Aug 2026)
+
+Note the env var names differ from the names guessed above before the APIs were
+probed; the shipped names are `ABR_GUID`, `NTA_APP_ID`, `NZBN_API_KEY`.
+
+All three are registered in `server/registry/index.ts` with labels, region hints
+and number-routing entries, and report `isAvailable() === false` with a reason
+until a key is supplied — so the Registry Lookup screen shows the gap rather than
+hiding the jurisdiction. `registryProvenance.test.ts` now enforces that a
+`credentials_required` register may ship an adapter but MUST be gated and MUST
+explain why; any other access mode (bulk_only, blocked, live_number_only) still
+may not ship one at all.
+
+Two traps found by probing the live endpoints before writing the adapters. Both
+would otherwise have surfaced to the user as "no such company", which is the
+worst possible failure for a tool whose promise is honest sourcing:
+  - ABR returns JSONP (`callback({...})`, so `res.json()` throws) and answers
+    HTTP 200 even when it REJECTS the GUID. Handled by `parseJsonp` plus
+    `isCredentialRejection`, which inspects the payload's `Message` field.
+  - NTA answers HTTP 404 with an HTML body when the application ID is missing.
+    A 404 is therefore reported as a credential/service problem, never as an
+    empty result. `type=12` is mandatory or the service silently returns CSV.
+  - NZBN, by contrast, fails honestly with a JSON 401, so status codes suffice.
+Raw probe output: `notes/registry-au-jp-nz-api-shapes.md`.
+
+Compliance gates — all three are verify-only and can never build a prospect list:
+  - AU `unclear` — ABR web-service terms restrict use to verifying business
+    details, so `isRecordMarketable()` is false.
+  - NZ `prohibited` — the Bulk Data Access Agreement expressly bars marketing and
+    mailing-list compilation; NZBN privacy-protected records also map to
+    `suppressed` so they stay out even if the gate were loosened.
+  - JP requires the NTA attribution string, carried in provenance.
+  - Neither ABR nor NTA publishes officers (those are ASIC's paid extract and the
+    Legal Affairs Bureau's register), so `officers` is always `[]` for AU and JP;
+    no decision-maker can be registry-sourced there. NZBN does publish roles.
+- [ ] BLOCKED ON USER: obtain the three free keys to activate these adapters.
+      AU: abr.business.gov.au/Documentation/WebServiceRegistration (instant)
+      NZ: portal.api.business.govt.nz (instant; subscribe to the NZBN product)
+      JP: houjin-bangou.nta.go.jp/webapi (issuance takes 2 weeks to ~1 month)
+- [ ] BLOCKED ON KEYS: live-verify each adapter against a real company once a key
+      exists. Field mapping is unit-tested against recorded payload shapes, but no
+      live authenticated response has ever been seen — do not claim otherwise.
+- [ ] DEFERRED: ETag/If-None-Match conditional refresh on NZBN. Only pays off once
+      records are re-fetched on a schedule, which is not wired yet.
 
 ## Migrate every AI feature onto the self-hosted model (2026-08-04)
 
