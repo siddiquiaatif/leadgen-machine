@@ -40,6 +40,7 @@
  */
 
 import { getSetting } from "./db";
+import { hostedSearch, isHostedSearchConfigured } from "./hostedSearch";
 
 /**
  * Fallback used only when nothing is stored in app_settings. The user's ngrok
@@ -367,13 +368,53 @@ export async function runSearchQueries(baseUrl: string, queries: string[]): Prom
     }
   }
 
+  // Total SearXNG failure only. A partial failure keeps whatever came back rather
+  // than spending hosted-search credit to top it up — the deciding question is
+  // "is there any grounding at all", and there is.
   if (cleaned.length > 0 && failures === cleaned.length) {
+    const hosted = await runHostedSearchQueries(cleaned);
+    if (hosted.length > 0) return hosted;
     throw new LocalAiError(
       "every SearXNG query failed",
       undefined,
       "search",
       legEndpoint(baseUrl, "search"),
     );
+  }
+  return merged;
+}
+
+/**
+ * Runs the same query set through hosted search, absorbing every failure.
+ *
+ * Returns `[]` rather than throwing on purpose: the caller's contract is already
+ * "throw `LocalAiError` naming the SearXNG leg when grounding is impossible", and
+ * that error is the one the user can act on — it tells them their tunnel is down and
+ * prints the URL to curl. Replacing it with a Tavily error would report the symptom
+ * from the wrong layer. So this either improves the outcome or leaves it untouched.
+ */
+async function runHostedSearchQueries(queries: string[]): Promise<SearchResult[]> {
+  if (!isHostedSearchConfigured()) return [];
+  console.warn(
+    `[search] every SearXNG query failed — falling back to hosted search for ${queries.length} quer${queries.length === 1 ? "y" : "ies"}`,
+  );
+
+  const seen = new Set<string>();
+  const merged: SearchResult[] = [];
+  for (const query of queries) {
+    try {
+      for (const r of await hostedSearch(query)) {
+        const key = r.url.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(r);
+      }
+    } catch (err) {
+      console.warn(`[search] hosted search failed for "${query}": ${(err as Error).message}`);
+    }
+  }
+  if (merged.length > 0) {
+    console.warn(`[search] hosted search recovered ${merged.length} result(s)`);
   }
   return merged;
 }

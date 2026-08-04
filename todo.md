@@ -1091,8 +1091,51 @@ retired, so OpenRouter would be a paid rung and is deliberately left out.
 - [x] Stop the two legacy AI suites inheriting the default provider — they drive
       Ollama-shaped stubs, so changing the default silently rerouted them to Groq
       and every assertion collapsed into `res.text is not a function`
-- [ ] Verify ONE real AI feature end to end against Groq on the live stack and
-      record the actual output, not just an HTTP 200
+- [x] Verify ONE real AI feature end to end against Groq on the live stack and
+      record the actual output, not just an HTTP 200 — `generateProductDetails`
+      ("Zoho Corporation") returned all six populated fields in 20.6s with the
+      tunnel down and built-in quota exhausted; audit row `#1 groq |
+      llama-3.3-70b-versatile | ok=1 | 3002ms`. Output recorded in
+      `notes/groq-rung-probe.md`.
+
+## Hosted search fallback (2026-08-05) — found while trying to do exactly that
+
+Attempting the live end-to-end run above surfaced a second single point of failure.
+With `ai_provider = groq`, `generateProductDetails("Zoho Corporation")` still died
+before reaching any model:
+
+```
+LocalAiError: Local AI stack unreachable — make sure start.sh is running on your laptop.
+Failing leg: SearXNG web search (https://unfilled-coastal-donation.ngrok-free.dev/search/search)
+```
+
+The provider ladder made *inference* survive an outage, but grounding still runs
+through the one SearXNG instance on the user's laptop, and every grounded feature
+calls it first. So a working free inference rung cannot be demonstrated at all while
+that tunnel is down — the ladder is real but unreachable.
+
+- [x] Add a hosted search rung behind the same shape as `searxngSearch`, using the
+      `TAVILY_API_KEY` already in the environment (probed: HTTP 200, results carry
+      title/url/content, so it maps onto `SearchResult` without a shape change)
+- [x] Order it as fallback, not default: SearXNG first (free, user-controlled, no
+      quota), Tavily only when every SearXNG query fails
+- [x] Keep `runSearchQueries`'s all-queries-failed contract — the hosted rung must
+      not mask a partial SearXNG failure, only a total one
+- [x] Tests at the `fetch` level for: SearXNG healthy (no Tavily call), SearXNG
+      totally down (Tavily serves), both down (still throws `LocalAiError`), and no
+      Tavily key configured (unchanged behaviour) — `server/hostedSearchFallback.test.ts`, 8 tests
+- [x] Then complete the live end-to-end run and record the real generated output
+
+## Residual gaps found in the verified output (2026-08-05)
+
+- [ ] `researchSummary` hardcodes "via self-hosted search" (`localAiJson.ts:218`) and
+      said so even though hosted search actually answered — make the label reflect the
+      engine that served the results
+- [ ] Surface the answering provider/model in the UI, not only in `llm_usage`, so a
+      fallback run is visible to the user rather than silent
+- [ ] Grounding quality: 4 of 6 snippets for "Zoho Corporation" were pricing pages,
+      which weakened `icpIndustry`/`icpGeography` relative to `description`. Consider
+      query shaping or snippet selection that prefers about/company pages
 - [ ] Surface which provider answered (and the daily counters) in the UI so the
       degraded state is visible rather than silent
 - [ ] NOTE TO CARRY: the Groq rung has a weaker shape guarantee than the built-in
@@ -1123,6 +1166,8 @@ latency — rather than paying the next provider's full round-trip overhead.
       requests leave the process, in what order, and with which `response_format`
 - [x] Record the model-selection behaviour in `notes/groq-rung-probe.md`, superseding
       the earlier "default to gpt-oss-120b" conclusion
-- [ ] Tests: schema rejection advances the model, a working model short-circuits the
+- [x] Tests: schema rejection advances the model, a working model short-circuits the
       remaining ones, all-models-fail cascades out, quota still cascades immediately
-- [ ] Record the behaviour in `notes/groq-rung-probe.md`
+      (duplicate of the two items above — closed by `server/groqModelLadder.test.ts`)
+- [x] Record the behaviour in `notes/groq-rung-probe.md` (duplicate — closed by the
+      "Intra-rung model selection" section added there)

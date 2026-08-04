@@ -131,3 +131,66 @@ be misattributed to a model that only returned a 400.
 Covered by `server/groqModelLadder.test.ts` (12 tests), which stubs `fetch` rather
 than mocking `groqJsonCall`, so the assertions are about which HTTP requests actually
 leave the process and in what order.
+
+## Grounding was the second single point of failure (2026-08-05)
+
+The first attempt at a live end-to-end run with `ai_provider = groq` never reached a
+model at all:
+
+```
+LocalAiError: Local AI stack unreachable — make sure start.sh is running on your laptop.
+Failing leg: SearXNG web search (https://unfilled-coastal-donation.ngrok-free.dev/search/search)
+```
+
+The ladder had made inference survive an outage while every grounded feature still
+called one SearXNG instance on the user's laptop first. A free, healthy inference rung
+was therefore undemonstrable for a reason one layer below it.
+
+`server/hostedSearch.ts` adds a Tavily rung (`TAVILY_API_KEY`, already in the
+environment). Tavily results carry `title`/`url`/`content` — the same triple SearXNG
+yields — so `selectSnippets`, `formatSearchResults` and `fetchTopPages` are unchanged.
+
+Ordering is SearXNG first, hosted second, and only on *total* SearXNG failure:
+SearXNG is free and unmetered, Tavily's free tier is a finite monthly pool, so
+preferring the hosted service would spend a scarce resource to replace an abundant
+one. A partial SearXNG failure keeps what came back. When both engines fail, the
+original `LocalAiError` naming the tunnel is what surfaces — it is the error the user
+can act on. Covered by `server/hostedSearchFallback.test.ts` (8 tests), which asserts
+at the `fetch` level that no Tavily request is made while SearXNG is healthy.
+
+## Verified end to end (2026-08-05)
+
+`generateProductDetails("Zoho Corporation")` with `ai_provider = groq`, tunnel still
+down, 20.6s total:
+
+```
+[search] every SearXNG query failed — falling back to hosted search for 3 queries
+[search] hosted search recovered 15 result(s)
+
+description:      "Zoho Corporation offers a suite of business software that runs entire
+                   businesses, including CRM, Books, Mail, and Desk..."
+valueProposition: "Transform the way you work with Zoho's unique and powerful suite..."
+icpIndustry:      "Technology, Finance, Entertainment"
+icpCompanySize:   "Large enterprises, Fortune 500 companies"
+icpJobTitles:     "CEO, President, Senior Managers, IT Managers"
+icpGeography:     "Global, India, Middle East, Africa"
+foundOnWeb:       true
+```
+
+Audit row for the same run, confirming the model attribution works:
+
+```
+#1 groq | llama-3.3-70b-versatile | generateProductDetails | ok=1 | 3002ms
+totals: [{provider: groq, attempts: 1, successes: 1, quotaRefusals: 0, unreachable: 0, avgMs: 3002}]
+```
+
+Real populated fields from real sources, on free infrastructure, with both the
+built-in LLM quota exhausted and the user's laptop off. That is the first time any AI
+feature in this project has completed end to end without the user's box.
+
+Two known gaps in this output, neither a blocker: `researchSummary` still says "via
+self-hosted search" when hosted search actually answered (a hardcoded string in
+`localAiJson.ts:218`), and `icpGeography`/`icpIndustry` read as if scraped from
+whatever pages ranked — four of the six grounding URLs were Zoho pricing pages, so
+the ICP fields are weaker than the description. Both belong to the open "surface which
+provider answered in the UI" item.
