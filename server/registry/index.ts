@@ -5,6 +5,9 @@ import { franceAdapter } from "./franceAdapter";
 import { norwayAdapter } from "./norwayAdapter";
 import { finlandAdapter } from "./finlandAdapter";
 import { czechAdapter } from "./czechAdapter";
+import { australiaAdapter } from "./australiaAdapter";
+import { japanAdapter } from "./japanAdapter";
+import { newZealandAdapter } from "./newZealandAdapter";
 
 export const ADAPTERS: Record<Jurisdiction, RegistryAdapter> = {
   IN: indiaAdapter,
@@ -13,6 +16,9 @@ export const ADAPTERS: Record<Jurisdiction, RegistryAdapter> = {
   NO: norwayAdapter,
   FI: finlandAdapter,
   CZ: czechAdapter,
+  AU: australiaAdapter,
+  JP: japanAdapter,
+  NZ: newZealandAdapter,
 };
 
 export const JURISDICTION_LABEL: Record<Jurisdiction, string> = {
@@ -22,6 +28,9 @@ export const JURISDICTION_LABEL: Record<Jurisdiction, string> = {
   NO: "Norway",
   FI: "Finland",
   CZ: "Czech Republic",
+  AU: "Australia",
+  JP: "Japan",
+  NZ: "New Zealand",
 };
 
 /** Which registers we can actually query right now, with the reason if not. */
@@ -92,17 +101,56 @@ export function inferJurisdiction(hint?: string): Jurisdiction | undefined {
     "děčín", "chomutov", "prerov", "přerov", "jablonec", "mlada", "trinec",
     "třinec", "vsetin", "vsetín", "silesia", "silesian",
   ];
+  const AU_HINTS = [
+    "australia", "australian", "sydney", "melbourne", "brisbane", "perth",
+    "adelaide", "canberra", "hobart", "darwin", "gold coast", "newcastle",
+    "wollongong", "geelong", "townsville", "cairns", "toowoomba", "ballarat",
+    "bendigo", "new south wales", "nsw", "victoria", "queensland", "qld",
+    "western australia", "south australia", "tasmania", "northern territory",
+    "australian capital territory", "act",
+  ];
+  const JP_HINTS = [
+    "japan", "japanese", "nippon", "nihon", "tokyo", "osaka", "yokohama",
+    "nagoya", "sapporo", "fukuoka", "kobe", "kyoto", "kawasaki", "saitama",
+    "hiroshima", "sendai", "chiba", "kitakyushu", "sakai", "niigata",
+    "hamamatsu", "kumamoto", "okayama", "shizuoka", "kanagawa", "aichi",
+    "hokkaido", "honshu", "kyushu", "okinawa", "kansai", "kanto",
+  ];
+  const NZ_HINTS = [
+    "new zealand", "aotearoa", "auckland", "wellington", "christchurch",
+    "hamilton", "tauranga", "dunedin", "palmerston north", "napier", "hastings",
+    "nelson", "rotorua", "whangarei", "invercargill", "queenstown", "otago",
+    "canterbury", "waikato", "northland", "southland", "taranaki", "manawatu",
+    "hawke's bay", "hawkes bay", "bay of plenty",
+  ];
 
   const hit = (list: string[]) =>
     list.some(k => h === k || new RegExp(`(^|[^a-z])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`).test(h));
 
+  // Order matters where hints collide. "victoria" is an Australian state but also
+  // a city in several countries, and "act" only means the ACT as a standalone
+  // token — the word-boundary regex above already enforces that. New Zealand is
+  // tested before Australia for "wellington"/"nelson", which exist in both.
   if (hit(IN_HINTS)) return "IN";
   if (hit(GB_HINTS)) return "GB";
   if (hit(FR_HINTS)) return "FR";
   if (hit(NO_HINTS)) return "NO";
   if (hit(FI_HINTS)) return "FI";
   if (hit(CZ_HINTS)) return "CZ";
+  if (hit(NZ_HINTS)) return "NZ";
+  if (hit(AU_HINTS)) return "AU";
+  if (hit(JP_HINTS)) return "JP";
   return undefined;
 }
 
-export { indiaAdapter, ukAdapter, franceAdapter, norwayAdapter, finlandAdapter, czechAdapter };
+export {
+  indiaAdapter,
+  ukAdapter,
+  franceAdapter,
+  norwayAdapter,
+  finlandAdapter,
+  czechAdapter,
+  australiaAdapter,
+  japanAdapter,
+  newZealandAdapter,
+};

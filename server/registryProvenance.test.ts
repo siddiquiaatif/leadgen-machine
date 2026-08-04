@@ -168,10 +168,30 @@ describe("adapter/provenance alignment", () => {
     }
   });
 
-  it("only ships adapters for registries recorded as live-searchable", () => {
+  it("only ships adapters for registers that are live-searchable or credential-gated", () => {
+    // AU, JP and NZ adapters are built but dormant: their registers require a
+    // free key we do not hold, so accessMode stays `credentials_required` and the
+    // adapter reports itself unavailable until one is supplied. Any other mode
+    // (bulk_only, blocked, live_number_only) must NOT have an adapter, because
+    // shipping one would imply a lookup path that does not exist.
     for (const a of adapters) {
       const p = requireProvenance(a.jurisdiction as ProvJurisdiction);
-      expect(p.accessMode, `${a.jurisdiction} adapter exists`).toBe("live_name_search");
+      expect(
+        ["live_name_search", "credentials_required"],
+        `${a.jurisdiction} adapter exists but its register is ${p.accessMode}`,
+      ).toContain(p.accessMode);
+    }
+  });
+
+  it("marks every credential-gated adapter unavailable until a key is supplied", () => {
+    for (const a of adapters) {
+      const p = requireProvenance(a.jurisdiction as ProvJurisdiction);
+      if (p.accessMode !== "credentials_required") continue;
+      // No credentials are set in this environment, so these must be closed and
+      // must say why. An adapter that silently reported available would send the
+      // orchestrator down a path that always fails.
+      expect(a.isAvailable(), `${a.jurisdiction} must be gated`).toBe(false);
+      expect(a.unavailableReason(), `${a.jurisdiction} must explain the gate`).toBeTruthy();
     }
   });
 

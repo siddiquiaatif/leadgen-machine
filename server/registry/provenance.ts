@@ -155,7 +155,8 @@ export const REGISTRY_PROVENANCE: Record<ProvJurisdiction, RegistryProvenance> =
     accessMode: "credentials_required",
     accessNote:
       "ABR name search requires a free registered GUID. Probed without one: returns " +
-      '"The GUID entered is not recognised as a Registered Party".',
+      '"The GUID entered is not recognised as a Registered Party" — with HTTP 200, so the adapter ' +
+      "must inspect the payload's Message field rather than the status code. Responses are JSONP.",
     entityCount: 11_700_000,
     refreshCadence: "weekly",
   },
@@ -420,7 +421,7 @@ export const REGISTRY_PROVENANCE: Record<ProvJurisdiction, RegistryProvenance> =
   NZ: {
     jurisdiction: "NZ",
     country: "New Zealand",
-    register: "Companies Office (MBIE)",
+    register: "New Zealand Companies Office / NZBN Register (MBIE)",
     licence: "Bulk Data Access Agreement",
     licenceUrl: "https://www.companiesoffice.govt.nz/data-services/ways-to-get-our-data/",
     attribution: "Source: New Zealand Companies Office (MBIE), under Bulk Data Access Agreement.",
@@ -434,7 +435,10 @@ export const REGISTRY_PROVENANCE: Record<ProvJurisdiction, RegistryProvenance> =
     supportsSuppression: true,
     accessMode: "credentials_required",
     accessNote:
-      "api.business.govt.nz company search returns HTTP 404 without a registered API key.",
+      "The NZBN API gateway (api.business.govt.nz/gateway/nzbn/v5) returns HTTP 401 with a JSON " +
+      '"missing subscription key" body when unauthenticated — re-probed 04 Aug 2026, correcting an ' +
+      "earlier note that recorded 404. The separate Companies Register API needs three-legged OAuth " +
+      "and covers only companies you already control, so it is not used.",
     entityCount: 745_169,
     refreshCadence: "monthly",
   },

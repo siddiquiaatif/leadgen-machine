@@ -16,7 +16,7 @@
  * cannot be queried from a web request. Keeping the two types separate stops
  * us from advertising a register we cannot actually search.
  */
-export type Jurisdiction = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ";
+export type Jurisdiction = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ" | "AU" | "JP" | "NZ";
 
 export type EntityStatus =
   | "active"

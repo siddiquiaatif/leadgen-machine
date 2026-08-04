@@ -37,6 +37,13 @@ export const NUMBER_SEARCHABLE: Record<Jurisdiction, boolean> = {
   CZ: true,
   GB: true,
   FR: true,
+  // Added with the credential-gated adapters. Each has an explicit identifier
+  // branch: ABN (11 digits) → AbnDetails, NZBN (13 digits) → /entities/{nzbn},
+  // corporate number (13 digits) → NTA /num. Routing by number is strictly
+  // cheaper and less ambiguous than a name search for all three.
+  AU: true,
+  JP: true,
+  NZ: true,
   IN: false,
   NO: false,
 };
@@ -89,6 +96,26 @@ export function normalizeRegistryNumber(
       const digits = s.replace(/\D/g, "");
       if (digits.length >= 1 && digits.length <= 8) return digits.padStart(8, "0");
       return undefined;
+    }
+    case "AU": {
+      // ABN is 11 digits; GLEIF often spaces them ("33 051 775 556"). A 9-digit
+      // ACN is NOT interchangeable — the ABR JSON endpoint keys on ABN only — so
+      // it falls back to a name search rather than a guaranteed miss.
+      const digits = s.replace(/\D/g, "");
+      return digits.length === 11 ? digits : undefined;
+    }
+    case "NZ": {
+      // NZBN is a 13-digit GS1 GLN. A 6-9 digit value is a Companies Office
+      // company number, which the NZBN entities endpoint does not accept.
+      const digits = s.replace(/\D/g, "");
+      return digits.length === 13 ? digits : undefined;
+    }
+    case "JP": {
+      // Corporate number (法人番号) is 13 digits: one check digit plus the
+      // 12-digit registration number. GLEIF may supply the bare 12-digit number;
+      // the check digit must not be guessed, so 12 digits is rejected.
+      const digits = s.replace(/\D/g, "");
+      return digits.length === 13 ? digits : undefined;
     }
     // Present for exhaustiveness: these adapters cannot search by number at all,
     // so no amount of reshaping makes the value usable.

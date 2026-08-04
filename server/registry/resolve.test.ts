@@ -191,18 +191,36 @@ describe("inferJurisdiction", () => {
   });
 
   it("does not fire on a substring inside an unrelated word", () => {
-    // "uk" must not match inside "Fukuoka".
-    expect(inferJurisdiction("Fukuoka")).toBeUndefined();
+    // "uk" must not match inside "Fukuoka". Fukuoka IS a Japanese city, so now
+    // that the JP adapter ships the right answer is JP — the bug this guards
+    // against is it resolving to GB.
+    expect(inferJurisdiction("Fukuoka")).not.toBe("GB");
+    expect(inferJurisdiction("Fukuoka")).toBe("JP");
+    // A coined word containing a hint as a substring still resolves to nothing.
+    expect(inferJurisdiction("Sunderlandia")).toBeUndefined();
   });
 });
 
 describe("registryAvailability", () => {
   it("reports every live register, with a reason whenever one is unavailable", () => {
     const rows = registryAvailability();
-    expect(rows.map(r => r.jurisdiction).sort()).toEqual(["CZ", "FI", "FR", "GB", "IN", "NO"]);
+    expect(rows.map(r => r.jurisdiction).sort()).toEqual([
+      "AU", "CZ", "FI", "FR", "GB", "IN", "JP", "NO", "NZ",
+    ]);
     for (const r of rows) {
       expect(r.sourceRegister.length).toBeGreaterThan(0);
       if (!r.available) expect(r.reason).toBeTruthy();
+    }
+  });
+
+  it("reports the credential-gated registers as unavailable with the reason why", () => {
+    // These three are wired but dormant. The Registers screen must show them as
+    // blocked-on-a-key rather than omitting them, so the gap is visible.
+    const rows = registryAvailability();
+    for (const j of ["AU", "JP", "NZ"]) {
+      const row = rows.find(r => r.jurisdiction === j)!;
+      expect(row.available, `${j} available`).toBe(false);
+      expect(row.reason, `${j} reason`).toMatch(/key|GUID|credential|application ID/i);
     }
   });
 

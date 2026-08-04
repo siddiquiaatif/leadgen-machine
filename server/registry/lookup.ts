@@ -210,8 +210,25 @@ export function registerLimitations(entity: RegistryEntity): string[] {
       out.push("The ARES economic-subjects endpoint publishes no officer names; those sit in the separate court register.");
       out.push("It publishes no contact email or phone number.");
       break;
+    case "AU":
+      out.push("The Australian Business Register publishes no officer or director names; those sit in ASIC's paid company extract.");
+      out.push("It publishes state and postcode only, never a street address.");
+      out.push("It publishes no contact email or phone number.");
+      break;
+    case "JP":
+      out.push("The National Tax Agency corporate-number register publishes no officer or director names; those sit in the Legal Affairs Bureau commercial register.");
+      out.push("It publishes a trade name and address only, with no contact email or phone number.");
+      out.push("An English name and address appear only where the company filed them, so some records are Japanese-only.");
+      break;
+    case "NZ":
+      out.push("The NZBN register publishes officer names and roles, but no officer email addresses or phone numbers.");
+      break;
   }
-  if (!entity.officers.length && entity.jurisdiction !== "IN") {
+  // IN, AU and JP publish no officers by design, so "returned no officers" would
+  // read as a lookup failure when it is a structural fact already stated above.
+  const noOfficersByDesign =
+    entity.jurisdiction === "IN" || entity.jurisdiction === "AU" || entity.jurisdiction === "JP";
+  if (!entity.officers.length && !noOfficersByDesign) {
     out.push("This particular company returned no officers from the register.");
   }
   const prov = requireProvenance(entity.jurisdiction as ProvJurisdiction);
