@@ -14,6 +14,12 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["server/**/*.test.ts", "server/**/*.spec.ts"],
+    include: [
+      "server/**/*.test.ts",
+      "server/**/*.spec.ts",
+      // Design-system contract tests read the shipped CSS/HTML from disk, so
+      // they run fine under the node environment alongside the server suite.
+      "client/src/**/*.test.ts",
+    ],
   },
 });

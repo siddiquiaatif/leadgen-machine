@@ -41,6 +41,7 @@ import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
 import { Button } from "./ui/button";
 import { trpc } from "@/lib/trpc";
+import { Dot } from "./leadline/Terminal";
 
 const menuItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
@@ -82,45 +83,67 @@ export default function DashboardLayout({
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-background swiss-grid-bg flex flex-col">
-        <header className="border-b border-border">
-          <div className="container flex items-center gap-3 h-16">
-            <span className="swiss-square" />
-            <span className="swiss-heading text-lg">Leadline</span>
-            <span className="font-mono-label text-[10px] text-muted-foreground ml-auto">
-              AI Lead Generation Machine
+      <div className="min-h-screen grid-bg flex flex-col" style={{ background: "var(--bg)" }}>
+        <header style={{ borderBottom: "1px solid var(--border-t)" }}>
+          <div className="container flex items-center gap-3 h-14">
+            <Dot state="ok" pulse />
+            <span
+              className="text-sm font-extrabold uppercase tracking-[0.06em]"
+              style={{ color: "var(--text)" }}
+            >
+              Leadline
+            </span>
+            <span
+              className="text-[10px] uppercase tracking-[0.2em] ml-auto hidden sm:block"
+              style={{ color: "var(--text-3)" }}
+            >
+              lead generation machine
             </span>
           </div>
         </header>
-        <div className="flex-1 flex items-center py-16">
+        <div className="flex-1 flex items-center py-12 sm:py-16">
           <div className="container">
-            <div className="max-w-2xl">
-              <div className="flex items-start gap-4 mb-8">
-                <span className="swiss-square mt-3" style={{ width: "1.5rem", height: "1.5rem" }} />
-                <h1 className="swiss-heading text-5xl md:text-7xl">
-                  Find. Score.<br />Reach. Close.
-                </h1>
-              </div>
-              <p className="text-muted-foreground max-w-md mb-10 leading-relaxed">
+            <div className="max-w-3xl">
+              <p className="page-eyebrow mb-4">// authenticate</p>
+              <h1
+                className="text-4xl sm:text-5xl md:text-7xl font-extrabold uppercase tracking-[-0.03em] leading-[0.92] mb-8"
+                style={{ color: "var(--text)" }}
+              >
+                Find. Score.
+                <br />
+                Reach. Close.
+              </h1>
+              <p className="max-w-md mb-10 text-sm leading-relaxed" style={{ color: "var(--text-2)" }}>
                 Define your product and ideal customer profile once. Leadline discovers leads,
                 researches and scores them, writes personalized outreach, runs follow-up
-                sequences, and books meetings — automatically.
+                sequences, and books meetings.
               </p>
               <Button
                 onClick={() => startLogin()}
                 size="lg"
-                className="font-mono-label text-xs h-12 px-10"
+                className="text-[11px] uppercase tracking-[0.2em] font-bold h-12 px-10"
               >
                 Sign in to start
               </Button>
             </div>
           </div>
         </div>
-        <footer className="border-t border-border">
-          <div className="container h-12 flex items-center">
-            <span className="font-mono-label text-[10px] text-muted-foreground">
-              Leads → Research → Score → Outreach → Follow-Up → Meeting → Pipeline → Analytics
-            </span>
+        <footer style={{ borderTop: "1px solid var(--border-t)" }}>
+          <div className="container h-11 flex items-center gap-2 overflow-x-auto">
+            {["leads", "research", "score", "outreach", "follow-up", "meeting", "pipeline", "analytics"].map(
+              (step, i) => (
+                <span key={step} className="flex items-center gap-2 shrink-0">
+                  {i > 0 ? (
+                    <span aria-hidden style={{ color: "var(--border-strong)" }}>
+                      /
+                    </span>
+                  ) : null}
+                  <span className="text-[9px] uppercase tracking-[0.18em]" style={{ color: "var(--text-3)" }}>
+                    {step}
+                  </span>
+                </span>
+              )
+            )}
           </div>
         </footer>
       </div>
@@ -212,15 +235,19 @@ function DashboardLayoutContent({
             <div className="flex items-center gap-3 px-2 transition-all w-full">
               <button
                 onClick={toggleSidebar}
-                className="h-8 w-8 flex items-center justify-center hover:bg-accent rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0"
+                className="h-8 w-8 flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0"
+                style={{ border: "1px solid var(--border-t)" }}
                 aria-label="Toggle navigation"
               >
-                <PanelLeft className="h-4 w-4 text-muted-foreground" />
+                <PanelLeft className="h-3.5 w-3.5" style={{ color: "var(--text-3)" }} />
               </button>
               {!isCollapsed ? (
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="swiss-square" />
-                  <span className="swiss-heading text-base truncate">
+                  <Dot state="ok" pulse />
+                  <span
+                    className="text-[13px] font-extrabold uppercase tracking-[0.08em] truncate"
+                    style={{ color: "var(--text)" }}
+                  >
                     Leadline
                   </span>
                 </div>
@@ -229,6 +256,14 @@ function DashboardLayoutContent({
           </SidebarHeader>
 
       <SidebarContent className="gap-0">
+            {!isCollapsed ? (
+              <p
+                className="px-4 pt-3 pb-1 text-[9px] font-bold uppercase tracking-[0.26em]"
+                style={{ color: "var(--text-3)" }}
+              >
+                modules
+              </p>
+            ) : null}
             <SidebarMenu className="px-2 py-1">
               {menuItems.map(item => {
                 const isActive = location === item.path;
@@ -243,14 +278,17 @@ function DashboardLayoutContent({
                         setOpenMobile(false);
                       }}
                       tooltip={item.label}
-                      className={`h-11 md:h-10 transition-all font-mono-label text-xs ${isActive ? "border-l-2 border-primary" : ""}`}
+                      className={`h-11 md:h-9 !rounded-none text-[10px] font-bold uppercase tracking-[0.14em] transition-colors ${
+                        isActive ? "nav-item-active" : ""
+                      }`}
                     >
-                      <item.icon
-                        className={`h-4 w-4 ${isActive ? "text-primary" : ""}`}
-                      />
+                      <item.icon className="h-3.5 w-3.5" style={{ opacity: isActive ? 1 : 0.6 }} />
                       <span>{item.label}</span>
                       {item.path === "/inbox" && inboxOpenCount > 0 && (
-                        <span className="ml-auto font-mono-label text-[9px] bg-primary text-primary-foreground px-1.5 py-0.5 min-w-[1.25rem] text-center">
+                        <span
+                          className="ml-auto text-[9px] font-bold tabular-nums px-1.5 py-0.5 min-w-[1.25rem] text-center"
+                          style={{ background: "var(--accent-t)", color: "var(--bg)" }}
+                        >
                           {inboxOpenCount}
                         </span>
                       )}
@@ -261,31 +299,38 @@ function DashboardLayoutContent({
             </SidebarMenu>
           </SidebarContent>
 
-          <SidebarFooter className="p-3">
+          <SidebarFooter className="p-3" style={{ borderTop: "1px solid var(--border-t)" }}>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button className="flex items-center gap-3 rounded-lg px-1 py-1 hover:bg-accent/50 transition-colors w-full text-left group-data-[collapsible=icon]:justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <Avatar className="h-9 w-9 border shrink-0">
-                    <AvatarFallback className="text-xs font-medium">
+                <button className="flex items-center gap-3 px-1 py-1 transition-colors w-full text-left group-data-[collapsible=icon]:justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <Avatar
+                    className="h-8 w-8 shrink-0 !rounded-none"
+                    style={{ border: "1px solid var(--border-strong)" }}
+                  >
+                    <AvatarFallback className="!rounded-none text-[11px] font-bold">
                       {user?.name?.charAt(0).toUpperCase()}
                     </AvatarFallback>
                   </Avatar>
                   <div className="flex-1 min-w-0 group-data-[collapsible=icon]:hidden">
-                    <p className="text-sm font-medium truncate leading-none">
+                    <p
+                      className="text-[11px] font-bold uppercase tracking-[0.1em] truncate leading-none"
+                      style={{ color: "var(--text)" }}
+                    >
                       {user?.name || "-"}
                     </p>
-                    <p className="text-xs text-muted-foreground truncate mt-1.5">
+                    <p className="text-[10px] truncate mt-1.5" style={{ color: "var(--text-3)" }}>
                       {user?.email || "-"}
                     </p>
                   </div>
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuContent align="end" className="w-48 !rounded-none">
                 <DropdownMenuItem
                   onClick={logout}
-                  className="cursor-pointer text-destructive focus:text-destructive"
+                  className="cursor-pointer !rounded-none text-[10px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: "var(--err)" }}
                 >
-                  <LogOut className="mr-2 h-4 w-4" />
+                  <LogOut className="mr-2 h-3.5 w-3.5" />
                   <span>Sign out</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -293,7 +338,7 @@ function DashboardLayoutContent({
           </SidebarFooter>
         </Sidebar>
         <div
-          className={`absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-primary/20 transition-colors ${isCollapsed ? "hidden" : ""}`}
+          className={`absolute top-0 right-0 w-1 h-full cursor-col-resize transition-colors ${isCollapsed ? "hidden" : ""}`}
           onMouseDown={() => {
             if (isCollapsed) return;
             setIsResizing(true);
@@ -304,20 +349,33 @@ function DashboardLayoutContent({
 
       <SidebarInset>
         {isMobile && (
-          <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b border-border bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:backdrop-blur">
+          <header
+            className="sticky top-0 z-40 flex h-14 items-center gap-2 px-2 backdrop-blur supports-[backdrop-filter]:backdrop-blur"
+            style={{
+              borderBottom: "1px solid var(--border-t)",
+              background: "color-mix(in oklab, var(--bg) 95%, transparent)",
+            }}
+          >
             <button
               type="button"
               onClick={toggleSidebar}
               aria-label="Open navigation"
-              className="h-10 w-10 shrink-0 flex items-center justify-center border border-border bg-background transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              style={{ transitionDuration: "160ms" }}
+              className="h-10 w-10 shrink-0 flex items-center justify-center transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              style={{
+                transitionDuration: "160ms",
+                border: "1px solid var(--border-strong)",
+                background: "var(--surface)",
+              }}
             >
               <Menu className="h-5 w-5" />
             </button>
 
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="swiss-square shrink-0" />
-              <span className="swiss-heading text-sm truncate">
+              <Dot state="ok" className="shrink-0" />
+              <span
+                className="text-[11px] font-extrabold uppercase tracking-[0.14em] truncate"
+                style={{ color: "var(--text)" }}
+              >
                 {activeMenuItem?.label ?? "Leadline"}
               </span>
             </div>
@@ -327,18 +385,25 @@ function DashboardLayoutContent({
                 type="button"
                 onClick={() => setLocation("/inbox")}
                 aria-label={`${inboxOpenCount} open replies`}
-                className="h-10 shrink-0 flex items-center gap-1.5 border border-border bg-background px-2.5 transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                style={{ transitionDuration: "160ms" }}
+                className="h-10 shrink-0 flex items-center gap-1.5 px-2.5 transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                style={{
+                  transitionDuration: "160ms",
+                  border: "1px solid var(--border-strong)",
+                  background: "var(--surface)",
+                }}
               >
                 <Inbox className="h-4 w-4" />
-                <span className="font-mono-label text-[9px] bg-primary text-primary-foreground px-1.5 py-0.5 min-w-[1.25rem] text-center">
+                <span
+                  className="text-[9px] font-bold tabular-nums px-1.5 py-0.5 min-w-[1.25rem] text-center"
+                  style={{ background: "var(--accent-t)", color: "var(--bg)" }}
+                >
                   {inboxOpenCount}
                 </span>
               </button>
             ) : null}
           </header>
         )}
-        <main className="flex-1 min-w-0 p-3 sm:p-4">{children}</main>
+        <main className="flex-1 min-w-0 p-3 sm:p-5">{children}</main>
       </SidebarInset>
     </>
   );

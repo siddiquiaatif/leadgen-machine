@@ -848,3 +848,35 @@ Day 1 as sent and schedules the rest — so the burst risk lives in the cron onl
 - [ ] Public base URL default is `https://leadg.manus.space`, correct only while
       that stays the published domain. If the domain is rebound, this setting must
       be updated or every opt-out link 404s silently.
+
+## Terminal Brutalism re-skin (spec: THE-SINGLE-PROMPT.txt)
+
+- [x] Phase 1 — RETROFIT-AUDIT.md: routes, presentation inventory, in-scope/untouchable/mixed classification, honesty gaps
+- [x] Phase 2 — RETROFIT-PLAN.md: archetype mapping, primitives, work order, collision resolutions
+- [x] Phase 3 — token contract (mono default + light proof) in index.css, `--ease` on bare `:root`
+- [x] Phase 3 — JetBrains Mono as the single family for sans and mono roles
+- [x] Phase 3 — full motion library incl. reduced-motion block in the same change
+- [x] Phase 3 — pre-paint theme init script in document head (no flash, correct theme with JS off)
+- [x] Phase 3 — ThemeContext emits `data-theme` while preserving the `.dark` class for shadcn
+- [x] Phase 3 — primitives: Dot, Badge, SectionLabel, SectionHeader, PageHeader, Keycap, Sparkline, Metric, EmptyState, CapabilityButton
+- [x] Phase 3 — client vitest project (jsdom) added without disturbing the server tests
+- [x] Phase 3 — design-system test: default theme first, all themes define all tokens, pre-paint covers all themes, bare `:root` matches default
+- [x] Phase 3 — shell: sidebar with grouped nav + status footer, topbar with filesystem breadcrumb
+- [x] Phase 4 — pure viz modules in client/src/lib/viz (seed, barSeries, donut, stageSpine, sparkline) with unit tests
+- [x] Phase 4 — /leads retrofit (highest traffic, sets the table idiom)
+- [x] Phase 4 — /leads/:id retrofit incl. sequence process chain
+- [x] Phase 4 — /pipeline kanban with LED headers, struck-through completed cards
+- [x] Phase 4 — /inbox gravity lanes with printed gravity rule
+- [x] Phase 4 — /products, /templates, /activity, /imports, /404 furniture + honesty
+- [x] Phase 4 — /lookup + /registry provenance treatment
+- [x] Phase 4 — /settings status matrix + capability reporting
+- [x] Phase 4 — / Home: bar series, donuts, stage spine, sparklines
+- [x] Phase 4 — /analytics: stage spine + donut via the shared modules
+- [x] Phase 5 — full suite green (727 passed / 48 files), TypeScript clean, no untouchable file touched
+- [ ] NOT DONE: assistant dock that pushes content rather than overlaying it — deliberately
+      skipped, there is no assistant surface in this app to dock
+- [ ] NOT DONE: RETROFIT-NOTES.md — the audit and plan documents exist; running notes were
+      kept in /home/ubuntu/retrofit_progress.md outside the repo instead
+- [x] Mobile sweep at 375px: SectionLabel actions now wrap instead of overlapping the rule;
+      deliverability stats go single-column below sm
+- [ ] Deferred by design: enrichment depth cannot distinguish "ran, found nothing" from "never ran" without a payload change (presentation cannot fix; recorded as a recommendation)

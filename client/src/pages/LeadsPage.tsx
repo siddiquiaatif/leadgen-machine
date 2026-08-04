@@ -3,7 +3,16 @@ import { Link } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { useProducts } from "@/contexts/ProductContext";
-import { PageHeader, EmptyState, StageBadge, ProductSelector } from "@/components/leadline/SwissBits";
+import { StageBadge, ProductSelector } from "@/components/leadline/SwissBits";
+import {
+  Badge,
+  EmptyState,
+  NO_VALUE,
+  PageHeader,
+  Panel,
+  SectionLabel,
+  Skeleton,
+} from "@/components/leadline/Terminal";
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
 import { ExpandToggle, VerifiedCell, VerifiedDetail, type ExtractStatus } from "@/components/leadline/VerifiedRow";
@@ -25,7 +34,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   AlertDialog,
@@ -72,7 +80,8 @@ function ProfileCell({
   const filled = !!value && !!value.trim();
   return (
     <td
-      className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate"
+      className="p-3 hidden lg:table-cell max-w-[160px] truncate text-[11px]"
+      style={{ color: filled ? "var(--text-2)" : "var(--text-3)" }}
       title={
         filled
           ? value!
@@ -86,10 +95,10 @@ function ProfileCell({
       {filled
         ? value
         : extracting
-          ? <span className="font-mono-label text-[9px] text-muted-foreground animate-pulse">EXTRACTING…</span>
+          ? <span className="text-[9px] uppercase tracking-[0.18em] animate-pulse" style={{ color: "var(--accent-t)" }}>Extracting</span>
           : stale
-            ? <span className="font-mono-label text-[9px] text-primary/70">RE-EXTRACT</span>
-            : "—"}
+            ? <span className="text-[9px] uppercase tracking-[0.18em]" style={{ color: "var(--warn)" }}>Re-extract</span>
+            : <span style={{ color: "var(--hairline)" }}>{NO_VALUE}</span>}
     </td>
   );
 }
@@ -417,10 +426,10 @@ export default function LeadsPage() {
   if (productsLoading) {
     return (
       <div className="container py-6">
-        <PageHeader title="Leads" subtitle="Discover, import, and manage leads" />
+        <PageHeader eyebrow="Module 03" title="Leads" subtitle="Discover, import, and manage leads" />
         <div className="space-y-2">
           {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-14 bg-muted/40 animate-pulse" />
+            <Skeleton key={i} className="h-14" />
           ))}
         </div>
       </div>
@@ -430,13 +439,13 @@ export default function LeadsPage() {
   if (products.length === 0) {
     return (
       <div className="container py-6">
-        <PageHeader title="Leads" subtitle="Discover, import, and manage leads" />
+        <PageHeader eyebrow="Module 03" title="Leads" subtitle="Discover, import, and manage leads" />
         <EmptyState
           title="Create a product first"
           description="Leads belong to a product. Set up your product and ICP before adding leads."
           action={
             <Link href="/products">
-              <Button className="font-mono-label text-xs">Go to products</Button>
+              <Button className="h-9 text-[10px] uppercase tracking-[0.18em]">Go to products</Button>
             </Link>
           }
         />
@@ -445,24 +454,37 @@ export default function LeadsPage() {
   }
 
   return (
-    <div className="container py-6">
+    <div className="container py-6 max-w-[1600px]">
       <PageHeader
+        eyebrow="Module 03"
         title="Leads"
-        subtitle={`${(leads ?? []).length} leads in database`}
+        subtitle={
+          isLoading
+            ? "Loading"
+            : `${(leads ?? []).length} lead${(leads ?? []).length === 1 ? "" : "s"} in this product`
+        }
         actions={
           <>
-            <ProductSelector />
-            <Button variant="outline" className="font-mono-label text-xs" onClick={handleExport} disabled={exporting || (leads ?? []).length === 0}>
-              <Download className="h-4 w-4 mr-1" /> Export
+            <div className="w-full sm:w-auto">
+              <ProductSelector />
+            </div>
+            <Button
+              variant="outline"
+              className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]"
+              onClick={handleExport}
+              disabled={exporting || (leads ?? []).length === 0}
+              title="Download the rows currently matching your filters as an Excel file"
+            >
+              <Download className="h-3.5 w-3.5" /> Export
             </Button>
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setImportOpen(true)}>
-              <Upload className="h-4 w-4 mr-1" /> Import
+            <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setImportOpen(true)}>
+              <Upload className="h-3.5 w-3.5" /> Import
             </Button>
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setAddOpen(true)}>
-              <Plus className="h-4 w-4 mr-1" /> Add
+            <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setAddOpen(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add
             </Button>
-            <Button className="font-mono-label text-xs" onClick={() => setDiscoverOpen(true)}>
-              <Sparkles className="h-4 w-4 mr-1" /> AI Discover
+            <Button className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setDiscoverOpen(true)}>
+              <Sparkles className="h-3.5 w-3.5" /> Discover
             </Button>
           </>
         }
@@ -473,12 +495,20 @@ export default function LeadsPage() {
           tappable; from sm up they return to a single inline row. */}
       <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3 mb-5">
         <div className="relative col-span-2 sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8 h-10" placeholder="Search company, contact, industry…" value={search} onChange={e => setSearch(e.target.value)} />
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5" style={{ color: "var(--text-3)" }} />
+          <Input
+            className="pl-8 h-10 sm:h-9 text-[11px]"
+            placeholder="Search company, contact, industry…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
         </div>
         <Select value={verifiedFilter} onValueChange={v => setVerifiedFilter(v as VerifiedFilter)}>
           <SelectTrigger
-            className={`w-full h-10 sm:h-9 sm:w-[190px] font-mono-label text-xs ${verifiedFilter !== "any" ? "border-primary text-primary" : ""}`}
+            className="w-full h-10 sm:h-9 sm:w-[190px] text-[10px] uppercase tracking-[0.14em]"
+            style={verifiedFilter !== "any"
+              ? { borderColor: "var(--accent-t)", color: "var(--accent-t)" }
+              : undefined}
             title={VERIFIED_FILTER_HINTS[verifiedFilter]}
           >
             <ShieldCheck className="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -489,31 +519,32 @@ export default function LeadsPage() {
               trigger. The explanation lives under the toolbar instead. */}
           <SelectContent>
             {VERIFIED_FILTER_OPTIONS.map(opt => (
-              <SelectItem key={opt} value={opt} className="font-mono-label text-xs" title={VERIFIED_FILTER_HINTS[opt]}>
+              <SelectItem key={opt} value={opt} className="text-[10px] uppercase tracking-[0.14em]" title={VERIFIED_FILTER_HINTS[opt]}>
                 {VERIFIED_FILTER_LABELS[opt]}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Select value={sortBy} onValueChange={setSortBy}>
-          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[150px] font-mono-label text-xs">
+          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[160px] text-[10px] uppercase tracking-[0.14em]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="newest" className="font-mono-label text-xs">Newest first</SelectItem>
-            <SelectItem value="score" className="font-mono-label text-xs">Score high→low</SelectItem>
-            <SelectItem value="rating" className="font-mono-label text-xs">Rating high→low</SelectItem>
-            <SelectItem value="company" className="font-mono-label text-xs">Company A→Z</SelectItem>
+            <SelectItem value="newest" className="text-[10px] uppercase tracking-[0.14em]">Newest first</SelectItem>
+            <SelectItem value="score" className="text-[10px] uppercase tracking-[0.14em]">Score high→low</SelectItem>
+            <SelectItem value="rating" className="text-[10px] uppercase tracking-[0.14em]">Rating high→low</SelectItem>
+            <SelectItem value="company" className="text-[10px] uppercase tracking-[0.14em]">Company A→Z</SelectItem>
           </SelectContent>
         </Select>
         {unresearchedCount > 0 && (
           <Button
             variant="outline"
-            className="font-mono-label text-xs border-primary text-primary"
+            className="h-10 sm:h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]"
+            style={{ borderColor: "var(--accent-t)", color: "var(--accent-t)" }}
             disabled={researchAllMutation.isPending || !activeProductId}
             onClick={() => activeProductId && researchAllMutation.mutate({ productId: activeProductId })}
           >
-            <Wand2 className="h-4 w-4 mr-1" />
+            <Wand2 className="h-3.5 w-3.5" />
             {researchAllMutation.isPending ? "Researching…" : `Research all (${unresearchedCount})`}
           </Button>
         )}
@@ -523,21 +554,29 @@ export default function LeadsPage() {
       {/* One honest line explaining exactly what the active verification filter
           admits, so "verified" is never mistaken for "extraction finished". */}
       {verifiedFilter !== "any" && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 border-l-2 border-primary bg-primary/5 px-3 py-2">
-          <span className="font-mono-label text-[10px] text-primary">
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-4 px-3 py-2"
+          style={{
+            borderLeft: "2px solid var(--accent-t)",
+            background: "var(--surface-2)",
+          }}
+        >
+          <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--accent-t)" }}>
             {VERIFIED_FILTER_LABELS[verifiedFilter]}
           </span>
-          <span className="text-xs text-muted-foreground">{VERIFIED_FILTER_HINTS[verifiedFilter]}</span>
-          <span className="font-mono-label text-[10px] text-muted-foreground">
-            {filtered.length} of {(leads ?? []).length} leads
+          <span className="text-[11px]" style={{ color: "var(--text-2)" }}>
+            {VERIFIED_FILTER_HINTS[verifiedFilter]}
+          </span>
+          <span className="text-[10px] tabular-nums uppercase tracking-[0.14em]" style={{ color: "var(--text-3)" }}>
+            {filtered.length}/{(leads ?? []).length} shown
           </span>
           <Button
             size="sm"
             variant="ghost"
-            className="font-mono-label text-[10px] h-6 ml-auto"
+            className="h-6 ml-auto gap-1 text-[9px] uppercase tracking-[0.18em]"
             onClick={() => setVerifiedFilter("any")}
           >
-            <X className="h-3 w-3 mr-1" /> Clear
+            <X className="h-3 w-3" /> Clear
           </Button>
         </div>
       )}
@@ -547,11 +586,17 @@ export default function LeadsPage() {
       {/* Stale sweep. Deliberately outside the selection toolbar: the whole point
           is to act on every RE-EXTRACT row without hunting them down first. */}
       {staleCount > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 border-l-2 border-amber-500 bg-amber-500/5 px-3 py-2">
-          <span className="font-mono-label text-[10px] text-amber-600 dark:text-amber-400">
-            {staleCount} STALE
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-4 px-3 py-2"
+          style={{
+            borderLeft: "2px solid var(--warn)",
+            background: "var(--surface-2)",
+          }}
+        >
+          <span className="text-[10px] tabular-nums uppercase tracking-[0.18em]" style={{ color: "var(--warn)" }}>
+            {staleCount} stale
           </span>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-[11px]" style={{ color: "var(--text-2)" }}>
             Extracted before company facts were collected — re-extracting can fill their blank
             Industry, Location and Size columns.
             {staleCountQuery.data?.sample?.length
@@ -561,12 +606,12 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7 ml-auto"
+            className="h-7 ml-auto gap-1 text-[9px] uppercase tracking-[0.18em]"
             disabled={queueStaleMutation.isPending}
             title={`Queue verified re-extraction for all ${staleCount} stale leads (about ${Math.max(1, Math.round(staleCount * 40 / 3 / 60))} min in the background)`}
             onClick={() => setStaleConfirmOpen(true)}
           >
-            <RefreshCw className="h-3 w-3 mr-1" />
+            <RefreshCw className="h-3 w-3" />
             {queueStaleMutation.isPending ? "Queueing…" : `Re-extract all stale (${staleCount})`}
           </Button>
         </div>
@@ -579,7 +624,7 @@ export default function LeadsPage() {
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 <p>
-                  These are the leads marked <span className="font-mono-label text-[10px]">RE-EXTRACT</span>:
+                  These are the leads marked <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--warn)" }}>Re-extract</span>:
                   they were extracted before the pipeline collected company facts, so their blank
                   columns may be fillable.
                 </p>
@@ -608,62 +653,65 @@ export default function LeadsPage() {
       </AlertDialog>
 
       {selCount > 0 && (
-        <div className="flex flex-wrap items-center gap-2 mb-4 border border-primary bg-primary/5 px-3 py-2">
-          <span className="font-mono-label text-[10px] text-primary flex items-center gap-1.5">
+        <div
+          className="flex flex-wrap items-center gap-2 mb-4 px-3 py-2"
+          style={{ border: "1px solid var(--accent-t)", background: "var(--surface-2)" }}
+        >
+          <span className="flex items-center gap-1.5 text-[10px] tabular-nums uppercase tracking-[0.18em]" style={{ color: "var(--accent-t)" }}>
             <ListChecks className="h-3.5 w-3.5" /> {selCount} selected
           </span>
-          <div className="h-4 w-px bg-border" />
+          <div className="h-4 w-px" style={{ background: "var(--border-t)" }} />
           <Button
             size="sm"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("extract", "Run verified extraction one lead at a time: management/director, verified phones, emails and website — results fill the Verified column")}
             onClick={() => runBulkAction("extract")}
           >
-            <ShieldCheck className="h-3 w-3 mr-1" />
+            <ShieldCheck className="h-3 w-3" />
             {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})${selCount > SYNC_LIMIT.extract ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("research", "Research and score every selected lead")}
             onClick={() => runBulkAction("research")}
           >
-            <Wand2 className="h-3 w-3 mr-1" />
+            <Wand2 className="h-3 w-3" />
             {bulkResearchMutation.isPending ? "Researching…" : `Research (${selCount})${selCount > SYNC_LIMIT.research ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("sequence", "Sends outreach email: starts the Day 1/3/7 follow-up sequence for every selected lead. This does NOT extract contact data — use Extract verified for that.")}
             onClick={() => runBulkAction("sequence")}
           >
-            <Send className="h-3 w-3 mr-1" />
+            <Send className="h-3 w-3" />
             {bulkSequenceMutation.isPending ? "Starting…" : `Start email sequence (${selCount})${selCount > SYNC_LIMIT.sequence ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("enrich", "Deep web research for emails, phones and management")}
             onClick={() => runBulkAction("enrich")}
           >
-            <SearchCheck className="h-3 w-3 mr-1" />
+            <SearchCheck className="h-3 w-3" />
             {bulkEnrichMutation.isPending ? "Finding contacts…" : `Find contacts (${selCount})${selCount > SYNC_LIMIT.enrich ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
             disabled={bulkBusy}
             onClick={handleExportSelected}
           >
-            <Download className="h-3 w-3 mr-1" /> Export Excel ({selCount})
+            <Download className="h-3 w-3" /> Export Excel ({selCount})
           </Button>
           <Select
             value={bulkStage}
@@ -673,34 +721,35 @@ export default function LeadsPage() {
             }}
             disabled={bulkBusy}
           >
-            <SelectTrigger className="w-[150px] font-mono-label text-[10px] h-7">
+            <SelectTrigger className="w-[150px] h-7 text-[9px] uppercase tracking-[0.16em]">
               <SelectValue placeholder="Move to stage…" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="new" className="font-mono-label text-xs">New</SelectItem>
-              <SelectItem value="researched" className="font-mono-label text-xs">Researched</SelectItem>
-              <SelectItem value="outreach_sent" className="font-mono-label text-xs">Outreach sent</SelectItem>
-              <SelectItem value="follow_up" className="font-mono-label text-xs">Follow-up</SelectItem>
-              <SelectItem value="meeting_booked" className="font-mono-label text-xs">Meeting booked</SelectItem>
-              <SelectItem value="closed" className="font-mono-label text-xs">Closed</SelectItem>
+              <SelectItem value="new" className="text-[10px] uppercase tracking-[0.14em]">New</SelectItem>
+              <SelectItem value="researched" className="text-[10px] uppercase tracking-[0.14em]">Researched</SelectItem>
+              <SelectItem value="outreach_sent" className="text-[10px] uppercase tracking-[0.14em]">Outreach sent</SelectItem>
+              <SelectItem value="follow_up" className="text-[10px] uppercase tracking-[0.14em]">Follow-up</SelectItem>
+              <SelectItem value="meeting_booked" className="text-[10px] uppercase tracking-[0.14em]">Meeting booked</SelectItem>
+              <SelectItem value="closed" className="text-[10px] uppercase tracking-[0.14em]">Closed</SelectItem>
             </SelectContent>
           </Select>
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7 border-destructive text-destructive hover:bg-destructive hover:text-destructive-foreground"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            style={{ borderColor: "var(--err)", color: "var(--err)" }}
             disabled={bulkBusy}
             onClick={() => setDeleteConfirmOpen(true)}
           >
-            <Trash2 className="h-3 w-3 mr-1" /> Delete ({selCount})
+            <Trash2 className="h-3 w-3" /> Delete ({selCount})
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            className="font-mono-label text-[10px] h-7 ml-auto"
+            className="h-7 ml-auto gap-1 text-[9px] uppercase tracking-[0.16em]"
             onClick={() => setSelectedIds(new Set())}
           >
-            <X className="h-3 w-3 mr-1" /> Clear
+            <X className="h-3 w-3" /> Clear
           </Button>
         </div>
       )}
@@ -720,20 +769,22 @@ export default function LeadsPage() {
               ? `${VERIFIED_FILTER_HINTS[verifiedFilter]} Select leads and run Extract verified to populate contact data, or clear this filter.`
               : "No leads match the current search or filter."}
           action={(leads ?? []).length === 0 ? (
-            <Button className="font-mono-label text-xs" onClick={() => setDiscoverOpen(true)}>
-              <Sparkles className="h-4 w-4 mr-1" /> AI Discover
+            <Button className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setDiscoverOpen(true)}>
+              <Sparkles className="h-3.5 w-3.5" /> Discover leads
             </Button>
           ) : verifiedFilter !== "any" ? (
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setVerifiedFilter("any")}>
-              <X className="h-4 w-4 mr-1" /> Clear verification filter
+            <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setVerifiedFilter("any")}>
+              <X className="h-3.5 w-3.5" /> Clear verification filter
             </Button>
           ) : undefined}
         />
       ) : (
-        <div className="border border-border overflow-x-auto">
-          <table className="w-full min-w-[640px] text-sm">
+        <>
+        <SectionLabel count={filtered.length}>Lead register</SectionLabel>
+        <Panel className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-[11px]">
             <thead>
-              <tr className="border-b border-border bg-secondary/50">
+              <tr style={{ borderBottom: "1px solid var(--border-t)", background: "var(--surface-3)" }}>
                 <th className="p-3 w-10">
                   <Checkbox
                     checked={allVisibleSelected}
@@ -741,17 +792,17 @@ export default function LeadsPage() {
                     aria-label="Select all leads"
                   />
                 </th>
-                <th className="p-3 w-8" title="Expand to see management, verified phones, emails and website">
+                <th className="p-3 w-8" title="Expand to see decision-makers, verified phones, emails and website">
                   <span className="sr-only">Expand verified details</span>
                 </th>
-                <th className="font-mono-label text-[9px] text-left p-3">Company</th>
-                <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Contact</th>
-                <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Industry</th>
-                <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Location</th>
-                <th className="font-mono-label text-[9px] text-left p-3 hidden sm:table-cell">Stage</th>
+                <th className="th-t text-left p-3">Company</th>
+                <th className="th-t text-left p-3 hidden md:table-cell">Contact</th>
+                <th className="th-t text-left p-3 hidden lg:table-cell">Industry</th>
+                <th className="th-t text-left p-3 hidden lg:table-cell">Location</th>
+                <th className="th-t text-left p-3 hidden sm:table-cell">Stage</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody>
               {filtered.map(l => {
                 const summary = verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website });
                 const staleProfile = needsProfileRefresh(l);
@@ -759,7 +810,13 @@ export default function LeadsPage() {
                 const expanded = expandedIds.has(l.id);
                 return (
                 <Fragment key={l.id}>
-                <tr className={`hover:bg-secondary/60 transition-colors ${selectedIds.has(l.id) ? "bg-primary/5" : ""}`}>
+                <tr
+                  className="row-t"
+                  style={{
+                    borderTop: "1px solid var(--hairline)",
+                    background: selectedIds.has(l.id) ? "var(--surface-2)" : undefined,
+                  }}
+                >
                   <td className="p-3 w-10">
                     <Checkbox
                       checked={selectedIds.has(l.id)}
@@ -777,12 +834,12 @@ export default function LeadsPage() {
                     />
                   </td>
                   <td className="p-3">
-                    <Link href={`/leads/${l.id}`} className="font-medium hover:text-primary transition-colors">
+                    <Link href={`/leads/${l.id}`} className="link-t text-[12px]" style={{ color: "var(--text)" }}>
                       {l.companyName}
                     </Link>
                     {/* On small screens the Contact column is hidden — surface phone here */}
                     {l.phone && (
-                      <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="block md:hidden text-xs text-muted-foreground hover:text-primary transition-colors whitespace-nowrap">
+                      <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="link-t block md:hidden text-[10px] tabular-nums whitespace-nowrap" style={{ color: "var(--text-3)" }}>
                         {l.phone}
                       </a>
                     )}
@@ -803,17 +860,17 @@ export default function LeadsPage() {
                       {l.contactName
                         ? l.contactName
                         : extracting
-                          ? <span className="font-mono-label text-[9px] text-muted-foreground animate-pulse">EXTRACTING…</span>
-                          : "—"}
+                          ? <span className="text-[9px] uppercase tracking-[0.18em] animate-pulse" style={{ color: "var(--accent-t)" }}>Extracting</span>
+                          : <span style={{ color: "var(--hairline)" }}>{NO_VALUE}</span>}
                     </div>
-                    <div className="text-xs text-muted-foreground truncate">{l.jobTitle || ""}</div>
+                    <div className="text-[10px] truncate" style={{ color: "var(--text-3)" }}>{l.jobTitle || ""}</div>
                     {l.phone && (
-                      <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="link-t block text-[10px] tabular-nums whitespace-nowrap" style={{ color: "var(--text-3)" }} onClick={e => e.stopPropagation()}>
                         {l.phone}
                       </a>
                     )}
                     {l.email && (
-                      <a href={`mailto:${l.email}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors truncate" onClick={e => e.stopPropagation()} title={l.email}>
+                      <a href={`mailto:${l.email}`} className="link-t block text-[10px] truncate" style={{ color: "var(--text-3)" }} onClick={e => e.stopPropagation()} title={l.email}>
                         {l.email}
                       </a>
                     )}
@@ -823,7 +880,7 @@ export default function LeadsPage() {
                   <td className="p-3 hidden sm:table-cell"><StageBadge stage={l.stage} /></td>
                 </tr>
                 {expanded && (
-                  <tr className={selectedIds.has(l.id) ? "bg-primary/5" : ""}>
+                  <tr style={{ background: selectedIds.has(l.id) ? "var(--surface-2)" : undefined }}>
                     <td colSpan={7} className="p-0">
                       <VerifiedDetail summary={summary} />
                     </td>
@@ -834,22 +891,26 @@ export default function LeadsPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </Panel>
+        </>
       )}
 
       {/* Bulk delete confirm */}
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="swiss-heading">Delete {selCount} lead{selCount === 1 ? "" : "s"}?</AlertDialogTitle>
+            <AlertDialogTitle className="uppercase tracking-[-0.01em] font-extrabold">
+              Delete {selCount} lead{selCount === 1 ? "" : "s"}?
+            </AlertDialogTitle>
             <AlertDialogDescription>
               This permanently removes the selected leads and their research, outreach, and sequence data. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="font-mono-label text-xs">Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="text-[10px] uppercase tracking-[0.18em]">Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="font-mono-label text-xs bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="text-[10px] uppercase tracking-[0.18em]"
+              style={{ background: "var(--err)", color: "var(--bg)" }}
               disabled={bulkRemoveMutation.isPending}
               onClick={e => {
                 e.preventDefault();
@@ -866,8 +927,8 @@ export default function LeadsPage() {
       <Dialog open={discoverOpen} onOpenChange={setDiscoverOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle className="swiss-heading text-xl flex items-center gap-2">
-              <span className="swiss-square" /> Lead discovery
+            <DialogTitle className="text-xl font-extrabold uppercase tracking-[-0.01em] flex items-center gap-2">
+              <span aria-hidden style={{ color: "var(--accent-t)" }}>▪</span> Lead discovery
             </DialogTitle>
             <DialogDescription>
               {discoverMode === "verified"
@@ -876,24 +937,30 @@ export default function LeadsPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="grid grid-cols-2 border border-border">
+            <div className="grid grid-cols-2" style={{ border: "1px solid var(--border-t)" }}>
               <button
                 type="button"
-                className={`font-mono-label text-[10px] py-2 transition-colors ${discoverMode === "verified" ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
+                className="text-[10px] uppercase tracking-[0.16em] py-2 transition-colors"
+                style={discoverMode === "verified"
+                  ? { background: "var(--accent-t)", color: "var(--bg)" }
+                  : { background: "transparent", color: "var(--text-2)" }}
                 onClick={() => setDiscoverMode("verified")}
               >
                 Verified (Google Places)
               </button>
               <button
                 type="button"
-                className={`font-mono-label text-[10px] py-2 transition-colors ${discoverMode === "ai" ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
+                className="text-[10px] uppercase tracking-[0.16em] py-2 transition-colors"
+                style={discoverMode === "ai"
+                  ? { background: "var(--accent-t)", color: "var(--bg)" }
+                  : { background: "transparent", color: "var(--text-2)" }}
                 onClick={() => setDiscoverMode("ai")}
               >
                 AI Suggestions
               </button>
             </div>
             <div className="space-y-1.5">
-              <Label className="font-mono-label text-[10px]">
+              <Label className="kv-key">
                 {discoverMode === "verified" ? "Business type *" : "Search query *"}
               </Label>
               <Input
@@ -905,7 +972,10 @@ export default function LeadsPage() {
                   : "e.g. logistics companies in Mumbai with truck fleets"}
               />
               {discoverMode === "verified" && (
-                <p className={`text-[10px] ${discoverQuery.split(/[,;\n]/).some(t => t.trim().length > 140) ? "text-destructive" : "text-muted-foreground"}`}>
+                <p
+                  className="text-[10px]"
+                  style={{ color: discoverQuery.split(/[,;\n]/).some(t => t.trim().length > 140) ? "var(--err)" : "var(--text-3)" }}
+                >
                   {discoverQuery.split(/[,;\n]/).some(t => t.trim().length > 140)
                     ? "One of your business types is over 140 characters — it will be shortened. Use concise terms like \"logistics companies\"."
                     : "Separate multiple business types with commas — each is searched individually (up to 5)."}
@@ -914,14 +984,17 @@ export default function LeadsPage() {
             </div>
             {discoverMode === "verified" && (
               <div className="space-y-1.5">
-                <Label className="font-mono-label text-[10px]">Location (city / area) *</Label>
+                <Label className="kv-key">Location (city / area) *</Label>
                 <Input
                   value={discoverLocation}
                   onChange={e => setDiscoverLocation(e.target.value)}
                   maxLength={1000}
                   placeholder="e.g. Mumbai, Maharashtra"
                 />
-                <p className={`text-[10px] ${discoverLocation.split(/[,;\n]/).some(t => t.trim().length > 140) ? "text-destructive" : "text-muted-foreground"}`}>
+                <p
+                  className="text-[10px]"
+                  style={{ color: discoverLocation.split(/[,;\n]/).some(t => t.trim().length > 140) ? "var(--err)" : "var(--text-3)" }}
+                >
                   {discoverLocation.split(/[,;\n]/).some(t => t.trim().length > 140)
                     ? "One of your locations is over 140 characters — it will be shortened. Use concise entries like \"Hubli, Karnataka\"."
                     : "Separate multiple cities/areas with commas — each is searched individually (up to 5)."}
@@ -929,22 +1002,22 @@ export default function LeadsPage() {
               </div>
             )}
             <div className="space-y-1.5">
-              <Label className="font-mono-label text-[10px]">Number of leads</Label>
+              <Label className="kv-key">Number of leads</Label>
               <Select value={discoverCount} onValueChange={setDiscoverCount}>
-                <SelectTrigger className="font-mono-label text-xs"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="text-[11px] tabular-nums"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {["5", "8", "10", "15", "20"].map(n => (
-                    <SelectItem key={n} value={n} className="font-mono-label text-xs">{n}</SelectItem>
+                    <SelectItem key={n} value={n} className="text-[11px] tabular-nums">{n}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setDiscoverOpen(false)}>Cancel</Button>
+            <Button variant="outline" className="h-9 text-[10px] uppercase tracking-[0.18em]" onClick={() => setDiscoverOpen(false)}>Cancel</Button>
             {discoverMode === "verified" ? (
               <Button
-                className="font-mono-label text-xs"
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
                 disabled={discoverVerifiedMutation.isPending || discoverQuery.trim().length < 2 || discoverLocation.trim().length < 2 || !activeProductId}
                 onClick={() => activeProductId && discoverVerifiedMutation.mutate({ productId: activeProductId, query: discoverQuery.trim(), location: discoverLocation.trim(), count: Number(discoverCount) })}
               >
@@ -952,7 +1025,7 @@ export default function LeadsPage() {
               </Button>
             ) : (
               <Button
-                className="font-mono-label text-xs"
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
                 disabled={discoverMutation.isPending || discoverQuery.trim().length < 2 || !activeProductId}
                 onClick={() => activeProductId && discoverMutation.mutate({ productId: activeProductId, query: discoverQuery.trim(), count: Number(discoverCount) })}
               >
@@ -967,8 +1040,8 @@ export default function LeadsPage() {
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="swiss-heading text-xl flex items-center gap-2">
-              <span className="swiss-square" /> Add lead
+            <DialogTitle className="text-xl font-extrabold uppercase tracking-[-0.01em] flex items-center gap-2">
+              <span aria-hidden style={{ color: "var(--accent-t)" }}>▪</span> Add lead
             </DialogTitle>
           </DialogHeader>
           {/* Name-only: everything else is filled by verified extraction, so
@@ -976,7 +1049,7 @@ export default function LeadsPage() {
               hand-typed values that the extractor then refuses to overwrite. */}
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Label className="font-mono-label text-[10px]">Company name *</Label>
+              <Label className="kv-key">Company name *</Label>
               <Input
                 autoFocus
                 placeholder="e.g. Tata Consultancy Services"
@@ -989,18 +1062,20 @@ export default function LeadsPage() {
                 }}
               />
             </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              <SearchCheck className="inline h-3.5 w-3.5 mr-1 -mt-0.5 text-primary" />
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
+              <SearchCheck className="inline h-3.5 w-3.5 mr-1 -mt-0.5" style={{ color: "var(--accent-t)" }} />
               The name is all we need. Contact, title, email, phone, website, industry, location
               and company size are pulled by verified extraction and filled into the row
               automatically. This runs in the background and usually takes under a minute — the
-              row appears straight away and shows <span className="font-mono-label">EXTRACTING</span> while it works.
+              row appears straight away and shows{" "}
+              <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--accent-t)" }}>Extracting</span>{" "}
+              while it works.
             </p>
           </div>
           <DialogFooter>
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button variant="outline" className="h-9 text-[10px] uppercase tracking-[0.18em]" onClick={() => setAddOpen(false)}>Cancel</Button>
             <Button
-              className="font-mono-label text-xs"
+              className="h-9 text-[10px] uppercase tracking-[0.18em]"
               disabled={createMutation.isPending || !manualForm.companyName.trim() || !activeProductId}
               onClick={submitManualLead}
             >

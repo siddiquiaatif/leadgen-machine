@@ -1,11 +1,48 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  PageHeader,
+  Panel,
+  Badge,
+  Dot,
+  Skeleton,
+} from "@/components/leadline/Terminal";
 import { trpc } from "@/lib/trpc";
+
+/**
+ * One settings block: hairline panel, `// LABEL` header, optional description.
+ * Kept local because the shape is specific to this screen's stacked-form rhythm.
+ */
+function SettingsPanel({
+  label,
+  description,
+  children,
+  rule,
+}: {
+  label: string;
+  description?: string;
+  children: React.ReactNode;
+  rule?: string;
+}) {
+  return (
+    <Panel style={rule ? { borderLeft: `3px solid ${rule}` } : undefined}>
+      <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border-t)" }}>
+        <p className="text-[11px] font-bold uppercase tracking-[0.18em]" style={{ color: "var(--text)" }}>
+          {label}
+        </p>
+        {description ? (
+          <p className="text-xs mt-1.5 leading-relaxed" style={{ color: "var(--text-3)" }}>
+            {description}
+          </p>
+        ) : null}
+      </div>
+      <div className="p-4">{children}</div>
+    </Panel>
+  );
+}
 
 /**
  * Settings for whichever model backend serves the app's AI features.
@@ -111,28 +148,32 @@ export default function SettingsPage() {
       dailyCap !== String(outreach?.followupDailyCap ?? ""));
 
   return (
-    <div className="max-w-3xl space-y-4">
-      <div>
-        <h1 className="swiss-heading text-2xl sm:text-3xl">Settings</h1>
-        <p className="text-muted-foreground text-sm mt-2 leading-relaxed">
-          Leadline's AI features can run on the Manus built-in models or on your own
-          machine (SearXNG for web search, Ollama for the language model, both reached
-          through one tunnel). Web search always runs on your machine; only the language
-          model changes with the setting below.
-        </p>
-      </div>
+    <div className="container py-6 sm:py-8 max-w-3xl">
+      <PageHeader
+        eyebrow="Configuration"
+        title="Settings"
+        subtitle="AI provider · self-hosted stack · outreach pacing"
+      />
+      <p className="text-sm leading-relaxed mb-6" style={{ color: "var(--text-2)" }}>
+        Leadline's AI features can run on the Manus built-in models or on your own machine
+        (SearXNG for web search, Ollama for the language model, both reached through one
+        tunnel). Web search always runs on your machine; only the language model changes
+        with the setting below.
+      </p>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="swiss-heading text-lg">AI provider</CardTitle>
-          <CardDescription>
-            Which language model runs discovery, research, enrichment, extraction and
-            outreach copy.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+      <div className="space-y-4">
+        <SettingsPanel
+          label="AI provider"
+          description="Which language model runs discovery, research, enrichment, extraction and outreach copy."
+        >
+          <div className="space-y-4">
           {isLoading ? (
-            <Skeleton className="h-24 w-full" />
+            <div className="space-y-2">
+              <Skeleton className="h-24 w-full" />
+              <p className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--text-3)" }}>
+                Reading stored configuration…
+              </p>
+            </div>
           ) : (
             <>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -158,19 +199,27 @@ export default function SettingsPage() {
                       onClick={() => setProvider.mutate({ provider: option.key })}
                       disabled={setProvider.isPending || active}
                       aria-pressed={active}
-                      className={`text-left border p-3 space-y-1 transition-colors duration-150 ${
-                        active
-                          ? "border-primary bg-accent text-accent-foreground"
-                          : "border-border hover:bg-muted"
-                      }`}
+                      className="text-left p-3 space-y-1.5 transition-colors duration-150 press-t disabled:cursor-default"
+                      style={{
+                        border: "1px solid var(--border-t)",
+                        borderLeft: active ? "3px solid var(--ok)" : "1px solid var(--border-t)",
+                        background: active ? "var(--surface-2)" : "transparent",
+                      }}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono-label text-[11px]">{option.title}</span>
+                        <span
+                          className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-2"
+                          style={{ color: "var(--text)" }}
+                        >
+                          <Dot state={active ? "ok" : "off"} /> {option.title}
+                        </span>
                         {active ? (
-                          <span className="font-mono-label text-[10px] text-primary">ACTIVE</span>
-                        ) : null}
+                          <Badge role="ok" glyph="●">Active</Badge>
+                        ) : (
+                          <Badge role="muted" ghost>Standby</Badge>
+                        )}
                       </div>
-                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
                         {option.body}
                       </p>
                     </button>
@@ -183,35 +232,38 @@ export default function SettingsPage() {
                   variant="outline"
                   onClick={() => testBuiltin.mutate()}
                   disabled={testBuiltin.isPending}
-                  className="font-mono-label text-xs"
+                  className="h-8 text-[10px] uppercase tracking-[0.18em]"
                 >
                   {testBuiltin.isPending ? "Checking…" : "Check built-in credits"}
                 </Button>
-                <span className="font-mono-label text-[10px] text-muted-foreground">
+                <span className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--text-3)" }}>
                   Default model: {defaults?.builtinModel}
                 </span>
               </div>
 
               {builtinReport ? (
                 <div
-                  className={`border p-3 text-[11px] leading-relaxed ${
-                    builtinReport.status === "ready"
-                      ? "border-border text-muted-foreground"
-                      : "border-primary text-foreground"
-                  }`}
+                  className="p-3 text-[11px] leading-relaxed"
+                  style={{
+                    border: "1px solid var(--border-t)",
+                    borderLeft: `3px solid ${builtinReport.status === "ready" ? "var(--ok)" : "var(--err)"}`,
+                    color: "var(--text-2)",
+                  }}
                 >
-                  <span className="font-mono-label text-[10px] block mb-1">
-                    {builtinReport.status === "ready"
-                      ? "READY"
-                      : builtinReport.status === "quota_exhausted"
-                        ? "NO CREDITS"
-                        : "ERROR"}
+                  <span className="block mb-1.5">
+                    <Badge role={builtinReport.status === "ready" ? "ok" : "err"}>
+                      {builtinReport.status === "ready"
+                        ? "Ready"
+                        : builtinReport.status === "quota_exhausted"
+                          ? "No credits"
+                          : "Error"}
+                    </Badge>
                   </span>
                   {builtinReport.message}
                 </div>
               ) : null}
 
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
+              <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
                 If the built-in provider runs out of credits mid-run, Leadline falls back
                 to your self-hosted model for that call rather than failing the action.
                 The reverse never happens — a local model being offline will not silently
@@ -219,18 +271,14 @@ export default function SettingsPage() {
               </p>
             </>
           )}
-        </CardContent>
-      </Card>
+          </div>
+        </SettingsPanel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="swiss-heading text-lg">Self-hosted AI stack</CardTitle>
-          <CardDescription>
-            Update these if your tunnel URL changes or you pull a different model. Search
-            uses this tunnel regardless of which provider is selected.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+        <SettingsPanel
+          label="Self-hosted AI stack"
+          description="Update these if your tunnel URL changes or you pull a different model. Search uses this tunnel regardless of which provider is selected."
+        >
+          <div className="space-y-5">
           {isLoading ? (
             <div className="space-y-4">
               <Skeleton className="h-10 w-full" />
@@ -239,7 +287,7 @@ export default function SettingsPage() {
           ) : (
             <>
               <div className="space-y-2">
-                <Label htmlFor="ai-base-url" className="font-mono-label text-xs">
+                <Label htmlFor="ai-base-url" className="kv-key">
                   Tunnel base URL
                 </Label>
                 <Input
@@ -249,17 +297,18 @@ export default function SettingsPage() {
                   placeholder={defaults?.baseUrl}
                   spellCheck={false}
                   autoComplete="off"
+                  className="h-9 text-sm"
                 />
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs leading-relaxed" style={{ color: "var(--text-3)" }}>
                   Search is called at{" "}
-                  <code className="font-mono-label">/search/search</code> and the model at{" "}
-                  <code className="font-mono-label">/ollama/v1/chat/completions</code> under this
+                  <code className="code-t">/search/search</code> and the model at{" "}
+                  <code className="code-t">/ollama/v1/chat/completions</code> under this
                   URL. Leave empty to use the default ({defaults?.baseUrl}).
                 </p>
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="ai-model" className="font-mono-label text-xs">
+                <Label htmlFor="ai-model" className="kv-key">
                   Model
                 </Label>
                 <Input
@@ -269,8 +318,9 @@ export default function SettingsPage() {
                   placeholder={defaults?.model}
                   spellCheck={false}
                   autoComplete="off"
+                  className="h-9 text-sm"
                 />
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs leading-relaxed" style={{ color: "var(--text-3)" }}>
                   Must match a model already pulled in Ollama. Leave empty to use the default (
                   {defaults?.model}).
                 </p>
@@ -280,48 +330,41 @@ export default function SettingsPage() {
                 <Button
                   onClick={() => save.mutate({ baseUrl: baseUrl.trim(), model: model.trim() })}
                   disabled={save.isPending || !dirty}
-                  className="font-mono-label text-xs"
+                  className="h-9 text-[10px] uppercase tracking-[0.18em]"
                 >
                   {save.isPending ? "Saving…" : "Save settings"}
                 </Button>
                 {dirty && !save.isPending ? (
-                  <span className="font-mono-label text-[10px] text-muted-foreground">
-                    Unsaved changes
-                  </span>
+                  <Badge role="warn" glyph="●">Unsaved changes</Badge>
                 ) : null}
               </div>
             </>
           )}
-        </CardContent>
-      </Card>
+          </div>
+        </SettingsPanel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="swiss-heading text-lg">Test connection</CardTitle>
-          <CardDescription>
-            Probes search and the model separately, so you can tell which half of the
-            stack is not answering without creating a product.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+        <SettingsPanel
+          label="Test connection"
+          description="Probes search and the model separately, so you can tell which half of the stack is not answering without creating a product."
+        >
+          <div className="space-y-4">
           <div className="flex items-center gap-3">
             <Button
               variant="outline"
               onClick={() => test.mutate()}
               disabled={test.isPending}
-              className="font-mono-label text-xs"
+              className="h-8 text-[10px] uppercase tracking-[0.18em]"
             >
               {test.isPending ? "Testing…" : "Run test"}
             </Button>
             {dirty ? (
-              <span className="font-mono-label text-[10px] text-muted-foreground">
-                Save first — the test uses the stored values
-              </span>
+              <Badge role="warn">Save first — the test uses stored values</Badge>
             ) : null}
           </div>
 
           {test.isPending ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs flex items-start gap-2" style={{ color: "var(--text-3)" }}>
+              <Dot state="warn" pulse className="mt-1.5" />
               Waiting for your machine. The model leg can take up to two minutes on a
               cold start.
             </p>
@@ -330,38 +373,50 @@ export default function SettingsPage() {
           {report ? (
             <div className="space-y-2">
               {report.legs.map(leg => (
-                <div key={leg.leg} className="border border-border p-3 space-y-1">
+                <div
+                  key={leg.leg}
+                  className="p-3 space-y-1"
+                  style={{
+                    border: "1px solid var(--border-t)",
+                    borderLeft: `3px solid ${leg.ok ? "var(--ok)" : "var(--err)"}`,
+                  }}
+                >
                   <div className="flex items-center justify-between gap-3">
-                    <span className="font-mono-label text-[11px]">{leg.label}</span>
                     <span
-                      className={`font-mono-label text-[10px] ${leg.ok ? "text-muted-foreground" : "text-primary"}`}
+                      className="text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2"
+                      style={{ color: "var(--text)" }}
                     >
-                      {leg.ok ? `OK · ${leg.latencyMs}ms` : "FAILED"}
+                      <Dot state={leg.ok ? "ok" : "err"} /> {leg.label}
                     </span>
+                    <Badge role={leg.ok ? "ok" : "err"} glyph={leg.ok ? "✓" : "✕"}>
+                      {leg.ok ? `OK · ${leg.latencyMs}ms` : "Failed"}
+                    </Badge>
                   </div>
-                  <p className="text-[11px] text-muted-foreground break-all">{leg.endpoint}</p>
-                  <p className="text-[11px] text-muted-foreground">{leg.detail}</p>
+                  <p className="text-[11px] break-all" style={{ color: "var(--text-3)" }}>{leg.endpoint}</p>
+                  <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>{leg.detail}</p>
                 </div>
               ))}
-              <p className="text-[11px] text-muted-foreground">
-                Tested <code className="font-mono-label">{report.baseUrl}</code> with model{" "}
-                <code className="font-mono-label">{report.model}</code>.
+              <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+                Tested <code className="code-t">{report.baseUrl}</code> with model{" "}
+                <code className="code-t">{report.model}</code>.
               </p>
             </div>
+          ) : !test.isPending ? (
+            <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+              Not run in this session — no result to show rather than a passing result.
+            </p>
           ) : null}
-        </CardContent>
-      </Card>
+          </div>
+        </SettingsPanel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="swiss-heading text-lg">Outreach compliance &amp; pacing</CardTitle>
-          <CardDescription>
-            Where opt-out links point, and how many follow-ups may leave per day.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+        <SettingsPanel
+          label="Outreach compliance &amp; pacing"
+          description="Where opt-out links point, and how many follow-ups may leave per day."
+          rule="var(--warn)"
+        >
+          <div className="space-y-5">
           <div className="space-y-2">
-            <Label htmlFor="public-base-url" className="font-mono-label text-xs">
+            <Label htmlFor="public-base-url" className="kv-key">
               Public base URL
             </Label>
             <Input
@@ -371,16 +426,17 @@ export default function SettingsPage() {
               placeholder={outreach?.defaults.publicBaseUrl}
               spellCheck={false}
               autoComplete="off"
+              className="h-9 text-sm"
             />
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs leading-relaxed" style={{ color: "var(--text-3)" }}>
               Every outreach email carries an unsubscribe link on this domain. It must be a
               URL recipients can reach from outside — if it is wrong, opt-out links break
               silently and only the recipient finds out. Leave empty to use{" "}
-              <code className="font-mono-label">{outreach?.defaults.publicBaseUrl}</code>.
+              <code className="code-t">{outreach?.defaults.publicBaseUrl}</code>.
             </p>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="followup-cap" className="font-mono-label text-xs">
+            <Label htmlFor="followup-cap" className="kv-key">
               Follow-up emails per day
             </Label>
             <Input
@@ -392,9 +448,9 @@ export default function SettingsPage() {
               onChange={e => setDailyCap(e.target.value)}
               spellCheck={false}
               autoComplete="off"
-              className="max-w-[10rem]"
+              className="max-w-[10rem] h-9 text-sm tabular-nums"
             />
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs leading-relaxed" style={{ color: "var(--text-3)" }}>
               The scheduled sender stops once this many follow-ups have gone out in a UTC
               day; the rest stay pending and go out on the next run. Sends are also spaced a
               few seconds apart rather than fired back-to-back. Set to 0 to remove the
@@ -411,50 +467,44 @@ export default function SettingsPage() {
                 })
               }
               disabled={saveOutreach.isPending || !outreachDirty || !capValid}
-              className="font-mono-label text-xs"
+              className="h-9 text-[10px] uppercase tracking-[0.18em]"
             >
               {saveOutreach.isPending ? "Saving…" : "Save outreach settings"}
             </Button>
             {!capValid && dailyCap.trim() !== "" ? (
-              <span className="font-mono-label text-[10px] text-primary">
-                Cap must be a whole number between 0 and 5000
-              </span>
+              <Badge role="err" glyph="✕">Cap must be 0–5000</Badge>
             ) : outreachDirty && !saveOutreach.isPending ? (
-              <span className="font-mono-label text-[10px] text-muted-foreground">
-                Unsaved changes
-              </span>
+              <Badge role="warn" glyph="●">Unsaved changes</Badge>
             ) : null}
           </div>
-        </CardContent>
-      </Card>
+          </div>
+        </SettingsPanel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="swiss-heading text-lg">If generation fails</CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground space-y-2 leading-relaxed">
+        <SettingsPanel label="If generation fails">
+          <div className="text-sm space-y-3 leading-relaxed" style={{ color: "var(--text-2)" }}>
           <p>
             "Local AI stack unreachable" means the app could not reach your machine. Start
-            the stack with <code className="font-mono-label">start.sh</code>, confirm SearXNG
+            the stack with <code className="code-t">start.sh</code>, confirm SearXNG
             and Ollama respond locally, and check the tunnel URL above still matches the one
             ngrok printed.
           </p>
           <p>
-            If <code className="font-mono-label">start.sh</code> shows the local checks
+            If <code className="code-t">start.sh</code> shows the local checks
             passing but the <em>public</em> ones failing, the stack is fine and only the
             tunnel is down. The usual cause is a missing ngrok authtoken — run{" "}
-            <code className="font-mono-label">ngrok config add-authtoken &lt;token&gt;</code>,
-            then <code className="font-mono-label">./stop.sh &amp;&amp; ./start.sh</code>. A
-            response mentioning <code className="font-mono-label">ERR_NGROK_3200</code> means
+            <code className="code-t">ngrok config add-authtoken &lt;token&gt;</code>,
+            then <code className="code-t">./stop.sh &amp;&amp; ./start.sh</code>. A
+            response mentioning <code className="code-t">ERR_NGROK_3200</code> means
             the domain exists but no agent is connected to it.
           </p>
-          <p>
+          <p style={{ borderLeft: "3px solid var(--ok)", paddingLeft: "0.75rem" }}>
             When the self-hosted provider is selected, generation is never silently handed
             to the metered built-in model — if your machine is offline, the action fails and
             tells you so.
           </p>
-        </CardContent>
-      </Card>
+          </div>
+        </SettingsPanel>
+      </div>
     </div>
   );
 }

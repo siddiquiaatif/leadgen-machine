@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-import { PageHeader } from "@/components/leadline/SwissBits";
+import {
+  PageHeader,
+  Panel,
+  Badge,
+  Dot,
+  Skeleton,
+  SectionLabel,
+} from "@/components/leadline/Terminal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Eye, RotateCcw, Save } from "lucide-react";
 
@@ -20,9 +26,16 @@ type TemplateVM = {
 };
 
 const KEY_LABELS: Record<TemplateVM["templateKey"], string> = {
-  initial_email: "DAY 1 — INITIAL EMAIL",
-  followup_day3: "DAY 3 — FOLLOW-UP",
-  followup_day7: "DAY 7 — FINAL FOLLOW-UP",
+  initial_email: "Day 1 — initial email",
+  followup_day3: "Day 3 — follow-up",
+  followup_day7: "Day 7 — final follow-up",
+};
+
+/** Step glyphs so the three sequence stages are distinguishable at a glance. */
+const KEY_GLYPH: Record<TemplateVM["templateKey"], string> = {
+  initial_email: "①",
+  followup_day3: "②",
+  followup_day7: "③",
 };
 
 function useDebounced<T>(value: T, delay: number): T {
@@ -100,36 +113,73 @@ function TemplateEditor({
   };
 
   return (
-    <div className="border border-border">
-      <div className="border-b border-border bg-secondary/50 px-4 py-3 flex flex-wrap items-center gap-2">
-        <span className="font-mono-label text-[10px]">{KEY_LABELS[template.templateKey]}</span>
-        <span className="text-sm font-medium">{template.name}</span>
+    <Panel
+      style={{
+        // A live override gets an accent rule; inherited copy stays neutral so
+        // "what is actually mine" is legible without reading the badge.
+        borderLeft: `3px solid ${
+          dirty
+            ? "var(--warn)"
+            : (productId != null ? template.level === "product" : template.isCustomized)
+              ? "var(--accent-t)"
+              : "var(--border-strong)"
+        }`,
+      }}
+    >
+      <div
+        className="px-4 py-3 flex flex-wrap items-center gap-2"
+        style={{ borderBottom: "1px solid var(--border-t)", background: "var(--surface-2)" }}
+      >
+        <span aria-hidden style={{ color: "var(--text-3)" }} className="text-[13px]">
+          {KEY_GLYPH[template.templateKey]}
+        </span>
+        <span
+          className="text-[9px] font-bold uppercase tracking-[0.16em]"
+          style={{ color: "var(--text-3)" }}
+        >
+          {KEY_LABELS[template.templateKey]}
+        </span>
+        <span className="text-sm font-bold" style={{ color: "var(--text)" }}>
+          {template.name}
+        </span>
         {productId != null ? (
           template.level === "product" ? (
-            <span className="font-mono-label text-[9px] border border-primary text-primary px-1.5 py-0.5">
-              PRODUCT-SPECIFIC
-            </span>
+            <Badge role="accent" glyph="◆" title="A product-specific override exists and is in use">
+              Product override
+            </Badge>
           ) : (
-            <span
-              className="font-mono-label text-[9px] border border-border text-muted-foreground px-1.5 py-0.5"
-              title={template.level === "account" ? "Inherited from your account default — save to create a product-specific copy" : "Built-in default — save to create a product-specific copy"}
+            <Badge
+              role="muted"
+              ghost
+              glyph="↧"
+              title={
+                template.level === "account"
+                  ? "Inherited from your account default — saving creates a product-specific copy"
+                  : "Built-in default — saving creates a product-specific copy"
+              }
             >
-              INHERITED — {template.level === "account" ? "ACCOUNT" : "BUILT-IN"}
-            </span>
+              Inherited · {template.level === "account" ? "account" : "built-in"}
+            </Badge>
           )
+        ) : template.isCustomized ? (
+          <Badge role="accent" glyph="◆" title="You have edited this away from the built-in default">
+            Customised
+          </Badge>
         ) : (
-          template.isCustomized && (
-            <span className="font-mono-label text-[9px] border border-primary text-primary px-1.5 py-0.5">CUSTOMIZED</span>
-          )
+          <Badge role="muted" ghost glyph="○" title="Still the built-in default text">
+            Built-in default
+          </Badge>
         )}
-        {dirty && (
-          <span className="font-mono-label text-[9px] border border-amber-600 text-amber-600 px-1.5 py-0.5">UNSAVED</span>
-        )}
+        {dirty ? (
+          <Badge role="warn" glyph="●" title="Edited in this browser but not yet saved to the server">
+            Unsaved
+          </Badge>
+        ) : null}
         <div className="ml-auto flex items-center gap-2">
           <Button
             size="sm"
             variant="outline"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 text-[10px] uppercase tracking-[0.16em]"
             onClick={() => setShowPreview(p => !p)}
           >
             <Eye className="h-3 w-3 mr-1" /> {showPreview ? "Hide preview" : "Preview"}
@@ -138,7 +188,7 @@ function TemplateEditor({
             <Button
               size="sm"
               variant="outline"
-              className="font-mono-label text-[10px] h-7"
+              className="h-7 text-[10px] uppercase tracking-[0.16em]"
               disabled={resetMutation.isPending}
               onClick={() => resetMutation.mutate({ templateKey: template.templateKey, productId })}
             >
@@ -147,7 +197,7 @@ function TemplateEditor({
           )}
           <Button
             size="sm"
-            className="font-mono-label text-[10px] h-7"
+            className="h-7 text-[10px] uppercase tracking-[0.16em]"
             disabled={saveMutation.isPending || !dirty || body.trim().length === 0}
             onClick={() => saveMutation.mutate({ templateKey: template.templateKey, subject, body, productId })}
           >
@@ -158,49 +208,88 @@ function TemplateEditor({
       </div>
 
       <div className={`grid ${showPreview ? "md:grid-cols-2" : "grid-cols-1"}`}>
-        <div className="p-4 space-y-3">
+        <div className="p-4 space-y-3.5">
           <div className="space-y-1.5">
-            <Label className="font-mono-label text-[10px]">Subject</Label>
-            <Input value={subject} onChange={e => setSubject(e.target.value)} />
+            <Label className="kv-key">Subject</Label>
+            <Input value={subject} onChange={e => setSubject(e.target.value)} className="h-9 text-sm" />
           </div>
           <div className="space-y-1.5">
-            <Label className="font-mono-label text-[10px]">Body</Label>
-            <Textarea ref={bodyRef} rows={10} value={body} onChange={e => setBody(e.target.value)} className="font-mono text-xs" />
+            <Label className="kv-key">Body</Label>
+            <Textarea
+              ref={bodyRef}
+              rows={10}
+              value={body}
+              onChange={e => setBody(e.target.value)}
+              className="text-xs leading-relaxed"
+              style={{ fontFamily: "var(--font-mono)" }}
+            />
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {variables.map(v => (
-              <button
-                key={v}
-                type="button"
-                className="font-mono-label text-[9px] border border-border px-2 py-1 hover:bg-foreground hover:text-background transition-colors"
-                onClick={() => insertVariable(v)}
-                title={`Insert ${v} at cursor`}
-              >
-                {v}
-              </button>
-            ))}
+          <div>
+            <p className="kv-key mb-1.5">Insert variable at cursor</p>
+            <div className="flex flex-wrap gap-1.5">
+              {variables.map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  className="text-[10px] px-2 py-1 press-t transition-colors"
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    border: "1px solid var(--border-strong)",
+                    color: "var(--text-2)",
+                    background: "var(--surface-2)",
+                  }}
+                  onClick={() => insertVariable(v)}
+                  title={`Insert ${v} at the cursor position`}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] mt-2 leading-relaxed" style={{ color: "var(--text-3)" }}>
+              A variable with no value for a given lead is left out at send time rather than printed
+              as an empty placeholder.
+            </p>
           </div>
         </div>
 
         {showPreview && (
-          <div className="p-4 border-t md:border-t-0 md:border-l border-border bg-secondary/30">
-            <p className="font-mono-label text-[10px] text-muted-foreground mb-3">
-              LIVE PREVIEW (SAMPLE LEAD){previewLoading ? " — RENDERING…" : ""}
-            </p>
+          <div
+            className="p-4"
+            style={{ borderTop: "1px solid var(--border-t)", background: "var(--surface-2)" }}
+          >
+            <div className="flex items-center gap-2 mb-3">
+              <Dot state={previewLoading ? "warn" : "idle"} />
+              <p className="kv-key">
+                Live preview · sample lead{previewLoading ? " · rendering" : ""}
+              </p>
+            </div>
             {preview ? (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {preview.subject && (
-                  <p className="text-sm font-medium border-b border-border pb-2">{preview.subject}</p>
+                  <p
+                    className="text-sm font-bold pb-2"
+                    style={{ color: "var(--text)", borderBottom: "1px solid var(--border-t)" }}
+                  >
+                    {preview.subject}
+                  </p>
                 )}
-                <p className="text-sm whitespace-pre-wrap leading-relaxed">{preview.body}</p>
+                <p
+                  className="text-sm whitespace-pre-wrap leading-relaxed"
+                  style={{ color: "var(--text-2)" }}
+                >
+                  {preview.body}
+                </p>
+                <p className="text-[10px] pt-2" style={{ color: "var(--text-3)" }}>
+                  Rendered against a synthetic sample lead — not a real recipient.
+                </p>
               </div>
             ) : (
-              <Skeleton className="h-40" />
+              <Skeleton className="h-40 w-full" />
             )}
           </div>
         )}
       </div>
-    </div>
+    </Panel>
   );
 }
 
@@ -212,59 +301,78 @@ export default function TemplatesPage() {
   const productName = productId != null ? products?.find(p => p.id === productId)?.name ?? null : null;
 
   return (
-    <div className="container py-6">
+    <div className="container py-6 sm:py-8">
       <PageHeader
+        eyebrow="Outreach copy"
         title="Templates"
-        subtitle="Customize the emails your sequences send — variables are filled per lead"
+        subtitle="Three-step sequence · variables filled per lead at send time"
       />
-      <p className="text-sm text-muted-foreground mb-4 max-w-2xl">
-        These templates power your outreach emails and Day 3 / Day 7 follow-ups. When a template is
-        customized, sent emails use it instead of the AI-generated copy. Variables like{" "}
-        <code className="text-xs border border-border px-1">{"{{company_name}}"}</code> are replaced
-        with each lead's real data at send time.
-      </p>
 
-      <div className="mb-6 flex flex-wrap items-center gap-3 border border-border bg-secondary/30 px-4 py-3">
-        <span className="font-mono-label text-[10px]">TEMPLATE SET</span>
-        <Select
-          value={productId == null ? "account" : String(productId)}
-          onValueChange={v => setProductId(v === "account" ? null : Number(v))}
+      <Panel className="p-4 mb-6">
+        <div className="flex items-start gap-2.5 mb-4">
+          <Dot state="idle" className="mt-1.5" />
+          <p className="text-xs leading-relaxed max-w-2xl" style={{ color: "var(--text-2)" }}>
+            These templates power the initial email and the Day 3 / Day 7 follow-ups. Where a
+            template is customised, sent mail uses your text instead of AI-generated copy. Variables
+            such as <code className="code-t">{"{{company_name}}"}</code> are substituted with each
+            lead's stored data at send time — a variable the lead has no value for is dropped, never
+            sent as a literal placeholder.
+          </p>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-3 pt-3.5"
+          style={{ borderTop: "1px solid var(--border-t)" }}
         >
-          <SelectTrigger className="w-64 h-8">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="account">Account default (all products)</SelectItem>
-            {(products ?? []).map(p => (
-              <SelectItem key={p.id} value={String(p.id)}>
-                {p.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <span className="text-xs text-muted-foreground">
-          {productId == null
-            ? "Editing account-wide templates — used by every product without its own override."
-            : `Editing templates for ${productName ?? "this product"} — leads of this product use these; others fall back to the account default.`}
-        </span>
-      </div>
+          <span className="kv-key">Template set</span>
+          <Select
+            value={productId == null ? "account" : String(productId)}
+            onValueChange={v => setProductId(v === "account" ? null : Number(v))}
+          >
+            <SelectTrigger className="w-64 h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="account">Account default (all products)</SelectItem>
+              {(products ?? []).map(p => (
+                <SelectItem key={p.id} value={String(p.id)}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-xs max-w-xl leading-relaxed" style={{ color: "var(--text-3)" }}>
+            {productId == null
+              ? "Editing account-wide templates — used by every product that has no override of its own."
+              : `Editing templates for ${productName ?? "this product"}. Leads of this product use these; every other product falls back to the account default.`}
+          </span>
+        </div>
+      </Panel>
 
       {isLoading ? (
-        <div className="space-y-4">
-          {[1, 2, 3].map(i => <Skeleton key={i} className="h-64" />)}
+        <div>
+          <SectionLabel>Loading templates</SectionLabel>
+          <div className="space-y-4">
+            {[1, 2, 3].map(i => <Skeleton key={i} className="h-64 w-full" />)}
+          </div>
         </div>
       ) : (
-        <div className="space-y-6">
-          {(data?.templates ?? []).map(t => (
-            <TemplateEditor
-              key={`${t.templateKey}-${productId ?? "account"}`}
-              template={t as TemplateVM}
-              variables={data?.variables ?? []}
-              productId={productId}
-              productName={productName}
-              onSaved={() => utils.leadgen.templates.list.invalidate()}
-            />
-          ))}
+        <div>
+          <SectionLabel count={(data?.templates ?? []).length}>
+            Sequence steps · in send order
+          </SectionLabel>
+          <div className="space-y-6">
+            {(data?.templates ?? []).map(t => (
+              <TemplateEditor
+                key={`${t.templateKey}-${productId ?? "account"}`}
+                template={t as TemplateVM}
+                variables={data?.variables ?? []}
+                productId={productId}
+                productName={productName}
+                onSaved={() => utils.leadgen.templates.list.invalidate()}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>

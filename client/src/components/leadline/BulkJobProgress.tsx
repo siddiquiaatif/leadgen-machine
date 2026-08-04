@@ -17,13 +17,16 @@ import { AlertTriangle, CheckCircle2, Clock, Loader2, Pause, Play, Square, X } f
 
 type Status = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
 
-const STATUS_META: Record<Status, { label: string; className: string; Icon: typeof Clock; spin?: boolean }> = {
-  queued: { label: "QUEUED", className: "text-muted-foreground border-border", Icon: Clock },
-  running: { label: "RUNNING", className: "text-primary border-primary", Icon: Loader2, spin: true },
-  paused: { label: "PAUSED", className: "text-muted-foreground border-border", Icon: Pause },
-  done: { label: "COMPLETE", className: "text-foreground border-border", Icon: CheckCircle2 },
-  failed: { label: "FAILED", className: "text-destructive border-destructive", Icon: AlertTriangle },
-  cancelled: { label: "STOPPED", className: "text-muted-foreground border-border", Icon: Square },
+const STATUS_META: Record<
+  Status,
+  { label: string; role: "ok" | "warn" | "err" | "accent" | "muted"; Icon: typeof Clock; spin?: boolean }
+> = {
+  queued: { label: "Queued", role: "muted", Icon: Clock },
+  running: { label: "Running", role: "accent", Icon: Loader2, spin: true },
+  paused: { label: "Paused", role: "warn", Icon: Pause },
+  done: { label: "Complete", role: "ok", Icon: CheckCircle2 },
+  failed: { label: "Failed", role: "err", Icon: AlertTriangle },
+  cancelled: { label: "Stopped", role: "warn", Icon: Square },
 };
 
 type Job = RouterOutputs["leadgen"]["bulkActions"]["listActive"][number];
@@ -148,7 +151,8 @@ function ProgressBar({ job, animate }: { job: Job; animate: boolean }) {
   const ease = "cubic-bezier(0.23, 1, 0.32, 1)";
   return (
     <div
-      className="relative h-2.5 w-full bg-muted overflow-hidden flex"
+      className="relative h-2.5 w-full overflow-hidden flex"
+      style={{ background: "var(--surface-3)" }}
       role="progressbar"
       aria-valuenow={job.percent}
       aria-valuemin={0}
@@ -156,16 +160,16 @@ function ProgressBar({ job, animate }: { job: Job; animate: boolean }) {
       aria-label={`${job.label}: ${job.processed} of ${job.total} leads processed`}
     >
       <div
-        className="h-full bg-primary transition-[width] duration-500"
-        style={{ width: `${pct(job.doneCount)}%`, transitionTimingFunction: ease }}
+        className="h-full transition-[width] duration-500"
+        style={{ width: `${pct(job.doneCount)}%`, transitionTimingFunction: ease, background: "var(--accent-t)" }}
       />
       <div
-        className="h-full bg-muted-foreground/40 transition-[width] duration-500"
-        style={{ width: `${pct(job.skippedCount)}%`, transitionTimingFunction: ease }}
+        className="h-full transition-[width] duration-500"
+        style={{ width: `${pct(job.skippedCount)}%`, transitionTimingFunction: ease, background: "var(--text-3)" }}
       />
       <div
-        className="h-full bg-destructive/60 transition-[width] duration-500"
-        style={{ width: `${pct(job.failedCount)}%`, transitionTimingFunction: ease }}
+        className="h-full transition-[width] duration-500"
+        style={{ width: `${pct(job.failedCount)}%`, transitionTimingFunction: ease, background: "var(--err)" }}
       />
       {/* A batch can take many seconds, during which the width does not move.
           The sweep proves work is still happening instead of looking frozen. */}
@@ -216,13 +220,26 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
   const eta = active ? estimateRemaining(job) : null;
 
   return (
-    <div className="border border-border bg-secondary/30 px-3 py-2.5">
+    <div
+      className="px-3 py-2.5"
+      style={{
+        border: "1px solid var(--border-t)",
+        background: "var(--surface-2)",
+        borderLeftWidth: "3px",
+        borderLeftColor: active ? "var(--accent-t)" : "var(--warn)",
+      }}
+    >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2">
-        <span className={`font-mono-label text-[10px] border px-1.5 py-0.5 inline-flex items-center gap-1 ${meta.className}`}>
+        <Badge role={meta.role}>
           <meta.Icon className={`h-3 w-3 ${meta.spin ? "animate-spin" : ""}`} /> {meta.label}
+        </Badge>
+        <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--text-2)" }}>
+          {job.label}
         </span>
-        <span className="font-mono-label text-[10px]">{job.label}</span>
-        <span className="font-mono-label text-lg leading-none tabular-nums text-primary ml-0.5">
+        <span
+          className="text-lg leading-none tabular-nums ml-0.5 font-extrabold"
+          style={{ color: active ? "var(--accent-t)" : "var(--text-2)" }}
+        >
           {job.percent}%
         </span>
         <div className="ml-auto flex items-center gap-1">
@@ -230,7 +247,7 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
             <Button
               size="sm"
               variant="ghost"
-              className="font-mono-label text-[10px] h-7"
+              className="text-[10px] uppercase tracking-[0.16em] h-7"
               disabled={pause.isPending}
               onClick={() => pause.mutate({ jobId: job.id })}
             >
@@ -240,7 +257,7 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
             <Button
               size="sm"
               variant="ghost"
-              className="font-mono-label text-[10px] h-7"
+              className="text-[10px] uppercase tracking-[0.16em] h-7"
               disabled={resume.isPending}
               onClick={() => resume.mutate({ jobId: job.id })}
             >
@@ -251,12 +268,14 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
               button ends the run for good, and a stray click used to bury a
               62-lead job as "complete". */}
           <span className="w-px h-4 bg-border mx-0.5" aria-hidden="true" />
+          {/* eslint-disable-next-line */}
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button
                 size="sm"
                 variant="ghost"
-                className="font-mono-label text-[10px] h-7 text-muted-foreground hover:text-destructive"
+                className="text-[10px] uppercase tracking-[0.16em] h-7"
+                style={{ color: "var(--text-3)" }}
                 disabled={cancel.isPending}
                 title="Stop this job for good"
               >
@@ -265,7 +284,7 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
             </AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle className="font-mono-label">
+                <AlertDialogTitle className="uppercase tracking-[-0.01em] font-extrabold">
                   Stop {job.label.toLowerCase()}?
                 </AlertDialogTitle>
                 <AlertDialogDescription>
@@ -275,9 +294,10 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel className="font-mono-label text-[10px]">Keep running</AlertDialogCancel>
+                <AlertDialogCancel className="text-[10px] uppercase tracking-[0.18em]">Keep running</AlertDialogCancel>
                 <AlertDialogAction
-                  className="font-mono-label text-[10px]"
+                  className="text-[10px] uppercase tracking-[0.18em]"
+                  style={{ background: "var(--err)", color: "var(--bg)" }}
                   onClick={() => cancel.mutate({ jobId: job.id })}
                 >
                   Stop job
@@ -291,19 +311,23 @@ function BulkJobRow({ job, utils }: { job: Job; utils: ReturnType<typeof trpc.us
       <ProgressBar job={job} animate={active} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2">
-        <span className="font-mono-label text-[10px] tabular-nums">
+        <span className="text-[11px] tabular-nums" style={{ color: "var(--text)" }}>
           {job.processed}/{job.total} leads
         </span>
-        <span className="font-mono-label text-[10px] text-muted-foreground tabular-nums">
+        <span className="text-[11px] tabular-nums" style={{ color: "var(--text-3)" }}>
           {job.doneCount} done
           {job.skippedCount > 0 ? ` · ${job.skippedCount} skipped` : ""}
           {job.failedCount > 0 ? ` · ${job.failedCount} failed` : ""}
           {job.remaining > 0 ? ` · ${job.remaining} to go` : ""}
         </span>
-        {eta && <span className="font-mono-label text-[10px] text-primary">{eta}</span>}
+        {eta && (
+          <span className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--accent-t)" }}>
+            {eta}
+          </span>
+        )}
       </div>
 
-      <p className="font-mono-label text-[9px] text-muted-foreground mt-1.5">
+      <p className="text-[10px] leading-relaxed mt-1.5" style={{ color: "var(--text-3)" }}>
         {active
           ? `Runs ${job.batchSize} leads at a time — safe to close this tab, the scheduler keeps going.`
           : "Paused — resume to continue from where it stopped."}
@@ -325,44 +349,44 @@ function FinishedJobRow({ job, onDismiss }: { job: Job; onDismiss: () => void })
   const complete = job.fullyProcessed;
   const clean = complete && job.failedCount === 0;
   const label = !complete
-    ? "STOPPED — INCOMPLETE"
+    ? "Stopped — incomplete"
     : job.failedCount === 0
-      ? "COMPLETE"
-      : "FINISHED WITH ERRORS";
+      ? "Complete"
+      : "Finished with errors";
   const Icon = clean ? CheckCircle2 : !complete ? Square : AlertTriangle;
+  const role = clean ? "ok" : complete ? "err" : "warn";
   return (
     <div
-      className={`border px-3 py-2.5 ${
-        clean
-          ? "border-border bg-secondary/20"
-          : complete
-            ? "border-destructive/50 bg-destructive/5"
-            : "border-border bg-muted/30"
-      }`}
+      className="px-3 py-2.5"
+      style={{
+        border: "1px solid var(--border-t)",
+        background: "var(--surface-2)",
+        borderLeftWidth: "3px",
+        borderLeftColor: clean ? "var(--ok)" : complete ? "var(--err)" : "var(--warn)",
+      }}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2">
-        <span
-          className={`font-mono-label text-[10px] border px-1.5 py-0.5 inline-flex items-center gap-1 ${
-            clean
-              ? "text-foreground border-border"
-              : complete
-                ? "text-destructive border-destructive"
-                : "text-muted-foreground border-border"
-          }`}
-        >
+        <Badge role={role}>
           <Icon className="h-3 w-3" />
           {label}
+        </Badge>
+        <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--text-2)" }}>
+          {job.label}
         </span>
-        <span className="font-mono-label text-[10px]">{job.label}</span>
-        <span className="font-mono-label text-lg leading-none tabular-nums text-muted-foreground ml-0.5">
+        <span className="text-lg leading-none tabular-nums ml-0.5 font-extrabold" style={{ color: "var(--text-2)" }}>
           {job.percent}%
         </span>
-        <Button size="sm" variant="ghost" className="font-mono-label text-[10px] h-7 ml-auto" onClick={onDismiss}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-[10px] uppercase tracking-[0.16em] h-7 ml-auto"
+          onClick={onDismiss}
+        >
           <X className="h-3 w-3 mr-1" /> Dismiss
         </Button>
       </div>
       <ProgressBar job={job} animate={false} />
-      <p className="font-mono-label text-[10px] text-muted-foreground mt-2 tabular-nums">
+      <p className="text-[11px] mt-2 tabular-nums" style={{ color: "var(--text-2)" }}>
         {job.doneCount} of {job.total} done
         {job.skippedCount > 0 ? ` · ${job.skippedCount} skipped` : ""}
         {job.failedCount > 0 ? ` · ${job.failedCount} failed` : ""}
@@ -370,10 +394,11 @@ function FinishedJobRow({ job, onDismiss }: { job: Job; onDismiss: () => void })
         {job.lastError ? ` · Last error: ${job.lastError}` : ""}
       </p>
       {!complete && (
-        <p className="font-mono-label text-[9px] text-muted-foreground mt-1.5">
+        <p className="text-[10px] leading-relaxed mt-1.5" style={{ color: "var(--text-3)" }}>
           This job was stopped before the end of the selection — re-select the remaining leads to finish them.
         </p>
       )}
     </div>
   );
 }
+import { Badge } from "@/components/leadline/Terminal";

@@ -45,17 +45,17 @@ function Router() {
   );
 }
 
-// NOTE: About Theme
-// - First choose a default theme according to your design style (dark or light bg), than change color palette in index.css
-//   to keep consistent foreground/background color across components
-// - If you want to make theme switchable, pass `switchable` ThemeProvider and use `useTheme` hook
-
 function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider
-        defaultTheme="light"
-        // switchable
+        // Operator-Grade Terminal Brutalism. "mono" is the monolith theme
+        // (near-black, white accent); "light" is the warm-paper counterpart
+        // that proves no component names a colour directly. Both live in
+        // client/src/index.css and are pre-applied by the script in
+        // client/index.html before first paint.
+        defaultTheme="mono"
+        switchable
       >
         <TooltipProvider>
           <Toaster />

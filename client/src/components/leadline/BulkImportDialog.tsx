@@ -4,10 +4,9 @@ import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { forecastImport, formatDuration } from "@shared/importForecast";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Metric } from "@/components/leadline/Terminal";
 import { FileSpreadsheet, Loader2, Upload, X } from "lucide-react";
 
 const SPREADSHEET_RE = /\.(xlsx|xlsm|xls)$/i;
@@ -171,8 +170,10 @@ export function BulkImportDialog({
     >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-mono-label text-sm uppercase tracking-wide">Import company list</DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogTitle className="text-lg font-extrabold uppercase tracking-[-0.01em] flex items-center gap-2">
+            <span aria-hidden style={{ color: "var(--accent-t)" }}>▪</span> Import company list
+          </DialogTitle>
+          <DialogDescription className="text-[11px] leading-relaxed">
             Upload a CSV or Excel file of company names. LeadLine detects the company column, skips duplicates, and can research every company automatically.
           </DialogDescription>
         </DialogHeader>
@@ -181,32 +182,54 @@ export function BulkImportDialog({
         {jobId != null ? (
           <div className="space-y-4 py-2">
             <div className="flex items-center justify-between">
-              <span className="font-mono-label text-xs uppercase tracking-wide text-muted-foreground">
+              <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--text-3)" }}>
                 {finished ? "Research complete" : "Researching companies"}
               </span>
-              <span className="font-mono-label text-xs">{progressPct}%</span>
+              <span className="text-sm tabular-nums font-extrabold" style={{ color: "var(--accent-t)" }}>
+                {progressPct}%
+              </span>
             </div>
-            <Progress value={progressPct} />
-            <div className="grid grid-cols-4 gap-2 text-center">
+            <div className="h-2.5 w-full overflow-hidden" style={{ background: "var(--surface-3)" }}>
+              <div
+                className="h-full transition-[width] duration-500"
+                style={{
+                  width: `${progressPct}%`,
+                  background: "var(--accent-t)",
+                  transitionTimingFunction: "cubic-bezier(0.23, 1, 0.32, 1)",
+                }}
+              />
+            </div>
+            <div className="grid grid-cols-4 divide-x" style={{ border: "1px solid var(--border-t)", borderColor: "var(--border-t)" }}>
               {[
-                { label: "Total", value: status?.progress.total ?? 0 },
-                { label: "Researched", value: status?.progress.done ?? 0 },
-                { label: "Pending", value: (status?.progress.pending ?? 0) + (status?.progress.researching ?? 0) },
-                { label: "Failed", value: status?.progress.failed ?? 0 },
+                { label: "Total", value: status?.progress.total },
+                { label: "Researched", value: status?.progress.done },
+                {
+                  label: "Pending",
+                  value: status == null ? undefined : status.progress.pending + status.progress.researching,
+                },
+                { label: "Failed", value: status?.progress.failed },
               ].map(s => (
-                <div key={s.label} className="rounded-md border border-border/60 p-2">
-                  <div className="font-mono-label text-[10px] uppercase tracking-wide text-muted-foreground">{s.label}</div>
-                  <div className="text-lg font-semibold tabular-nums">{s.value}</div>
+                <div key={s.label} className="px-3 py-2" style={{ borderColor: "var(--border-t)" }}>
+                  <Metric
+                    label={s.label}
+                    value={s.value ?? null}
+                    provenance={status == null ? "unknown" : "measured"}
+                    size="sm"
+                  />
                 </div>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
               {finished
                 ? "All imported companies have been researched and scored. You can close this dialog."
                 : "Research runs in small batches in the background. You can close this dialog — it continues on the server and picks up where it left off."}
             </p>
             <DialogFooter>
-              <Button variant="outline" className="font-mono-label text-xs" onClick={() => onOpenChange(false)}>
+              <Button
+                variant="outline"
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
+                onClick={() => onOpenChange(false)}
+              >
                 {finished ? "Done" : "Close and keep running"}
               </Button>
             </DialogFooter>
@@ -228,19 +251,28 @@ export function BulkImportDialog({
                   const f = e.dataTransfer.files?.[0];
                   if (f) void pickFile(f);
                 }}
-                className={`flex cursor-pointer flex-col items-center gap-2 rounded-lg border border-dashed p-8 text-center transition-colors duration-150 ${
-                  dragging ? "border-primary bg-primary/5" : "border-border hover:border-primary/60"
-                }`}
+                className="flex cursor-pointer flex-col items-center gap-2 border border-dashed p-8 text-center transition-colors duration-150"
+                style={{
+                  borderColor: dragging ? "var(--accent-t)" : "var(--border-t)",
+                  background: dragging ? "var(--surface-2)" : "transparent",
+                }}
               >
-                <FileSpreadsheet className="h-6 w-6 text-muted-foreground" />
-                <p className="font-mono-label text-xs uppercase tracking-wide">Drop file or click to browse</p>
-                <p className="text-xs text-muted-foreground">.csv, .xlsx or .xls — up to 1,000 companies</p>
+                <FileSpreadsheet className="h-6 w-6" style={{ color: "var(--text-3)" }} />
+                <p className="text-[11px] uppercase tracking-[0.18em]" style={{ color: "var(--text)" }}>
+                  Drop file or click to browse
+                </p>
+                <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+                  .csv, .xlsx or .xls — up to 1,000 companies
+                </p>
               </div>
             ) : (
-              <div className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2">
+              <div
+                className="flex items-center justify-between px-3 py-2"
+                style={{ border: "1px solid var(--border-t)", background: "var(--surface-2)" }}
+              >
                 <div className="flex items-center gap-2 truncate">
-                  <FileSpreadsheet className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate text-xs">{file.name}</span>
+                  <FileSpreadsheet className="h-4 w-4 shrink-0" style={{ color: "var(--text-3)" }} />
+                  <span className="truncate text-[11px]" style={{ color: "var(--text)" }}>{file.name}</span>
                 </div>
                 <Button variant="ghost" size="icon" className="h-6 w-6" onClick={reset} aria-label="Remove file">
                   <X className="h-3.5 w-3.5" />
@@ -261,61 +293,56 @@ export function BulkImportDialog({
             />
 
             {analyzeMutation.isPending && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-3)" }}>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading file…
               </div>
             )}
 
             {/* Stage 2: preview */}
             {analysis && (
-              <div className="space-y-3 rounded-md border border-border/60 p-3">
+              <div className="space-y-3 p-3" style={{ border: "1px solid var(--border-t)" }}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline" className="font-mono-label text-[10px] uppercase">
-                    Column: {analysis.companyColumn || "auto"}
-                  </Badge>
-                  <Badge variant="secondary" className="font-mono-label text-[10px] uppercase">
-                    {analysis.willImport} to import
-                  </Badge>
+                  <Badge role="muted">Column: {analysis.companyColumn || "auto-detected"}</Badge>
+                  <Badge role="accent">{analysis.willImport} to import</Badge>
                   {analysis.duplicatesExisting > 0 && (
-                    <Badge variant="outline" className="font-mono-label text-[10px] uppercase">
-                      {analysis.duplicatesExisting} already in database
-                    </Badge>
+                    <Badge role="warn">{analysis.duplicatesExisting} already held</Badge>
                   )}
                   {analysis.duplicatesInFile > 0 && (
-                    <Badge variant="outline" className="font-mono-label text-[10px] uppercase">
-                      {analysis.duplicatesInFile} repeated in file
-                    </Badge>
+                    <Badge role="warn">{analysis.duplicatesInFile} repeated in file</Badge>
                   )}
                   {analysis.skipped > 0 && (
-                    <Badge variant="outline" className="font-mono-label text-[10px] uppercase">
-                      {analysis.skipped} unusable rows
-                    </Badge>
+                    <Badge role="err">{analysis.skipped} unreadable rows</Badge>
                   )}
                 </div>
                 {analysis.preview.length > 0 && (
                   <div className="space-y-1">
-                    <p className="font-mono-label text-[10px] uppercase tracking-wide text-muted-foreground">Preview</p>
-                    <ul className="space-y-0.5 text-xs">
+                    <p className="kv-key">Preview</p>
+                    <ul className="space-y-0.5 text-[11px]">
                       {analysis.preview.map(name => (
-                        <li key={name} className="truncate text-muted-foreground">{name}</li>
+                        <li key={name} className="truncate" style={{ color: "var(--text-2)" }}>{name}</li>
                       ))}
                       {analysis.willImport > analysis.preview.length && (
-                        <li className="text-muted-foreground/70">+{analysis.willImport - analysis.preview.length} more</li>
+                        <li style={{ color: "var(--text-3)" }}>
+                          + {analysis.willImport - analysis.preview.length} more not shown
+                        </li>
                       )}
                     </ul>
                   </div>
                 )}
                 {analysis.truncated && (
-                  <p className="text-xs text-amber-600 dark:text-amber-500">
+                  <p className="text-[11px]" style={{ color: "var(--warn)" }}>
                     Only the first 1,000 rows will be imported. Split the file to import more.
                   </p>
                 )}
-                <div className="flex items-center justify-between gap-3 rounded-md bg-muted/40 p-2">
+                <div
+                  className="flex items-center justify-between gap-3 p-2"
+                  style={{ background: "var(--surface-2)", border: "1px solid var(--hairline)" }}
+                >
                   <div className="space-y-0.5">
-                    <Label htmlFor="auto-research" className="font-mono-label text-xs uppercase tracking-wide">
+                    <Label htmlFor="auto-research" className="text-[10px] uppercase tracking-[0.18em]">
                       Auto-research after import
                     </Label>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
                       Researches and scores each company in the background.
                     </p>
                   </div>
@@ -327,26 +354,31 @@ export function BulkImportDialog({
                 {analysis.willImport > 0 && (() => {
                   const f = forecastImport(analysis.willImport, autoResearch);
                   return (
-                    <div className="space-y-1.5 rounded-md border border-border/60 p-2">
-                      <p className="font-mono-label text-[10px] uppercase tracking-wide text-muted-foreground">
-                        Estimated time
-                      </p>
+                    <div
+                      className="space-y-1.5 p-2"
+                      style={{ borderLeft: "3px solid var(--warn)", background: "var(--surface-2)" }}
+                    >
+                      <p className="kv-key">Estimated time — projected, not measured</p>
                       <div className="space-y-1 text-[11px]">
-                        <p className="text-foreground">
+                        <p style={{ color: "var(--text)" }}>
                           Rows land in your leads list <span className="font-medium">immediately</span>. Enrichment then
                           runs in the background:
                         </p>
                         {f.research && (
-                          <p className="text-muted-foreground">
+                          <p style={{ color: "var(--text-2)" }}>
                             Company basics (industry, location, size) —{" "}
-                            <span className="text-foreground">{formatDuration(f.research.openS)}</span>
+                            <span className="tabular-nums" style={{ color: "var(--text)" }}>
+                              {formatDuration(f.research.openS)}
+                            </span>
                           </p>
                         )}
-                        <p className="text-muted-foreground">
+                        <p style={{ color: "var(--text-2)" }}>
                           Verified contacts (decision-makers, checked email &amp; phone) —{" "}
-                          <span className="text-foreground">{formatDuration(f.extract.openS)}</span>
+                          <span className="tabular-nums" style={{ color: "var(--text)" }}>
+                            {formatDuration(f.extract.openS)}
+                          </span>
                         </p>
-                        <p className="pt-0.5 text-muted-foreground/80">
+                        <p className="pt-0.5" style={{ color: "var(--text-3)" }}>
                           Keep this tab open for {formatDuration(f.totalOpenS)} total, or close it and the background
                           scheduler finishes in {formatDuration(f.totalClosedS)}. Nothing is lost either way — progress
                           is saved after every lead.
@@ -359,11 +391,15 @@ export function BulkImportDialog({
             )}
 
             <DialogFooter>
-              <Button variant="outline" className="font-mono-label text-xs" onClick={() => onOpenChange(false)}>
+              <Button
+                variant="outline"
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
+                onClick={() => onOpenChange(false)}
+              >
                 Cancel
               </Button>
               <Button
-                className="font-mono-label text-xs"
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
                 disabled={!analysis || analysis.willImport === 0 || runMutation.isPending}
                 onClick={handleImport}
               >
