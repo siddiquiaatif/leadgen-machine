@@ -97,7 +97,7 @@ for a read-only diagnostics screen.
 ## 5. Verification
 
 - `npx tsc --noEmit` — clean.
-- `npx vitest run` — 54 files, 888 tests passing, including the new
+- `npx vitest run` — 54 files, 890 tests passing, including the new
   `brainViz.test.ts` (geometry), `brainInputs.test.ts` (adapters, 23 tests),
   `brainData.test.ts`, `brainCron.test.ts`, `brainRouter.test.ts` (procedures against
   the live database) and `brainMotion.test.ts` (reduced-motion tokens).
@@ -128,3 +128,38 @@ existing feature module was touched, and no migration was generated.
 
 All remaining work is new files: six geometry modules, six renderers, the page, and
 their tests.
+
+---
+
+## 6. A bug the empty-database acceptance case found
+
+The §10 empty-database check was written as a product-scoped cohort test — a `productId`
+that owns no leads — rather than by truncating tables, so it exercises the same code path
+a brand-new account takes on its first visit. It failed, and the failure was real rather
+than a test artefact.
+
+`db.getBrainOutreachCounts(userId)` tallied `outreach_messages` and `replies` by user
+only, while every other block the Brain reads — the lead cohort, the survivors on each
+gate rung, the graph nodes, the stall lanes — is scoped to the selected product. On an
+empty product the send rung therefore reported the account's historical sends sitting
+beneath rungs that correctly reported nothing, so the ladder's denominator changed
+silently between two adjacent rungs. That is precisely the class of error this screen
+exists to expose, so it could not be left in place.
+
+Neither `outreach_messages` nor `replies` carries a `productId` column, so the fix applies
+the scope by joining through the owning lead (`leads.id = leadId`, filtered on
+`leads.productId`). The parameter is optional and the unscoped behaviour is unchanged when
+it is omitted; in practice there are no other callers, since the helper was added for this
+screen and is read only by the two Brain procedures, both of which now pass the product
+through.
+
+Two acceptance specs in `server/brainRouter.test.ts` pin the behaviour. The first asserts
+that every rung reports `null` or a measured `0`, that each rung still names its
+provenance, and that every `null` is explained by a rung note or an outcome reason. The
+second asserts the graph returns empty with a truthful cap rather than placeholder nodes.
+Worth stating plainly: the counters that read `0` on an empty cohort are measured zeroes —
+the query ran and found nothing — which the payload keeps distinct from `null`, meaning
+the subsystem never ran.
+
+`git log --diff-filter=A -- server/brainRouter.test.ts` shows the file was introduced by
+this work, so the added specs did not edit a pre-existing test.

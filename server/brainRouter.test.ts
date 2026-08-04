@@ -142,3 +142,78 @@ describe("leadgen.brain.graph", () => {
     }
   });
 });
+
+/**
+ * The empty-database acceptance case from §10. Rather than truncating tables,
+ * this scopes every procedure to a product id that owns nothing — which is the
+ * same code path a brand-new account takes on its first visit. Nothing may come
+ * back as a fabricated number, and every absence must carry its own reason.
+ */
+describe("the Brain on an empty cohort", () => {
+  const EMPTY_PRODUCT_ID = 999999999;
+
+  it("fabricates no numbers and explains what each panel is waiting for", async () => {
+    const caller = appRouter.createCaller(authContext());
+    const counts = await caller.leadgen.brain.counts({ productId: EMPTY_PRODUCT_ID });
+
+    // The ladder still renders its rungs — the shape of the pipeline is a fact
+    // even when no lead has entered it — but no rung may claim survivors.
+    expect(counts.rungs.length).toBeGreaterThan(0);
+    for (const rung of counts.rungs) {
+      expect(rung.survived === null || rung.survived === 0).toBe(true);
+      // A rung that reports nothing must still say where it would have looked.
+      expect(typeof rung.provenance).toBe("string");
+      if (rung.survived === null) {
+        // An absence has to be explained by the rung itself or by an outcome.
+        const explained =
+          (rung.note ?? "").length > 0 || rung.outcomes.some(o => (o.reason ?? "").length > 0);
+        expect(explained).toBe(true);
+      }
+    }
+
+    // No lead means no score histogram entries, and no invented total.
+    expect(counts.totals.total).toBe(0);
+
+    // Grades cannot be zeroed into existence: either the store genuinely holds
+    // rows, or the payload names the reason it holds none.
+    if (counts.grades === null) {
+      expect((counts.gradesReason ?? "").length).toBeGreaterThan(0);
+    }
+
+    // Scheduling is a property of the deployment, not of the cohort, so the
+    // statement must still be present for an empty product.
+    expect(counts.cron.statement.length).toBeGreaterThan(0);
+
+    // Outreach counters are genuine measured zeroes here: the queries ran and
+    // found nothing, which is different from never having run.
+    expect(counts.outreach.sent).toBe(0);
+    expect(counts.outreach.drafts).toBe(0);
+    expect(counts.outreach.replied).toBe(0);
+    expect(counts.outreach.openReplies).toBe(0);
+
+    // Registry lamps describe adapters, not leads, so they stay populated and
+    // every dark lamp keeps its reason.
+    expect(counts.registry.length).toBeGreaterThan(0);
+    for (const entry of counts.registry) {
+      if (!entry.available) expect((entry.reason ?? "").length).toBeGreaterThan(0);
+    }
+  });
+
+  it("returns an empty graph with a truthful cap rather than placeholder nodes", async () => {
+    const caller = appRouter.createCaller(authContext());
+    const graph = await caller.leadgen.brain.graph({ productId: EMPTY_PRODUCT_ID });
+
+    expect(graph.nodes).toHaveLength(0);
+    expect(graph.total).toBe(0);
+    expect(graph.shown).toBe(0);
+    // The cap is a constant of the screen and must be quoted even with no data,
+    // so the denominator the page prints is never invented at render time.
+    expect(graph.cap).toBeGreaterThan(0);
+    expect(graph.capped).toBe(false);
+
+    // Lanes exist as labelled containers, but none may hold a lead.
+    for (const lane of graph.lanes) {
+      expect(lane.leads).toHaveLength(0);
+    }
+  });
+});

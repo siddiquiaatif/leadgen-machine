@@ -780,16 +780,44 @@ export async function getBrainDeliverabilityPresence() {
   };
 }
 
-/** Outreach send/reply tallies, used by the send and webhook rungs. */
-export async function getBrainOutreachCounts(userId: number) {
+/**
+ * Outreach send/reply tallies, used by the send and webhook rungs.
+ *
+ * `productId` matters for honesty rather than for performance: every other block
+ * the Brain reads is scoped to the selected product, so an unscoped tally here
+ * would print account-wide sends beside product-scoped survivors and silently
+ * change the denominator between two panels of the same ladder. Neither
+ * `outreach_messages` nor `replies` carries a productId column, so the scope is
+ * applied by joining through the owning lead.
+ */
+export async function getBrainOutreachCounts(userId: number, productId?: number) {
   const db = await requireDb();
+  const outreachScope = productId
+    ? and(eq(outreachMessages.userId, userId), eq(leads.productId, productId))
+    : eq(outreachMessages.userId, userId);
+  const replyScope = productId
+    ? and(eq(replies.userId, userId), eq(leads.productId, productId))
+    : eq(replies.userId, userId);
+
+  const outreachFrom = () => {
+    const q = db.select({ k: outreachMessages.status, n: sql<number>`count(*)` }).from(outreachMessages);
+    return productId ? q.innerJoin(leads, eq(leads.id, outreachMessages.leadId)) : q;
+  };
+  const perLeadFrom = () => {
+    const q = db
+      .select({ leadId: outreachMessages.leadId, lastSentAt: sql<Date | null>`max(${outreachMessages.sentAt})` })
+      .from(outreachMessages);
+    return productId ? q.innerJoin(leads, eq(leads.id, outreachMessages.leadId)) : q;
+  };
+  const repliesFrom = () => {
+    const q = db.select({ k: replies.sentiment, n: sql<number>`count(*)` }).from(replies);
+    return productId ? q.innerJoin(leads, eq(leads.id, replies.leadId)) : q;
+  };
+
   const [byStatus, replyRows, sentLeads] = await Promise.all([
-    db.select({ k: outreachMessages.status, n: sql<number>`count(*)` })
-      .from(outreachMessages).where(eq(outreachMessages.userId, userId)).groupBy(outreachMessages.status),
-    db.select({ k: replies.sentiment, n: sql<number>`count(*)` })
-      .from(replies).where(eq(replies.userId, userId)).groupBy(replies.sentiment),
-    db.select({ leadId: outreachMessages.leadId, lastSentAt: sql<Date | null>`max(${outreachMessages.sentAt})` })
-      .from(outreachMessages).where(eq(outreachMessages.userId, userId)).groupBy(outreachMessages.leadId),
+    outreachFrom().where(outreachScope).groupBy(outreachMessages.status),
+    repliesFrom().where(replyScope).groupBy(replies.sentiment),
+    perLeadFrom().where(outreachScope).groupBy(outreachMessages.leadId),
   ]);
 
   const tally = (rows: Array<{ k: string | null; n: number }>) => {
@@ -798,8 +826,12 @@ export async function getBrainOutreachCounts(userId: number) {
     return out;
   };
 
-  const [openReplies] = await db.select({ n: sql<number>`count(*)` })
-    .from(replies).where(and(eq(replies.userId, userId), eq(replies.status, "open")));
+  const openRepliesQuery = db.select({ n: sql<number>`count(*)` }).from(replies);
+  const [openReplies] = await (productId
+    ? openRepliesQuery
+        .innerJoin(leads, eq(leads.id, replies.leadId))
+        .where(and(eq(replies.userId, userId), eq(replies.status, "open"), eq(leads.productId, productId)))
+    : openRepliesQuery.where(and(eq(replies.userId, userId), eq(replies.status, "open"))));
 
   return {
     byStatus: tally(byStatus),

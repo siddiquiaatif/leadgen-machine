@@ -904,4 +904,5 @@ Day 1 as sent and schedules the rest — so the burst risk lives in the cron onl
 - [x] Phase 5 — brainInputs.ts adapters + 23 unit tests; subtitle now always states the scheduling fact
 - [x] Phase 5 — all five mandatory honesty statements present without hovering (locations recorded in BRAIN-NOTES.md §2)
 - [x] Phase 5 — BRAIN-NOTES.md: schema divergences, honesty statement locations, deferred ideas, git diff --stat proof
-- [ ] Phase 6 — acceptance: tsc clean, tests green with no existing test edited, zero mutations, theme flip, reduced motion, empty-DB state
+- [x] Phase 6 — acceptance: tsc clean, tests green with no existing test edited, zero mutations, theme flip, reduced motion, empty-DB state
+- [x] Fix the denominator mismatch the empty-DB acceptance case exposed: scope `getBrainOutreachCounts` to the selected product by joining through `leads`

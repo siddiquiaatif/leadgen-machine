@@ -923,7 +923,7 @@ export const leadgenRouter = router({
         const productId = input?.productId;
         const { rows, total } = await db.listBrainLeads(ctx.user.id, productId, NODE_CAP);
         const [outreach, repliedIds] = await Promise.all([
-          db.getBrainOutreachCounts(ctx.user.id),
+          db.getBrainOutreachCounts(ctx.user.id, productId),
           db.listBrainRepliedLeadIds(ctx.user.id),
         ]);
 
@@ -1001,7 +1001,7 @@ export const leadgenRouter = router({
           db.getBrainStatusCounts(ctx.user.id, productId),
           db.getBrainDeliverabilityPresence(),
           db.getBrainGradeDistribution(),
-          db.getBrainOutreachCounts(ctx.user.id),
+          db.getBrainOutreachCounts(ctx.user.id, productId),
           db.listBulkJobs(ctx.user.id, productId, 200),
           db.listImportJobs(ctx.user.id, productId, 200),
           db.listBrainLeads(ctx.user.id, productId, NODE_CAP),
