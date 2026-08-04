@@ -31,6 +31,18 @@ function jsonResponse(body: unknown, ok = true, status = 200) {
   return { ok, status, json: async () => body } as unknown as Response;
 }
 
+/**
+ * Ollama's NATIVE /api/chat reply shape.
+ *
+ * `ollamaChat` was moved off the OpenAI-compatible route (`/v1/chat/completions`,
+ * `{choices:[...]}`) because only the native route honours `think:false`. Stubbing
+ * the old shape yields undefined content, which surfaces as the misleading
+ * "empty content" error rather than an obvious shape mismatch.
+ */
+function nativeChatResponse(content: string) {
+  return jsonResponse({ message: { role: "assistant", content }, done_reason: "stop" });
+}
+
 describe("getAiConfig", () => {
   it("falls back to the built-in defaults when nothing is stored", async () => {
     getSetting.mockResolvedValue(undefined);
@@ -200,7 +212,7 @@ describe("per-leg failure reporting", () => {
   it("names the model leg and its endpoint when the model fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
     await expect(ollamaChat("https://host.test", "qwen3:8b", [])).rejects.toThrow(
-      /Ollama model \(https:\/\/host\.test\/ollama\/v1\/chat\/completions\)/,
+      /Ollama model \(https:\/\/host\.test\/ollama\/api\/chat\)/,
     );
   });
 
@@ -223,7 +235,7 @@ describe("legEndpoint", () => {
   it("builds both endpoints from one base URL, tolerating a trailing slash", () => {
     expect(legEndpoint("https://host.test/", "search")).toBe("https://host.test/search/search");
     expect(legEndpoint("https://host.test", "model")).toBe(
-      "https://host.test/ollama/v1/chat/completions",
+      "https://host.test/ollama/api/chat",
     );
   });
 });
@@ -234,7 +246,7 @@ describe("testConnection", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
       String(url).includes("/search/search")
         ? jsonResponse({ results: [{ title: "A", url: "https://a.test", content: "x" }] })
-        : jsonResponse({ choices: [{ message: { content: "OK" } }] }),
+        : nativeChatResponse("OK"),
     ));
     const report = await testConnection();
     expect(report.ok).toBe(true);
@@ -279,7 +291,7 @@ describe("testConnection", () => {
     const fetchMock = vi.fn(async (url: string) =>
       String(url).includes("/search/search")
         ? jsonResponse({ results: [] })
-        : jsonResponse({ choices: [{ message: { content: "OK" } }] }),
+        : nativeChatResponse("OK"),
     );
     vi.stubGlobal("fetch", fetchMock);
     const report = await testConnection();
@@ -295,7 +307,7 @@ describe("testConnection", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
       String(url).includes("/search/search")
         ? jsonResponse({ results: [] })
-        : jsonResponse({ choices: [{ message: { content: "<think>hmm</think>OK" } }] }),
+        : nativeChatResponse("<think>hmm</think>OK"),
     ));
     const report = await testConnection();
     const model = report.legs.find(l => l.leg === "model")!;

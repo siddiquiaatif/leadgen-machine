@@ -1,10 +1,9 @@
-import { invokeLLM } from "./_core/llm";
 import type { Lead } from "../drizzle/schema";
 import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from "./contactEnrichment";
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
 import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
-import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
+import { asArray, asString, asValueSource, groundWithSearch, localJsonCall } from "./localAiJson";
 
 /**
  * How many addresses to verify at once.
@@ -305,9 +304,43 @@ function rolePriority(role: VerifiedPerson["role"]): number {
 }
 
 /**
+ * Query set for the leadership/verification pass.
+ *
+ * Registry aggregators are named explicitly because they are the only sources
+ * that distinguish an *active* director from a resigned one, which is the whole
+ * point of this pass — the previous built-in prompt could ask the model to check
+ * that; now the queries have to reach those pages directly.
+ */
+export function verifiedResearchQueries(lead: Lead): string[] {
+  const name = lead.companyName.trim();
+  const where = (lead.location || "").trim();
+  const site = (lead.website || "").trim();
+  const domain = site ? site.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split("/")[0] : "";
+  return [
+    `${name} ${where} directors founder incorporated`.trim(),
+    `${name} zaubacorp tofler mca directors`,
+    `${name} ${where} about us team leadership`.trim(),
+    domain ? `${domain} contact email phone` : `${name} contact email phone`,
+    `${name} ${where} company profile employees industry`.trim(),
+    `${name} linkedin`,
+  ].filter(Boolean);
+}
+
+/** Same reasoning as enrichment: leadership evidence is spread thin across pages. */
+export const VERIFIED_SNIPPET_LIMIT = 12;
+
+/**
  * Runs a focused research pass on leadership history, then verifies every
  * email/phone through the free verification layer. Existing enrichment
  * findings are used as input context so nothing already discovered is lost.
+ *
+ * Now entirely on the self-hosted stack. The AI portion shrank from three
+ * built-in calls (two web-search research passes plus a distill) to one SearXNG
+ * query set and one local extraction call. Everything after the model — domain
+ * normalisation, live email/phone verification, dedupe, merge with prior
+ * enrichment, and the confirmed-first prioritisation — is unchanged, because
+ * that layer is what actually establishes truth here; the model only proposes
+ * candidates for it to test.
  */
 export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContact | null): Promise<VerifiedExtract> {
   const stageStart = Date.now();
@@ -334,150 +367,88 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
 
   // Leadership-history research: who established the company, who runs it now.
   const researchStart = Date.now();
-  const research = await Promise.allSettled([
-    invokeLLM({
-      model: "gemini-3-flash-preview",
-      messages: [{
-        role: "user",
-        content: `Research the leadership history of the company below and determine two things precisely:
-1. FOUNDER(S)/PROMOTER(S): who originally established/incorporated the company, and in which year.
-2. CURRENT DIRECTOR(S)/MANAGEMENT: who is in charge TODAY (active directors, managing director, CEO, proprietor, partners) with appointment year if available. Explicitly note anyone who has resigned or is no longer active — those must be excluded.
-If the founder is still the current director, say so explicitly.
-
-For Indian companies use MCA / Zauba Corp / Tofler / IndiaFilings registry records (they list directors with appointment dates and status), plus the company website's about/team page, LinkedIn, and news.
-Also report each person's direct email and phone if published anywhere, and their LinkedIn profile URL.
-Report the company's real official website domain.
-
-Also report these PROFILE FACTS about the company itself, which matter even when the leadership picture stays unclear:
-- Primary line of business: what the company actually makes, sells or does day to day. Registry filings usually state this explicitly (MCA main activity / NIC code description, "Business Activity", or the objects clause) — quote that description and cite it.
-- Head-office city, with state/region and country.
-- Employee-count band if published anywhere (website, LinkedIn, directory listing), and the registry company class (e.g. "Private limited company", "Proprietorship").
-Never report masked or partial contact values.
-
-${identity}
-
-${priorFindings ? `Previously gathered research (verify and build on this):\n${priorFindings}` : ""}`,
-      }],
-      tools: [{ type: "web_search" } as never],
-    }),
-    invokeLLM({
-      model: "gemini-3-flash-preview",
-      messages: [{
-        role: "user",
-        content: `Find the currently working contact channels for the company below: emails and phone numbers that are published and actively in use right now (official website contact/footer pages, current registry filings, verified directory listings, recent social posts). Prefer addresses on the company's own domain. Report each with its exact source, and note anything that looks outdated or belongs to a closed branch. Only complete values — never masked or partial.
-
-${identity}
-
-${priorFindings ? `Previously gathered research:\n${priorFindings}` : ""}`,
-      }],
-      tools: [{ type: "web_search" } as never],
-    }),
-  ]);
+  const grounding = await groundWithSearch(
+    verifiedResearchQueries(lead),
+    lead.companyName,
+    VERIFIED_SNIPPET_LIMIT,
+  );
   mark("research", researchStart);
 
-  const notes = research
-    .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof invokeLLM>>> => r.status === "fulfilled")
-    .map(r => textContent(r.value.choices[0]?.message?.content).trim())
-    .filter(Boolean);
+  const notes = grounding.snippets ? [grounding.snippets] : [];
 
   if (notes.length === 0 && !priorFindings) {
+    // No web evidence and nothing carried over from enrichment. Running the model
+    // on an empty prompt would only invite invention.
     throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
   }
 
   const distillStart = Date.now();
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You distill company research into a verified decision-maker record. Rules:
+  const raw = await localJsonCall<RawExtract>({
+    label: "verifiedExtraction",
+    maxTokens: 3000,
+    system: `You distill company research into a verified decision-maker record. Use exactly these keys: "companyDomain", "legalName", "industry", "location", "companySize", "people", "companyEmails", "companyPhones", "summary".
+
 - companyDomain: the company's real official domain (e.g. "acme.co.in"), lowercase, no protocol/www. Empty string if genuinely unknown.
 - legalName: registered legal name if the notes state it, else empty string.
-- industry: the company's primary line of business in 2-5 words as a human would say it (e.g. "Road freight & logistics", "Speciality chemicals manufacturing"). Derive this from what the notes SAY the company does — a registry activity/NIC description, an objects clause, the products or services listed on its website, or how a directory categorises it — and condense that into plain words. You are summarising evidence, not researching: if the notes describe the work in any of those forms, fill this in. Only return an empty string when the notes genuinely say nothing about what the company does; never infer from the company name alone.
+- industry: the company's primary line of business in 2-5 words as a human would say it (e.g. "Road freight & logistics"). Derive it from what the notes SAY the company does — a registry activity description, an objects clause, the products or services listed on its website, or how a directory categorises it. You are summarising evidence, not researching. Only return an empty string when the notes say nothing about what the company does; never infer from the company name alone.
 - location: head-office city, plus state/region and country when the notes state them (e.g. "Nagpur, Maharashtra, India"). This must be where the company is actually based, not a branch or a mailing address. Empty string if unknown.
-- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class if that is all the notes give (e.g. "Private limited company"). A company class stated anywhere in the notes is a valid answer — prefer it over an empty string. Empty string only when the notes give neither.
-- people: only REAL named individuals who founded the company or currently run it. role must be exactly "founder" (established it but is no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). If the same person founded and still runs the company, emit ONE entry with role "both" — never duplicate the person. EXCLUDE resigned/former/inactive directors. since = year as a 4-digit string when known, else "".
-- Each person's emails/phones: only values explicitly attributed to that person in the notes. Never invent pattern-based addresses.
-- companyEmails/companyPhones: general company channels not tied to a specific person, each with source.
+- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class if that is all the notes give (e.g. "Private limited company"). Empty string only when the notes give neither.
+- people: array of {"name","title","role","since","emails","phones","linkedinUrl","source"}. Only REAL named individuals who founded the company or currently run it. role must be exactly "founder" (established it but is no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). If the same person founded and still runs the company, emit ONE entry with role "both" — never duplicate the person. EXCLUDE resigned/former/inactive directors. since = 4-digit year string when known, else "". "emails" and "phones" are arrays of plain strings, and only values explicitly attributed to THAT person in the notes.
+- companyEmails / companyPhones: arrays of {"value","source"} for general company channels not tied to a specific person.
 - Copy every contact value EXACTLY as it appears. Omit anything masked, partial, placeholder, or guessed.
 - summary: 2-4 sentences covering who founded the company, who runs it now, and which sources confirmed it.
+- Only report details for the TARGET company. Search results routinely include other businesses with similar names — ignore those entirely.
 Return empty arrays rather than guesses.`,
-      },
-      { role: "user", content: `RESEARCH NOTES:\n\n${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}` },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "verified_extract",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            companyDomain: { type: "string" },
-            legalName: { type: "string" },
-            industry: { type: "string" },
-            location: { type: "string" },
-            companySize: { type: "string" },
-            people: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  name: { type: "string" },
-                  title: { type: "string" },
-                  role: { type: "string", enum: ["founder", "current", "both"] },
-                  since: { type: "string" },
-                  emails: { type: "array", items: { type: "string" } },
-                  phones: { type: "array", items: { type: "string" } },
-                  linkedinUrl: { type: "string" },
-                  source: { type: "string" },
-                },
-                required: ["name", "title", "role", "since", "emails", "phones", "linkedinUrl", "source"],
-                additionalProperties: false,
-              },
-            },
-            companyEmails: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: { value: { type: "string" }, source: { type: "string" } },
-                required: ["value", "source"],
-                additionalProperties: false,
-              },
-            },
-            companyPhones: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: { value: { type: "string" }, source: { type: "string" } },
-                required: ["value", "source"],
-                additionalProperties: false,
-              },
-            },
-            summary: { type: "string" },
-          },
-          required: ["companyDomain", "legalName", "industry", "location", "companySize", "people", "companyEmails", "companyPhones", "summary"],
-          additionalProperties: false,
-        },
-      },
+    user: `TARGET COMPANY:
+${identity}
+
+RESEARCH NOTES:
+
+${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}`,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
+      const people: RawPerson[] = asArray(rec.people)
+        .map(item => {
+          if (!item || typeof item !== "object") return null;
+          const p = item as Record<string, unknown>;
+          const name = asString(p.name ?? p.person, 120);
+          if (!name) return null;
+          return {
+            name,
+            title: asString(p.title ?? p.role_title ?? p.designation, 200),
+            // `role` is validated rather than trusted: normalizeRole() below is the
+            // real gate, but keeping a string here preserves the RawPerson shape.
+            role: asString(p.role, 20),
+            since: asString(p.since ?? p.year, 10),
+            emails: asArray(p.emails).map(e => asString(e, 320)).filter(Boolean),
+            phones: asArray(p.phones).map(v => asString(v, 40)).filter(Boolean),
+            linkedinUrl: asString(p.linkedinUrl ?? p.linkedin, 300),
+            source: asString(p.source ?? p.url, 300),
+          };
+        })
+        .filter((x): x is RawPerson => !!x);
+      const profileRec = (rec.profile && typeof rec.profile === "object" ? rec.profile : {}) as Record<string, unknown>;
+      return {
+        companyDomain: asString(rec.companyDomain ?? rec.domain, 253),
+        legalName: asString(rec.legalName, 300),
+        // Accept either the flat keys asked for or a nested `profile` object —
+        // the model drifts between the two and both carry the same facts.
+        industry: asString(rec.industry ?? profileRec.industry, 200),
+        location: asString(rec.location ?? profileRec.location, 200),
+        companySize: asString(rec.companySize ?? profileRec.companySize, 150),
+        people,
+        companyEmails: asArray(rec.companyEmails)
+          .map(i => asValueSource(i, "web research"))
+          .filter((x): x is { value: string; source: string } => !!x),
+        companyPhones: asArray(rec.companyPhones)
+          .map(i => asValueSource(i, "web research"))
+          .filter((x): x is { value: string; source: string } => !!x),
+        summary: asString(rec.summary, 2000),
+      };
     },
   });
-
-  let raw: RawExtract;
-  const parsed = parseLLMJson<RawExtract>(response.choices[0]?.message?.content);
   mark("distill", distillStart);
-  if (!parsed) {
-    console.warn(
-      "[verifiedExtraction] unparseable response",
-      "finish=", response.choices?.[0]?.finish_reason,
-      "len=", textContent(response.choices[0]?.message?.content).length,
-    );
-    throw new Error("Verified extraction returned an unexpected response — please try again.");
-  }
-  raw = parsed.data;
-  if (parsed.repaired) {
-    console.warn("[verifiedExtraction] recovered a truncated response for", lead.companyName);
-  }
 
   const companyDomain = domainOf(raw.companyDomain || lead.website || "");
 

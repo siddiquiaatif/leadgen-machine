@@ -655,3 +655,39 @@ Two issues to fix:
 - [ ] Wire Australia ABR adapter once the authentication GUID is supplied (ABR_AUTH_GUID)
 - [ ] Wire Japan NTA corporate-number adapter once the application ID is supplied (NTA_HOUJIN_APP_ID), including the mandatory NTA attribution string in the JP provenance record
 - [ ] Wire New Zealand NZBN adapter once the subscription key is supplied (NZBN_SUBSCRIPTION_KEY), using Ocp-Apim-Subscription-Key and ETag/If-None-Match on refresh
+
+## Migrate every AI feature onto the self-hosted model (2026-08-04)
+
+Reported symptom: "Add & Extract" and "Find Contact Info" fail; only product
+addition works. Root cause found in `.manus-logs/networkRequests.log`:
+`LLM invoke failed: 412 Precondition Failed – {"code":9,"message":"your account
+has hit a usage exhausted"}` at `server/_core/llm.ts:415`. The built-in Forge
+LLM quota is exhausted, so every `invokeLLM` call fails. Product details already
+runs on the self-hosted SearXNG + Ollama stack, which is why only it survives.
+
+- [x] Shared local-AI JSON helper: prompt-enforced JSON contract + parse + one repair retry (`server/localAiJson.ts`)
+- [x] Migrate `extractVerifiedInfo()` — "Add & Extract" (2 web_search calls + 1 json_schema call)
+- [x] Migrate `enrichLeadContacts()` — "Find Contact Info" (3 parallel web_search calls + 1 json_schema call)
+- [x] Migrate `researchAndScoreLead()` — AI Research + scoring
+- [x] Migrate `discoverLeads()` — AI lead suggestions (now SearXNG-grounded, no world-knowledge recall)
+- [x] Migrate `generateOutreach()`
+- [x] Migrate `generateFollowUps()`
+- [x] Migrate `generateMeetingRequest()`
+- [x] Migrate `generateReplySuggestion()`
+- [x] Replace `tools: [{ type: "web_search" }]` with explicit SearXNG grounding (qwen3 has no tool support)
+- [x] Replace `response_format: json_schema` with prompt-enforced JSON + per-field validation
+- [x] Make previously parallel LLM calls sequential (the box serves one request at a time)
+- [x] Keep every existing contact validator/sanitizer intact — they prevent fabricated contacts
+- [x] No built-in-LLM fallback: an unreachable tunnel must fail loudly and name the failing leg
+- [x] Confirm zero `invokeLLM` imports remain in feature code
+- [x] Tests for the JSON helper and each migrated flow (`server/localAiJson.test.ts`)
+- [x] Reconcile score/label in code (json_schema enum + 0-100 range no longer enforce it)
+- [x] Repair 4 stale `selfHostedAi.test.ts` tests still stubbing the OpenAI-compatible route shape
+- [x] Repair 7 stale `generateProductDetails.test.ts` tests (native route, `think:false`, no-answer message)
+- [x] Stub GLEIF in `lookup.test.ts` so the suite stops calling the live GLEIF API on every run
+- [x] Add tests for GLEIF pre-resolution routing paths (number route, no-adapter, outage tolerance)
+- [x] Confirm the 4 remaining suite failures are live-upstream registry timeouts, not regressions
+- [ ] BLOCKED — live end-to-end run of both flows: the configured ngrok tunnel
+      (unfilled-coastal-donation.ngrok-free.dev) does not respond from the sandbox
+      (search leg and model leg both http=000; example.com returns 200, so general
+      egress is fine). Needs the stack running / tunnel reachable to verify.

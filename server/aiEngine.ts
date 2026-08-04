@@ -1,6 +1,12 @@
-import { invokeLLM } from "./_core/llm";
 import type { Lead, Product } from "../drizzle/schema";
-import { JSON_MAX_TOKENS, parseLLMJson, textContent } from "./llmJson";
+import {
+  asArray,
+  asInt,
+  asString,
+  citeSources,
+  groundWithSearch,
+  localJsonCall,
+} from "./localAiJson";
 import {
   LocalAiEmptyAnswerError,
   formatSearchResults,
@@ -9,6 +15,7 @@ import {
   parseLocalAiJson,
   runSearchQueries,
   selectSnippets,
+  stripThinkBlock,
 } from "./selfHostedAi";
 
 function icpSummary(product: Product): string {
@@ -164,59 +171,91 @@ ${snippets || "(no search results were found for this product)"}`,
   return { ...fields, researchSummary, foundOnWeb };
 }
 
+/**
+ * Builds the search queries that ground lead discovery.
+ *
+ * The built-in version asked the model to recall real companies from its own
+ * world knowledge. That was defensible for a large frontier model; it is not for
+ * a local 8B one, which will produce fluent, plausible, non-existent companies.
+ * So discovery is now grounded: SearXNG finds candidate businesses and the model
+ * is restricted to naming ones that appear in the results.
+ */
+export function discoveryQueries(product: Product, query: string): string[] {
+  const geo = (product.icpGeography || "").trim();
+  const industry = (product.icpIndustry || "").trim();
+  const base = query.trim();
+  return [
+    base,
+    `${base} ${geo}`.trim(),
+    `${base} companies list ${geo}`.trim(),
+    industry ? `${industry} companies ${geo}`.trim() : "",
+    `${base} directory contact`,
+  ].filter(q => q.length > 2);
+}
+
 export async function discoverLeads(product: Product, query: string, count: number): Promise<DiscoveredLead[]> {
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You are a B2B lead discovery engine. Based on the product's ideal customer profile and the user's search query, suggest REAL companies that you know exist in the specified market and match the ICP, drawing only on your knowledge of actual businesses, directories, and industry associations. STRICT RULES: (1) Only name companies you genuinely believe exist — never invent company names. (2) NEVER fabricate contact details. If you do not know a real email, phone number, LinkedIn URL, or website with high confidence, return an empty string "" for that field. Masked values (e.g. "+91-XXXXXXXXXX") or pattern-guessed emails are strictly forbidden. (3) Only include contactName if you know that person really holds a role at the company; otherwise return "" and put the most likely decision-maker title to target in jobTitle. (4) industry, companySize, and location may be best estimates. (5) Set sourceDetail to "AI suggestion".`,
-      },
-      {
-        role: "user",
-        content: `${icpSummary(product)}\n\nSearch query: ${query}\nNumber of leads requested: ${count}`,
-      },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "discovered_leads",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            leads: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  companyName: { type: "string" },
-                  contactName: { type: "string" },
-                  jobTitle: { type: "string" },
-                  email: { type: "string" },
-                  phone: { type: "string" },
-                  linkedinUrl: { type: "string" },
-                  website: { type: "string" },
-                  industry: { type: "string" },
-                  companySize: { type: "string" },
-                  location: { type: "string" },
-                  sourceDetail: { type: "string" },
-                },
-                required: ["companyName", "contactName", "jobTitle", "email", "phone", "linkedinUrl", "website", "industry", "companySize", "location", "sourceDetail"],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ["leads"],
-          additionalProperties: false,
-        },
-      },
+  // A wider snippet budget than usual: each snippet may only reveal one company,
+  // so a cap of 6 would structurally limit how many leads can be returned.
+  const grounding = await groundWithSearch(discoveryQueries(product, query), query, 16);
+  if (!grounding.foundOnWeb) {
+    // Returning an empty list is honest here. Letting the model proceed with no
+    // evidence is exactly how fabricated companies get written to the database.
+    return [];
+  }
+
+  const parsed = await localJsonCall<{ leads: DiscoveredLead[] }>({
+    label: "discoverLeads",
+    maxTokens: 3000,
+    system: `You are a B2B lead discovery engine. From the web search results provided, extract companies that match the ideal customer profile. Return {"leads": [...]} where each lead has exactly these string keys: "companyName", "contactName", "jobTitle", "email", "phone", "linkedinUrl", "website", "industry", "companySize", "location", "sourceDetail".
+
+STRICT RULES:
+1. Only name a company that actually APPEARS in the search results. Never add a company from your own knowledge, however confident you are, and never invent one.
+2. NEVER fabricate contact details. Copy an email, phone, LinkedIn URL or website only if it literally appears in the results; otherwise return "".
+3. Masked values (e.g. "+91-XXXXXXXXXX") and pattern-guessed emails are forbidden. Skip, do not complete them.
+4. Only fill "contactName" when the results name a real person at that company. Otherwise return "" and put the most likely decision-maker title to target in "jobTitle".
+5. "industry", "companySize" and "location" may be brief estimates based on the results.
+6. Set "sourceDetail" to the URL the company was found on.
+7. Skip directory homepages, listicles, marketplaces and aggregators — they are sources, not leads. Return actual operating businesses only.
+8. Return at most ${count} leads. Fewer is fine; padding the list with weak or invented entries is not.`,
+    user: `IDEAL CUSTOMER PROFILE:
+${icpSummary(product)}
+
+SEARCH QUERY: ${query}
+LEADS REQUESTED: ${count}
+
+WEB SEARCH RESULTS:
+${grounding.snippets}`,
+    validate: parsedValue => {
+      if (!parsedValue || typeof parsedValue !== "object") return null;
+      const rec = parsedValue as Record<string, unknown>;
+      // Tolerate a bare array as well as {leads:[...]} — the local model returns
+      // both, and rejecting the array form would waste a whole retry cycle.
+      const rawLeads = Array.isArray(rec) ? rec : asArray(rec.leads ?? rec.companies);
+      const leads = rawLeads
+        .map(item => {
+          if (!item || typeof item !== "object") return null;
+          const l = item as Record<string, unknown>;
+          const companyName = asString(l.companyName ?? l.company ?? l.name, 300);
+          if (!companyName) return null;
+          return {
+            companyName,
+            contactName: asString(l.contactName, 200),
+            jobTitle: asString(l.jobTitle ?? l.title, 200),
+            email: asString(l.email, 320),
+            phone: asString(l.phone, 60),
+            linkedinUrl: asString(l.linkedinUrl ?? l.linkedin, 300),
+            website: asString(l.website ?? l.url, 300),
+            industry: asString(l.industry, 200),
+            companySize: asString(l.companySize, 150),
+            location: asString(l.location, 200),
+            sourceDetail: asString(l.sourceDetail ?? l.source, 300) || "self-hosted web search",
+          };
+        })
+        .filter((x): x is DiscoveredLead => !!x);
+      return { leads };
     },
   });
-
-  const parsed = parseLLMJson<{ leads: DiscoveredLead[] }>(response.choices[0]?.message?.content);
-  if (!parsed) throw new Error("Lead discovery returned an unexpected response — please try again.");
-  return (parsed.data.leads || []).slice(0, count);
+  return (parsed.leads || []).slice(0, count);
 }
 
 /* ---------- Research + Scoring (single pass) ---------- */
@@ -231,51 +270,77 @@ export interface ResearchResult {
 }
 
 export async function researchAndScoreLead(product: Product, lead: Lead): Promise<ResearchResult> {
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You are an AI lead research and scoring engine. Analyze the lead against the product's ideal customer profile. Produce:
+  // The built-in version reasoned purely from the lead row. A local model has
+  // thinner world knowledge, so companyBackground in particular came out vague or
+  // invented; a light grounding pass gives it something real to summarise. Search
+  // failure is tolerated — scoring is still useful from the row alone, so this is
+  // an enhancement rather than a dependency.
+  let evidence = "";
+  let sources = "";
+  try {
+    const grounding = await groundWithSearch(
+      [
+        `${lead.companyName} ${lead.location ?? ""}`.trim(),
+        `${lead.companyName} company profile business`,
+      ],
+      lead.companyName,
+      6,
+    );
+    evidence = grounding.snippets;
+    sources = citeSources(grounding.chosen, grounding.all);
+  } catch {
+    evidence = "";
+  }
+
+  const result = await localJsonCall<ResearchResult>({
+    label: "researchAndScoreLead",
+    maxTokens: 2000,
+    system: `You are an AI lead research and scoring engine. Analyze the lead against the product's ideal customer profile. Return these keys:
 1. companyBackground — a concise 2-3 sentence company background based on available info and reasonable inference.
 2. painPoints — 2-4 likely business pain points this company faces that the product could solve, as a short paragraph.
 3. icpRelevance — how well this lead matches the ICP (industry, size, titles, geography), 1-2 sentences.
 4. scoreLabel — exactly one of "hot", "warm", "cold" based on ICP fit, buying intent likelihood, budget plausibility, and decision-maker access.
 5. scoreValue — integer 0-100 (hot: 70-100, warm: 40-69, cold: 0-39). Keep consistent with the label.
 6. scoreReasoning — 1-2 sentence reasoning summary for the score.
-7. inferredJobTitle — if the lead has no known contact person or job title, infer the single most likely decision-maker title to target at this specific type and size of business (e.g. "Owner", "Operations Manager", "Head of Logistics", "Procurement Head"). If a job title is already known, return it unchanged.`,
-      },
-      {
-        role: "user",
-        content: `${icpSummary(product)}\n\nLEAD TO ANALYZE:\n${leadSummary(lead)}`,
-      },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "research_result",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            companyBackground: { type: "string" },
-            painPoints: { type: "string" },
-            icpRelevance: { type: "string" },
-            scoreLabel: { type: "string", enum: ["hot", "warm", "cold"] },
-            scoreValue: { type: "integer", minimum: 0, maximum: 100 },
-            scoreReasoning: { type: "string" },
-            inferredJobTitle: { type: "string" },
-          },
-          required: ["companyBackground", "painPoints", "icpRelevance", "scoreLabel", "scoreValue", "scoreReasoning", "inferredJobTitle"],
-          additionalProperties: false,
-        },
-      },
+7. inferredJobTitle — if the lead has no known contact person or job title, infer the single most likely decision-maker title to target at this specific type and size of business (e.g. "Owner", "Operations Manager", "Head of Logistics", "Procurement Head"). If a job title is already known, return it unchanged.
+
+When web search results are supplied, base companyBackground on them and do not contradict them. Never invent statistics, funding rounds, customer names or headcounts.`,
+    user: `${icpSummary(product)}
+
+LEAD TO ANALYZE:
+${leadSummary(lead)}
+${evidence ? `\nWEB SEARCH RESULTS ABOUT THIS COMPANY:\n${evidence}` : "\n(no web search results available — reason from the lead details above)"}`,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
+      const rawLabel = asString(rec.scoreLabel, 20).toLowerCase();
+      const scoreLabel: ResearchResult["scoreLabel"] =
+        rawLabel === "hot" || rawLabel === "warm" || rawLabel === "cold" ? rawLabel : "warm";
+      let scoreValue = asInt(rec.scoreValue, 0, 100, scoreLabel === "hot" ? 75 : scoreLabel === "cold" ? 25 : 50);
+      // Enum + range were schema-enforced before. They now need reconciling by
+      // hand, because a label and a score that disagree ("cold", 90) would drive
+      // the pipeline's own filtering incorrectly.
+      const band: Record<ResearchResult["scoreLabel"], [number, number]> = {
+        hot: [70, 100],
+        warm: [40, 69],
+        cold: [0, 39],
+      };
+      const [lo, hi] = band[scoreLabel];
+      if (scoreValue < lo || scoreValue > hi) scoreValue = Math.max(lo, Math.min(hi, scoreValue));
+      const background = asString(rec.companyBackground, 2000);
+      if (!background && !asString(rec.painPoints, 2000)) return null;
+      return {
+        companyBackground: sources && background ? `${background}\n\n${sources}` : background,
+        painPoints: asString(rec.painPoints, 2000),
+        icpRelevance: asString(rec.icpRelevance, 1000),
+        scoreLabel,
+        scoreValue,
+        scoreReasoning: asString(rec.scoreReasoning, 1000),
+        inferredJobTitle: asString(rec.inferredJobTitle, 200),
+      };
     },
   });
-
-  const parsed = parseLLMJson<ResearchResult>(response.choices[0]?.message?.content);
-  if (!parsed) throw new Error("Research returned an unexpected response — please try again.");
-  return parsed.data;
+  return result;
 }
 
 /* ---------- Outreach generation ---------- */
@@ -292,59 +357,41 @@ export async function generateOutreach(product: Product, lead: Lead): Promise<Ou
     lead.icpRelevance ? `ICP relevance: ${lead.icpRelevance}` : "",
   ].filter(Boolean).join("\n");
 
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You are an AI outreach copywriter. Write personalized cold outreach for the lead below, grounded in their research data and the product's value proposition. Rules:
+  // Pure generation — no grounding needed, since the research fields already on
+  // the lead are the evidence. Only the transport changes here.
+  return await localJsonCall<OutreachResult>({
+    label: "generateOutreach",
+    maxTokens: 2000,
+    system: `You are an AI outreach copywriter. Write personalized cold outreach for the lead below, grounded in their research data and the product's value proposition. Return keys "email" (object with "subject" and "body"), "linkedin" (object with "body"), and "sms" (object with "body"). Rules:
 - email: subject line under 60 chars; body 90-140 words, personalized opener referencing the company's situation, one clear pain point, one value statement, single soft CTA. Plain text, no placeholders like [Name] — use the actual contact name or a natural greeting.
 - linkedin: connection message under 280 characters, casual but professional.
 - sms: under 300 characters, direct and friendly with a soft CTA.
 Never invent statistics. Sign off as the team behind the product.`,
-      },
-      {
-        role: "user",
-        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${research || "(not yet researched)"}`,
-      },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "outreach_result",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            email: {
-              type: "object",
-              properties: { subject: { type: "string" }, body: { type: "string" } },
-              required: ["subject", "body"],
-              additionalProperties: false,
-            },
-            linkedin: {
-              type: "object",
-              properties: { body: { type: "string" } },
-              required: ["body"],
-              additionalProperties: false,
-            },
-            sms: {
-              type: "object",
-              properties: { body: { type: "string" } },
-              required: ["body"],
-              additionalProperties: false,
-            },
-          },
-          required: ["email", "linkedin", "sms"],
-          additionalProperties: false,
-        },
-      },
+    user: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${research || "(not yet researched)"}`,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
+      // The model sometimes returns a bare string where an object was requested.
+      const asBody = (v: unknown): string => {
+        if (typeof v === "string") return v.trim();
+        if (v && typeof v === "object") {
+          const o = v as Record<string, unknown>;
+          return asString(o.body ?? o.message ?? o.text, 4000);
+        }
+        return "";
+      };
+      const emailRec = (rec.email && typeof rec.email === "object" ? rec.email : {}) as Record<string, unknown>;
+      const emailBody = asBody(rec.email);
+      // The email body is the one channel the UI cannot usefully render empty, so
+      // a missing one is worth spending the repair retry on.
+      if (!emailBody) return null;
+      return {
+        email: { subject: asString(emailRec.subject, 300), body: emailBody },
+        linkedin: { body: asBody(rec.linkedin) },
+        sms: { body: asBody(rec.sms) },
+      };
     },
   });
-
-  const parsed = parseLLMJson<OutreachResult>(response.choices[0]?.message?.content);
-  if (!parsed) throw new Error("Outreach generation returned an unexpected response — please try again.");
-  return parsed.data;
 }
 
 /* ---------- Follow-up generation ---------- */
@@ -353,71 +400,66 @@ export interface FollowUpResult {
 }
 
 export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You are an AI follow-up sequence writer. Given the first outreach message, write two follow-up emails:
+  return await localJsonCall<FollowUpResult>({
+    label: "generateFollowUps",
+    maxTokens: 1800,
+    system: `You are an AI follow-up sequence writer. Given the first outreach message, write two follow-up emails. Return {"steps": [{"dayLabel","subject","body"}, {"dayLabel","subject","body"}]}:
 - "Day 3": a short, polite bump (40-70 words) referencing the first message, adding one new angle.
 - "Day 7": a value-add follow-up (60-100 words) sharing a helpful insight or resource idea relevant to their pain points, with a final soft CTA.
 Return exactly two steps with dayLabel "Day 3" and "Day 7". Subjects under 60 chars.`,
-      },
-      {
-        role: "user",
-        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nFIRST TOUCH MESSAGE (Day 1):\n${firstTouch}`,
-      },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "followup_result",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            steps: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  dayLabel: { type: "string", enum: ["Day 3", "Day 7"] },
-                  subject: { type: "string" },
-                  body: { type: "string" },
-                },
-                required: ["dayLabel", "subject", "body"],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ["steps"],
-          additionalProperties: false,
-        },
-      },
+    user: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nFIRST TOUCH MESSAGE (Day 1):\n${firstTouch}`,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
+      const steps = asArray(Array.isArray(parsed) ? parsed : rec.steps ?? rec.followUps)
+        .map((item, i) => {
+          if (!item || typeof item !== "object") return null;
+          const s = item as Record<string, unknown>;
+          const body = asString(s.body ?? s.message, 4000);
+          if (!body) return null;
+          // The enum was schema-enforced before. Normalising here keeps the UI's
+          // day grouping working however the model chooses to phrase the label.
+          const rawLabel = asString(s.dayLabel ?? s.day, 30);
+          const dayLabel = /7/.test(rawLabel)
+            ? "Day 7"
+            : /3/.test(rawLabel)
+              ? "Day 3"
+              : i === 0
+                ? "Day 3"
+                : "Day 7";
+          return { dayLabel, subject: asString(s.subject, 300), body };
+        })
+        .filter((x): x is { dayLabel: string; subject: string; body: string } => !!x);
+      if (steps.length === 0) return null;
+      return { steps };
     },
   });
-
-  const parsed = parseLLMJson<FollowUpResult>(response.choices[0]?.message?.content);
-  if (!parsed) throw new Error("Follow-up generation returned an unexpected response — please try again.");
-  return parsed.data;
 }
 
 /* ---------- Meeting request generation ---------- */
 export async function generateMeetingRequest(product: Product, lead: Lead): Promise<string> {
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
+  // The only free-text endpoint, so it calls the chat helper directly instead of
+  // wrapping prose in JSON just to unwrap it. `stripThinkBlock` is still required:
+  // the local model emits a reasoning monologue that must not reach the user.
+  const { baseUrl, model } = await getAiConfig();
+  const raw = await ollamaChat(
+    baseUrl,
+    model,
+    [
       {
         role: "system",
-        content: `Write a short, warm meeting request message (60-100 words) for a qualified B2B lead. Propose a brief 20-minute call, offer flexibility on timing, and reference their specific situation. Plain text.`,
+        content: `Write a short, warm meeting request message (60-100 words) for a qualified B2B lead. Propose a brief 20-minute call, offer flexibility on timing, and reference their specific situation. Plain text only — no JSON, no markdown, and no preamble such as "Here is the message". Output only the message itself.`,
       },
       {
         role: "user",
         content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${lead.painPoints ?? ""}`,
       },
     ],
-  });
-  return textContent(response.choices[0]?.message?.content);
+    1200,
+  );
+  const text = stripThinkBlock(raw).trim();
+  if (!text) throw new LocalAiEmptyAnswerError("local model returned no meeting request text");
+  return text;
 }
 
 /* ---------- Reply inbox: suggested response ---------- */
@@ -432,40 +474,27 @@ export async function generateReplySuggestion(product: Product, lead: Lead, repl
     lead.painPoints ? `Pain points: ${lead.painPoints}` : "",
   ].filter(Boolean).join("\n");
 
-  const response = await invokeLLM({
-    max_tokens: JSON_MAX_TOKENS,
-    messages: [
-      {
-        role: "system",
-        content: `You are an AI sales assistant. A B2B lead has replied to our outreach. Analyze their reply and draft the ideal next response.
+  return await localJsonCall<ReplySuggestion>({
+    label: "generateReplySuggestion",
+    maxTokens: 1500,
+    system: `You are an AI sales assistant. A B2B lead has replied to our outreach. Analyze their reply and draft the ideal next response. Return exactly two keys, "sentiment" and "suggestedResponse".
 Rules:
 1. sentiment — classify the reply as exactly one of: "positive" (interested, wants to talk), "neutral" (questions, needs info), "negative" (not interested, unsubscribe), "objection" (interested but has concerns: price, timing, competitor, authority).
 2. suggestedResponse — the exact message to send back on the same channel (${channel}). Match the channel's norms: email 60-120 words with a natural greeting/sign-off; linkedin/sms shorter and casual. Address their specific points directly. If positive, move toward booking a specific meeting time. If objection, acknowledge and reframe with value, then a low-pressure CTA. If negative, thank them graciously and leave the door open. Never be pushy. No placeholders — use real names from context.`,
-      },
-      {
-        role: "user",
-        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${research || "(none)"}\n\nTHEIR REPLY (${channel}):\n${replyBody}`,
-      },
-    ],
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "reply_suggestion",
-        strict: true,
-        schema: {
-          type: "object",
-          properties: {
-            sentiment: { type: "string", enum: ["positive", "neutral", "negative", "objection"] },
-            suggestedResponse: { type: "string" },
-          },
-          required: ["sentiment", "suggestedResponse"],
-          additionalProperties: false,
-        },
-      },
+    user: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${research || "(none)"}\n\nTHEIR REPLY (${channel}):\n${replyBody}`,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
+      const suggestedResponse = asString(rec.suggestedResponse ?? rec.response ?? rec.reply, 4000);
+      if (!suggestedResponse) return null;
+      const rawSentiment = asString(rec.sentiment, 30).toLowerCase();
+      // Defaulting to "neutral" rather than rejecting: a good draft with an
+      // unrecognised sentiment label is still worth showing the user.
+      const sentiment: ReplySuggestion["sentiment"] =
+        rawSentiment === "positive" || rawSentiment === "neutral" || rawSentiment === "negative" || rawSentiment === "objection"
+          ? rawSentiment
+          : "neutral";
+      return { sentiment, suggestedResponse };
     },
   });
-
-  const parsed = parseLLMJson<ReplySuggestion>(response.choices[0]?.message?.content);
-  if (!parsed) throw new Error("Reply suggestion returned an unexpected response — please try again.");
-  return parsed.data;
 }

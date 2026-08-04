@@ -11,7 +11,7 @@ vi.mock("./_core/llm", () => ({ invokeLLM: vi.fn() }));
 
 import { invokeLLM } from "./_core/llm";
 import { generateProductDetails, productResearchQueries } from "./aiEngine";
-import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL, LOCAL_AI_UNREACHABLE } from "./selfHostedAi";
+import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL, LOCAL_AI_NO_ANSWER, LOCAL_AI_UNREACHABLE } from "./selfHostedAi";
 
 const mockInvokeLLM = vi.mocked(invokeLLM);
 
@@ -38,7 +38,10 @@ function chatBody(content: string) {
   return {
     ok: true,
     status: 200,
-    json: async () => ({ choices: [{ message: { role: "assistant", content } }] }),
+    // Ollama's NATIVE /api/chat shape, which is what ollamaChat now calls. The
+    // earlier OpenAI-compatible `{choices:[...]}` shape silently yielded undefined
+    // content, so every happy-path test failed with "empty content".
+    json: async () => ({ message: { role: "assistant", content }, done_reason: "stop" }),
   } as unknown as Response;
 }
 
@@ -85,7 +88,7 @@ describe("generateProductDetails on the self-hosted stack", () => {
     expect(result.foundOnWeb).toBe(true);
 
     const searchCalls = calls.filter(c => c.url.includes("/search/search"));
-    const chatCalls = calls.filter(c => c.url.includes("/ollama/v1/chat/completions"));
+    const chatCalls = calls.filter(c => c.url.includes("/ollama/api/chat"));
     expect(searchCalls).toHaveLength(productResearchQueries("RydLoad").length);
     expect(chatCalls).toHaveLength(1);
     expect(searchCalls[0].url.startsWith(`${DEFAULT_AI_BASE_URL}/search/search`)).toBe(true);
@@ -103,9 +106,16 @@ describe("generateProductDetails on the self-hosted stack", () => {
     await generateProductDetails("RydLoad");
 
     const chat = calls.find(c => c.url.includes("/ollama/"))!;
-    const body = JSON.parse(String(chat.init?.body)) as { model: string; max_tokens: number };
+    const body = JSON.parse(String(chat.init?.body)) as {
+      model: string;
+      think: boolean;
+      options: { num_predict: number };
+    };
     expect(body.model).toBe(DEFAULT_AI_MODEL);
-    expect(body.max_tokens).toBe(2000);
+    // Native route: token budget moves into options.num_predict, and think:false is
+    // the engine-level reasoning kill switch this route exists to use.
+    expect(body.options.num_predict).toBe(2000);
+    expect(body.think).toBe(false);
     for (const c of calls) {
       expect((c.init?.headers as Record<string, string>)["ngrok-skip-browser-warning"]).toBe("1");
     }
@@ -119,9 +129,13 @@ describe("generateProductDetails on the self-hosted stack", () => {
     const raw = String(chat.init?.body);
     expect(raw).toContain("logistics app in Karnataka");
     expect(raw).toContain("rydload.com");
-    // /no_think must lead the system message or Qwen3 ignores it.
-    const parsed = JSON.parse(raw) as { messages: { role: string; content: string }[] };
-    expect(parsed.messages[0].content.startsWith("/no_think")).toBe(true);
+    // Reasoning is now suppressed at the engine level via the native route's
+    // `think: false`, which Qwen3 actually honours. The old `/no_think` prompt
+    // prefix was only a soft hint and was deliberately dropped, so assert on the
+    // switch that really does the work.
+    const parsed = JSON.parse(raw) as { think: boolean; messages: { role: string; content: string }[] };
+    expect(parsed.think).toBe(false);
+    expect(parsed.messages[0].role).toBe("system");
   });
 
   it("strips think blocks and code fences from the model reply", async () => {
@@ -138,9 +152,12 @@ describe("generateProductDetails on the self-hosted stack", () => {
     await expect(generateProductDetails("RydLoad")).rejects.toThrow(LOCAL_AI_UNREACHABLE);
   });
 
-  it("fails with the same message when the model returns unparseable output", async () => {
+  it("surfaces the no-answer message when the model returns unparseable output", async () => {
     happyPath("I am unable to produce JSON for this request.");
-    await expect(generateProductDetails("RydLoad")).rejects.toThrow(LOCAL_AI_UNREACHABLE);
+    // A reachable model that answered but produced no usable JSON is a different
+    // failure from an unreachable tunnel, and the UI tells the user to retry rather
+    // than to go start start.sh. Keep the two messages distinct.
+    await expect(generateProductDetails("RydLoad")).rejects.toThrow(LOCAL_AI_NO_ANSWER);
   });
 
   it("fails when Ollama responds non-200 (e.g. model not pulled)", async () => {

@@ -1,0 +1,197 @@
+/**
+ * Shared plumbing for running the app's structured AI features on the user's
+ * self-hosted stack (SearXNG + Ollama) instead of the metered built-in LLM.
+ *
+ * The built-in path had two affordances this module has to replace, because the
+ * local stack offers neither:
+ *
+ * 1. `response_format: json_schema` guaranteed the reply's shape. Ollama's native
+ *    `/api/chat` has no schema enforcement, so the contract moves into the prompt
+ *    and the *validation* moves into `validate()`. Treating the reply as
+ *    untrusted is not defensive padding here — an 8B model will happily return
+ *    `{"emails": "none found"}` where a schema would have forced an array, and
+ *    every caller downstream indexes into these fields.
+ *
+ * 2. `tools: [{ type: "web_search" }]` let the model search the web itself. There
+ *    is no tool support, so grounding becomes explicit: run the queries against
+ *    SearXNG first, then hand the snippets over as text. This is a real change in
+ *    character, not just transport — the model can no longer choose follow-up
+ *    queries based on what it read, so the query sets below have to be broad
+ *    enough up front.
+ *
+ * One repair retry is allowed for unparseable JSON. Not more: on a ~7 tok/s box
+ * each attempt is tens of seconds of the user's afternoon, and a model that
+ * ignored the contract twice is not going to honour it on the third ask.
+ */
+
+import {
+  CHAT_MAX_TOKENS,
+  LocalAiEmptyAnswerError,
+  formatSearchResults,
+  getAiConfig,
+  ollamaChat,
+  parseLocalAiJson,
+  runSearchQueries,
+  selectSnippets,
+  type SearchResult,
+} from "./selfHostedAi";
+
+/**
+ * Sentence appended to every system prompt that expects JSON.
+ *
+ * Deliberately repeats "no markdown fences" even though `parseLocalAiJson`
+ * strips them: a fenced reply costs tokens that the answer needed, and at this
+ * throughput that is the difference between a complete object and a truncated
+ * one.
+ */
+export const JSON_CONTRACT =
+  `Return ONLY a single JSON object. No prose before or after it, no markdown fences, no explanation, no comments. Every key listed below must be present. When you have no value for a field, return an empty string "" or an empty array [] — an empty field is correct, a guess is not.`;
+
+export interface LocalJsonOptions<T> {
+  /** Task instructions. The JSON contract is appended automatically. */
+  system: string;
+  /** The evidence/payload half of the prompt. */
+  user: string;
+  /**
+   * Coerces an unknown parsed value into `T`, or returns null when the reply is
+   * structurally unusable. This is the replacement for JSON-schema enforcement,
+   * so it should coerce generously and reject only what cannot be salvaged.
+   */
+  validate: (parsed: unknown) => T | null;
+  maxTokens?: number;
+  /** Used only in log lines, to make a failure attributable to a feature. */
+  label: string;
+}
+
+/**
+ * Runs one JSON-returning call against the local model, with a single repair
+ * retry when the reply will not parse or fails validation.
+ *
+ * Throws `LocalAiEmptyAnswerError` for a reachable-but-useless reply and lets
+ * `LocalAiError` (tunnel down) propagate untouched, preserving the existing
+ * distinction between "your laptop is off" and "your model answered badly".
+ */
+export async function localJsonCall<T>(opts: LocalJsonOptions<T>): Promise<T> {
+  const { baseUrl, model } = await getAiConfig();
+  const maxTokens = opts.maxTokens ?? CHAT_MAX_TOKENS;
+  const system = `${opts.system}\n\n${JSON_CONTRACT}`;
+
+  let lastRaw = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const messages =
+      attempt === 0
+        ? [
+            { role: "system" as const, content: system },
+            { role: "user" as const, content: opts.user },
+          ]
+        : [
+            { role: "system" as const, content: system },
+            { role: "user" as const, content: opts.user },
+            { role: "assistant" as const, content: lastRaw.slice(0, 4000) },
+            {
+              role: "user" as const,
+              content:
+                "That reply was not valid JSON matching the required keys. Output the same information again as a single valid JSON object and nothing else.",
+            },
+          ];
+
+    const raw = await ollamaChat(baseUrl, model, messages, maxTokens);
+    lastRaw = raw;
+    const parsed = parseLocalAiJson<unknown>(raw);
+    if (parsed !== null) {
+      const validated = opts.validate(parsed);
+      if (validated !== null) return validated;
+    }
+    if (attempt === 0) {
+      console.warn(`[${opts.label}] reply failed JSON validation (${raw.length} chars) — retrying once`);
+    }
+  }
+
+  throw new LocalAiEmptyAnswerError(
+    `${opts.label}: local model did not return usable JSON after a repair retry (last reply ${lastRaw.length} chars)`,
+  );
+}
+
+export interface GroundingResult {
+  /** Formatted snippet block ready to paste into a prompt; "" when nothing found. */
+  snippets: string;
+  /** The results actually handed to the model (already capped). */
+  chosen: SearchResult[];
+  /** Everything search returned, before the cap. */
+  all: SearchResult[];
+  /** True when search produced at least one result. */
+  foundOnWeb: boolean;
+}
+
+/**
+ * Runs a query set through SearXNG and prepares the grounding block.
+ *
+ * `limit` is exposed because the right cap is feature-specific: six snippets is
+ * plenty for six short product fields, but contact discovery legitimately needs
+ * to see more pages because the phone number might only appear on the tenth one.
+ */
+export async function groundWithSearch(
+  queries: string[],
+  nameHint: string,
+  limit?: number,
+): Promise<GroundingResult> {
+  const { baseUrl } = await getAiConfig();
+  const all = await runSearchQueries(baseUrl, queries);
+  const chosen = selectSnippets(all, nameHint, limit);
+  return {
+    snippets: formatSearchResults(chosen),
+    chosen,
+    all,
+    foundOnWeb: all.length > 0,
+  };
+}
+
+/** Cites only the results that actually reached the prompt. */
+export function citeSources(chosen: SearchResult[], all: SearchResult[]): string {
+  if (chosen.length === 0) return "";
+  const extra = all.length > chosen.length ? ` (top ${chosen.length} of ${all.length})` : "";
+  return `Grounded in ${chosen.length} web result${chosen.length === 1 ? "" : "s"} via self-hosted search${extra}:\n${chosen
+    .map(r => `- ${r.title || r.url} (${r.url})`)
+    .join("\n")}`;
+}
+
+/* ---------- coercion helpers used by the per-feature validators ---------- */
+
+export function asString(value: unknown, maxLen = 4000): string {
+  if (typeof value === "string") return value.trim().slice(0, maxLen);
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+export function asArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  // A model asked for an array sometimes returns a single object, or a comma
+  // string. Both are recoverable and dropping them loses real findings.
+  if (value && typeof value === "object") return [value];
+  if (typeof value === "string" && value.trim()) {
+    const parts = value.split(/[,;\n]/).map(s => s.trim()).filter(Boolean);
+    return parts.length > 1 ? parts : [value.trim()];
+  }
+  return [];
+}
+
+/** Reads `{value, source}`-shaped items, tolerating a bare string instead. */
+export function asValueSource(item: unknown, fallbackSource: string): { value: string; source: string } | null {
+  if (typeof item === "string") {
+    const value = item.trim();
+    return value ? { value, source: fallbackSource } : null;
+  }
+  if (item && typeof item === "object") {
+    const rec = item as Record<string, unknown>;
+    const value = asString(rec.value ?? rec.email ?? rec.phone ?? rec.number ?? rec.address, 320);
+    if (!value) return null;
+    return { value, source: asString(rec.source ?? rec.sourceUrl ?? rec.url, 300) || fallbackSource };
+  }
+  return null;
+}
+
+export function asInt(value: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof value === "number" ? value : Number.parseInt(asString(value), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
