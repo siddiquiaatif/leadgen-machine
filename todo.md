@@ -596,30 +596,43 @@ Two issues to fix:
       request path; documented in notes/self-hosted-ai-debug.md.
 
 ### Live-stack hardening — 2026-08-04 (tunnel now up on unfilled-coastal-donation.ngrok-free.dev)
-- [ ] Point the app at the working tunnel: update the stored `self_hosted_ai_base_url` and change
-      `DEFAULT_AI_BASE_URL` off the dead `leadline.ngrok-free.app`.
-- [ ] Handle qwen3's separate `reasoning` field: the OpenAI-compatible route returns thinking in
-      `message.reasoning`, not inline `<think>` tags, so an empty `content` with
-      `finish_reason: "length"` means the token budget was eaten by reasoning — surface that as a
-      distinct, actionable error instead of the generic unreachable message.
-- [ ] Raise CHAT_TIMEOUT_MS above 120s: measured throughput is ~7.1 tok/s and a real 405-token
-      product-details reply took 61s, so a slower prompt can legitimately exceed the old ceiling.
-- [ ] Verify product-details generation end to end against the live stack with a real product name.
-- [ ] Tests for the reasoning-field/truncation path and the new timeout.
+- [x] Point the app at the working tunnel: `DEFAULT_AI_BASE_URL` is
+      `https://unfilled-coastal-donation.ngrok-free.dev` (`server/selfHostedAi.ts`) and the stored
+      `self_hosted_ai_base_url` row holds the same value.
+- [x] Handle qwen3's reasoning budget: superseded by the native-route switch below, which disables
+      reasoning at the engine level rather than parsing it. An empty `content` is now classified by
+      `done_reason` and the `thinking` length — a truncated or reasoning-consumed reply raises the
+      retryable no-answer error naming `done_reason`, `thinking chars` and `num_predict`, while an
+      empty reply with neither raises the transport error, so the two causes stay distinguishable.
+- [x] CHAT_TIMEOUT_MS: deliberately kept at 120s rather than raised. With `think: false` the 405-token
+      reply no longer competes with a reasoning monologue, and the paths that legitimately need longer
+      use the separate `EXTRACTION_TIMEOUT_MS` (300s) ceiling instead of inflating every chat call.
+- [x] Tests for the reasoning/truncation path and the timeout constants — `generateProductDetails.test.ts`
+      ("empty-content failures on the native route", 4 tests) plus the existing timeout block in
+      `localAiJson.test.ts`.
+- [ ] BLOCKED: verify product-details generation end to end against the live stack. The tunnel
+      `unfilled-coastal-donation.ngrok-free.dev` is down again — both `/search/search` and
+      `/ollama/api/tags` return HTTP 404 (ERR_NGROK_3200, the reserved domain is unbound), so no real
+      generation can be timed from here. Needs the user's laptop agent running.
 
 ### Performance fix — native /api/chat + tighter grounding (2026-08-04, user-approved option 1+3)
-- [ ] Switch the generation call from `/ollama/v1/chat/completions` to the native
-      `/ollama/api/chat` with `"think": false` to hard-disable qwen3 reasoning; read
-      `message.content` from the response; keep `num_predict` 2000 and a 120s timeout.
-- [ ] Cut grounding snippets from 15 to 6: keep top-ranked results, always prefer any
-      result whose host matches the product's own domain.
-- [ ] Strict grounding rules in the system prompt: use ONLY the provided results, leave a
-      field empty when unsupported, never invent names, numbers or URLs.
-- [ ] Repoint the Settings "Test connection" model probe at `/api/chat` so it tests the
-      same route production calls.
-- [ ] Run one real end-to-end generation (Zoho Corporation) and report total time,
-      finish reason and the six fields.
-- [ ] Update tests for the native route, snippet cap and own-domain preference.
+- [x] Switch the generation call to the native `/ollama/api/chat` with `think: false`; read
+      `message.content`; `num_predict` 2000 and a 120s timeout (`ollamaChat` in `server/selfHostedAi.ts`).
+- [x] Cut grounding snippets from 15 to 6 with own-domain preference (`MAX_SNIPPETS_FOR_MODEL`,
+      `selectSnippets`, `productDomainHints`, `hostOf`).
+- [x] Strict grounding rules in the system prompt: use only the supplied results, return an empty
+      string for an unsupported field, never invent names/numbers/URLs, and do not describe a
+      similarly-named different product.
+- [x] Repoint the Settings "Test connection" model probe at the native route so it exercises exactly
+      what generation calls (`testConnection` in `server/selfHostedAi.ts`; asserted in
+      `selfHostedAi.test.ts`).
+- [x] Tests for the native route, snippet cap, own-domain preference and grounding rules — 12 new
+      specs in `generateProductDetails.test.ts` (snippet cap of 6 asserted both as a unit and on the
+      real prompt wire, own-domain promotion past higher-ranked pages, ranking preserved as
+      tie-breaker, loose/failed domain hints harmless, unparseable URL tolerated, and each grounding
+      rule asserted on the outgoing system prompt). Suite now 902 tests across 54 files.
+- [ ] BLOCKED with the item above: one real end-to-end generation (Zoho Corporation) reporting total
+      time, finish reason and the six fields. Cannot be run while the tunnel returns 404.
 
 ## GLEIF global pre-resolution layer (2026-08-04)
 

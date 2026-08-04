@@ -11,7 +11,17 @@ vi.mock("./_core/llm", () => ({ invokeLLM: vi.fn() }));
 
 import { invokeLLM } from "./_core/llm";
 import { generateProductDetails, productResearchQueries } from "./aiEngine";
-import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL, LOCAL_AI_NO_ANSWER, LOCAL_AI_UNREACHABLE } from "./selfHostedAi";
+import {
+  CHAT_TIMEOUT_MS,
+  DEFAULT_AI_BASE_URL,
+  DEFAULT_AI_MODEL,
+  LOCAL_AI_NO_ANSWER,
+  LOCAL_AI_UNREACHABLE,
+  MAX_SNIPPETS_FOR_MODEL,
+  hostOf,
+  productDomainHints,
+  selectSnippets,
+} from "./selfHostedAi";
 
 const mockInvokeLLM = vi.mocked(invokeLLM);
 
@@ -193,5 +203,206 @@ describe("generateProductDetails on the self-hosted stack", () => {
     });
     const result = await generateProductDetails("RydLoad");
     expect(result.foundOnWeb).toBe(true);
+  });
+});
+
+/**
+ * The grounding budget. On a ~7 tok/s box every snippet is paid for twice — once
+ * in prompt-eval time and again in a longer answer — so the cap is a performance
+ * decision, and the own-domain preference is what keeps the cut from throwing away
+ * the one page that actually describes the product.
+ */
+describe("snippet selection", () => {
+  const results = (urls: string[]) =>
+    urls.map(u => ({ title: `Title ${u}`, url: u, content: `Snippet for ${u}` }));
+
+  it("caps the snippets sent to the model at six", () => {
+    const many = results([
+      "https://a.com/1",
+      "https://b.com/2",
+      "https://c.com/3",
+      "https://d.com/4",
+      "https://e.com/5",
+      "https://f.com/6",
+      "https://g.com/7",
+      "https://h.com/8",
+    ]);
+    expect(MAX_SNIPPETS_FOR_MODEL).toBe(6);
+    expect(selectSnippets(many, "Nothing Matching")).toHaveLength(6);
+  });
+
+  it("promotes the product's own domain above higher-ranked third-party pages", () => {
+    // SearXNG ranked the vendor's own site last. It is still the best evidence
+    // about what the product does, so it must survive the cut.
+    const chosen = selectSnippets(
+      results([
+        "https://listicle.example/top-10-logistics-apps",
+        "https://news.example/funding-round",
+        "https://forum.example/thread",
+        "https://reviews.example/compare",
+        "https://blog.example/opinion",
+        "https://directory.example/listing",
+        "https://rydload.com/about",
+      ]),
+      "RydLoad",
+    );
+    expect(chosen).toHaveLength(6);
+    expect(hostOf(chosen[0].url)).toBe("rydload.com");
+  });
+
+  it("keeps search ranking as the tie-breaker within each group", () => {
+    const chosen = selectSnippets(
+      results(["https://first.example/a", "https://second.example/b", "https://third.example/c"]),
+      "Unrelated Name",
+      3,
+    );
+    expect(chosen.map(r => hostOf(r.url))).toEqual([
+      "first.example",
+      "second.example",
+      "third.example",
+    ]);
+  });
+
+  it("derives domain hints loosely and treats a wrong guess as harmless", () => {
+    expect(productDomainHints("Zoho CRM")).toEqual(["zohocrm", "zoho"]);
+    // A single word yields one hint rather than a duplicated pair.
+    expect(productDomainHints("RydLoad")).toEqual(["rydload"]);
+    // Nothing long enough to match on: no hints, so no promotion, and the cap
+    // simply keeps the top-ranked results.
+    expect(productDomainHints("A B")).toEqual([]);
+    const chosen = selectSnippets(results(["https://x.example/1", "https://y.example/2"]), "A B", 2);
+    expect(chosen.map(r => hostOf(r.url))).toEqual(["x.example", "y.example"]);
+  });
+
+  it("survives an unparseable URL instead of dropping the whole batch", () => {
+    expect(hostOf("not a url")).toBe("");
+    const chosen = selectSnippets(results(["not a url", "https://rydload.com/x"]), "RydLoad", 2);
+    expect(chosen).toHaveLength(2);
+    // The own-domain hit is promoted; the unparseable one keeps its place behind it.
+    expect(hostOf(chosen[0].url)).toBe("rydload.com");
+  });
+
+  it("sends no more than six numbered snippets into the real prompt", async () => {
+    const calls = stubFetch(async url =>
+      url.includes("/search/search")
+        ? searchBody([
+            "https://one.example/a",
+            "https://two.example/b",
+            "https://three.example/c",
+            "https://four.example/d",
+            "https://five.example/e",
+            "https://six.example/f",
+            "https://seven.example/g",
+          ])
+        : chatBody(FIELDS),
+    );
+    await generateProductDetails("RydLoad");
+
+    const chat = calls.find(c => c.url.includes("/ollama/"))!;
+    const body = JSON.parse(String(chat.init?.body)) as {
+      messages: { role: string; content: string }[];
+    };
+    const userPrompt = body.messages[1].content;
+    // formatSearchResults numbers each entry, so counting markers counts snippets.
+    const numbered = userPrompt.match(/^\[\d+\] /gm) ?? [];
+    expect(numbered.length).toBeLessThanOrEqual(MAX_SNIPPETS_FOR_MODEL);
+    expect(userPrompt).not.toContain("seven.example");
+  });
+});
+
+/**
+ * The rules that stop a small local model from filling gaps with plausible
+ * invention. They are asserted on the wire rather than by eyeballing the source,
+ * because a prompt edit that drops them would otherwise pass silently.
+ */
+describe("grounding rules in the system prompt", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("instructs the model to use only the supplied results and to leave gaps empty", async () => {
+    const calls = happyPath();
+    await generateProductDetails("RydLoad");
+
+    const chat = calls.find(c => c.url.includes("/ollama/"))!;
+    const system = (
+      JSON.parse(String(chat.init?.body)) as { messages: { role: string; content: string }[] }
+    ).messages[0].content;
+
+    expect(system).toContain("ONLY the web search results provided");
+    expect(system).toContain("Do not use outside knowledge");
+    expect(system).toContain('return that field as an empty string ""');
+    expect(system).toMatch(/Never invent company names[^\n]*URLs/);
+    // A near-name collision is the failure mode this line exists to prevent.
+    expect(system).toContain("Do not describe a different product");
+  });
+
+  it("says plainly when no results were found rather than leaving the section blank", async () => {
+    const calls = stubFetch(async url =>
+      url.includes("/search/search")
+        ? ({ ok: true, status: 200, json: async () => ({ results: [] }) } as unknown as Response)
+        : chatBody(FIELDS),
+    );
+    await generateProductDetails("TotallyUnknownThing");
+
+    const chat = calls.find(c => c.url.includes("/ollama/"))!;
+    const user = (
+      JSON.parse(String(chat.init?.body)) as { messages: { role: string; content: string }[] }
+    ).messages[1].content;
+    expect(user).toContain("(no search results were found for this product)");
+  });
+});
+
+/**
+ * `think: false` should mean the token budget is never spent on reasoning. If it
+ * ever is, the reply comes back 200 with empty content, and the old generic
+ * "your tunnel is unreachable" message would send the user to restart a healthy
+ * stack. These pin the distinct, actionable failure instead.
+ */
+describe("empty-content failures on the native route", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function emptyChat(extra: Record<string, unknown>) {
+    return stubFetch(async url =>
+      url.includes("/search/search")
+        ? searchBody(["https://rydload.com"])
+        : ({
+            ok: true,
+            status: 200,
+            json: async () => ({ message: { role: "assistant", content: "" }, ...extra }),
+          } as unknown as Response),
+    );
+  }
+
+  it("reports a budget spent on reasoning as a retryable content failure, not a dead tunnel", async () => {
+    emptyChat({ done_reason: "length", message: { role: "assistant", content: "", thinking: "x".repeat(1200) } });
+    const err = await generateProductDetails("RydLoad").catch((e: Error) => e);
+    expect((err as Error).message).toContain(LOCAL_AI_NO_ANSWER);
+    expect((err as Error).message).not.toContain(LOCAL_AI_UNREACHABLE);
+  });
+
+  it("names done_reason, the reasoning length and the budget so the cause is diagnosable", async () => {
+    emptyChat({ done_reason: "length", message: { role: "assistant", content: "", thinking: "abc" } });
+    const err = (await generateProductDetails("RydLoad").catch((e: Error) => e)) as Error & {
+      detail?: string;
+    };
+    const text = `${err.message} ${err.detail ?? ""}`;
+    expect(text).toContain("done_reason=length");
+    expect(text).toContain("thinking chars=3");
+    expect(text).toContain("num_predict=2000");
+  });
+
+  it("treats empty content with no reasoning and no truncation as a transport fault", async () => {
+    // Nothing generated, nothing truncated, no reasoning: that is not the model
+    // overspending its budget, it is the route misbehaving, and it keeps the
+    // unreachable wording that tells the user to check the stack.
+    emptyChat({ done_reason: "stop" });
+    await expect(generateProductDetails("RydLoad")).rejects.toThrow(LOCAL_AI_UNREACHABLE);
+  });
+
+  it("keeps the chat ceiling at the shared constant so one place governs it", () => {
+    expect(CHAT_TIMEOUT_MS).toBe(120_000);
   });
 });
