@@ -70,6 +70,19 @@ export const LOCAL_AI_UNREACHABLE =
 export const LOCAL_AI_NO_ANSWER =
   "Your local model replied but produced no answer — it spent the whole token budget on reasoning. Try again, or use a shorter product name.";
 
+/**
+ * Distinct message for a request that was answered too slowly rather than not at
+ * all.
+ *
+ * This existed as a bug for as long as the feature did: an AbortController
+ * timeout and a dead tunnel both produced LOCAL_AI_UNREACHABLE, so a model that
+ * simply needed more seconds than the ceiling told the user to go restart
+ * `start.sh` — advice that cannot fix it and hides the real cause. Timeouts get
+ * their own class and their own copy.
+ */
+export const LOCAL_AI_TIMEOUT =
+  "Your local model did not finish in time — this prompt is large for a laptop-class GPU. The tunnel is fine; try again, or reduce how much is being extracted at once.";
+
 /** Which half of the stack a failure came from. */
 export type AiLeg = "search" | "model";
 
@@ -97,8 +110,29 @@ export const SEARCH_TIMEOUT_MS = 20_000;
  * so 120s is a deliberate ceiling rather than a guess: if a call needs longer than
  * that, something regressed (reasoning back on, or a much larger prompt) and
  * failing fast surfaces it instead of hiding it behind a five-minute spinner.
+ *
+ * That reasoning holds for product details and is wrong for everything else. This
+ * constant is the DEFAULT ceiling, not the only one. Verified extraction asks for
+ * nine keys with nested arrays from a dozen snippets and was measured at 110-150s
+ * on the same box, straddling this limit — which is exactly why "Add & Extract"
+ * failed while product generation succeeded. Heavier callers pass their own
+ * `timeoutMs`; see EXTRACTION_TIMEOUT_MS.
  */
 export const CHAT_TIMEOUT_MS = 120_000;
+/**
+ * Ceiling for the extraction-class calls (verified extraction, contact
+ * enrichment).
+ *
+ * Derived from measurement, not optimism: a 3000-token answer at the observed
+ * ~7 tok/s is ~7 minutes of generation in the worst case, and the observed range
+ * was 110-150s. 300s covers the measured spread with headroom for a busy GPU
+ * while still bounding the wait.
+ *
+ * Note the platform constraint this does NOT escape: Cloud Run caps a request at
+ * 180s, which is why these features run as background jobs the UI polls rather
+ * than inline request/response.
+ */
+export const EXTRACTION_TIMEOUT_MS = 300_000;
 /** Sized for the six short product fields, per the user's confirmation. */
 export const CHAT_MAX_TOKENS = 2000;
 /** Results kept per query before dedupe. */
@@ -163,6 +197,26 @@ export class LocalAiEmptyAnswerError extends Error {
   }
 }
 
+/**
+ * Raised when a request to the stack was aborted by our own timeout.
+ *
+ * Extends LocalAiError so every existing `catch (LocalAiError)` still catches it
+ * — the classification is a refinement, not a breaking change — but carries the
+ * timeout copy and the elapsed budget so callers can distinguish it with
+ * `instanceof` and report something actionable.
+ */
+export class LocalAiTimeoutError extends LocalAiError {
+  readonly timeoutMs: number;
+  constructor(detail: string, timeoutMs: number, cause?: unknown, leg?: AiLeg, endpoint?: string) {
+    super(detail, cause, leg, endpoint);
+    this.name = "LocalAiTimeoutError";
+    this.timeoutMs = timeoutMs;
+    // LocalAiError's constructor set the unreachable/leg message, which is the
+    // wrong diagnosis for a timeout. Override after super().
+    this.message = LOCAL_AI_TIMEOUT;
+  }
+}
+
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
@@ -212,8 +266,17 @@ async function fetchWithTimeout(
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
     const aborted = controller.signal.aborted;
+    if (aborted) {
+      throw new LocalAiTimeoutError(
+        `${what} timed out after ${timeoutMs}ms`,
+        timeoutMs,
+        err,
+        leg,
+        legEndpoint(baseUrl, leg),
+      );
+    }
     throw new LocalAiError(
-      aborted ? `${what} timed out after ${timeoutMs}ms` : `${what} request failed`,
+      `${what} request failed`,
       err,
       leg,
       legEndpoint(baseUrl, leg),
@@ -330,6 +393,7 @@ export async function ollamaChat(
   model: string,
   messages: ChatMessage[],
   maxTokens: number = CHAT_MAX_TOKENS,
+  timeoutMs: number = CHAT_TIMEOUT_MS,
 ): Promise<string> {
   const res = await fetchWithTimeout(
     `${trimTrailingSlash(baseUrl)}/ollama/api/chat`,
@@ -347,7 +411,7 @@ export async function ollamaChat(
         options: { temperature: 0.3, num_predict: maxTokens },
       }),
     },
-    CHAT_TIMEOUT_MS,
+    timeoutMs,
     "Ollama chat",
     "model",
     baseUrl,

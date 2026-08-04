@@ -26,6 +26,7 @@
 
 import {
   CHAT_MAX_TOKENS,
+  CHAT_TIMEOUT_MS,
   LocalAiEmptyAnswerError,
   formatSearchResults,
   getAiConfig,
@@ -59,6 +60,16 @@ export interface LocalJsonOptions<T> {
    */
   validate: (parsed: unknown) => T | null;
   maxTokens?: number;
+  /**
+   * Per-call abort ceiling. Defaults to CHAT_TIMEOUT_MS, which is sized for the
+   * six short product fields.
+   *
+   * Any caller asking for materially more output than that must raise this, or it
+   * gets aborted mid-generation. That was the "Add & Extract failed" bug: a
+   * 3000-token extraction measured at 110-150s against a 120s ceiling, failing
+   * nondeterministically depending on prompt size and GPU load.
+   */
+  timeoutMs?: number;
   /** Used only in log lines, to make a failure attributable to a feature. */
   label: string;
 }
@@ -74,6 +85,7 @@ export interface LocalJsonOptions<T> {
 export async function localJsonCall<T>(opts: LocalJsonOptions<T>): Promise<T> {
   const { baseUrl, model } = await getAiConfig();
   const maxTokens = opts.maxTokens ?? CHAT_MAX_TOKENS;
+  const timeoutMs = opts.timeoutMs ?? CHAT_TIMEOUT_MS;
   const system = `${opts.system}\n\n${JSON_CONTRACT}`;
 
   let lastRaw = "";
@@ -95,7 +107,7 @@ export async function localJsonCall<T>(opts: LocalJsonOptions<T>): Promise<T> {
             },
           ];
 
-    const raw = await ollamaChat(baseUrl, model, messages, maxTokens);
+    const raw = await ollamaChat(baseUrl, model, messages, maxTokens, timeoutMs);
     lastRaw = raw;
     const parsed = parseLocalAiJson<unknown>(raw);
     if (parsed !== null) {

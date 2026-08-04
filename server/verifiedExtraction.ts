@@ -3,7 +3,9 @@ import { isValidEmail, isValidName, isValidPhone, type EnrichedContact } from ".
 import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationStatus } from "./contactVerification";
 import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
-import { asArray, asString, asValueSource, groundWithSearch, localJsonCall } from "./localAiJson";
+import { providerJsonCall } from "./aiProvider";
+import { asArray, asString, asValueSource, groundWithSearch } from "./localAiJson";
+import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 
 /**
  * How many addresses to verify at once.
@@ -330,6 +332,84 @@ export function verifiedResearchQueries(lead: Lead): string[] {
 export const VERIFIED_SNIPPET_LIMIT = 12;
 
 /**
+ * JSON schema handed to the built-in provider for the extraction call.
+ *
+ * The prompt already describes every field, so this is not documentation — it is
+ * the shape *guarantee* that the local path cannot give us. The local model's
+ * recurring failure mode is returning `people` as a joined string, or dropping a
+ * key entirely when it has no value for it; `additionalProperties: false` plus a
+ * complete `required` list makes both impossible on the built-in path.
+ *
+ * `required` deliberately lists every key rather than only the indispensable ones:
+ * the OpenAI-style strict-schema dialect the built-in gateway uses treats absent
+ * keys as a violation, and callers downstream index into all nine. An empty string
+ * or empty array is a valid, meaningful answer here ("we found nothing"), so
+ * requiring presence costs no accuracy.
+ */
+export const VERIFIED_EXTRACT_SCHEMA = {
+  name: "verified_extract",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "companyDomain",
+      "legalName",
+      "industry",
+      "location",
+      "companySize",
+      "people",
+      "companyEmails",
+      "companyPhones",
+      "summary",
+    ],
+    properties: {
+      companyDomain: { type: "string" },
+      legalName: { type: "string" },
+      industry: { type: "string" },
+      location: { type: "string" },
+      companySize: { type: "string" },
+      people: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "title", "role", "since", "emails", "phones", "linkedinUrl", "source"],
+          properties: {
+            name: { type: "string" },
+            title: { type: "string" },
+            role: { type: "string", enum: ["founder", "current", "both"] },
+            since: { type: "string" },
+            emails: { type: "array", items: { type: "string" } },
+            phones: { type: "array", items: { type: "string" } },
+            linkedinUrl: { type: "string" },
+            source: { type: "string" },
+          },
+        },
+      },
+      companyEmails: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["value", "source"],
+          properties: { value: { type: "string" }, source: { type: "string" } },
+        },
+      },
+      companyPhones: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["value", "source"],
+          properties: { value: { type: "string" }, source: { type: "string" } },
+        },
+      },
+      summary: { type: "string" },
+    },
+  },
+} as const satisfies { name: string; schema: Record<string, unknown> };
+
+/**
  * Runs a focused research pass on leadership history, then verifies every
  * email/phone through the free verification layer. Existing enrichment
  * findings are used as input context so nothing already discovered is lost.
@@ -383,9 +463,17 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
   }
 
   const distillStart = Date.now();
-  const raw = await localJsonCall<RawExtract>({
+  const raw = await providerJsonCall<RawExtract>({
     label: "verifiedExtraction",
     maxTokens: 3000,
+    // Measured at 110-150s on the user's ~7 tok/s box. The default 120s ceiling
+    // was sized for the six short product fields and aborted this mid-generation,
+    // which is what surfaced as "Add & Extract failed".
+    timeoutMs: EXTRACTION_TIMEOUT_MS,
+    // Only the built-in path can enforce this. It costs nothing on the local path
+    // (which ignores it) and removes the single most common local failure —
+    // `people` arriving as a semicolon-joined string instead of an array.
+    schema: VERIFIED_EXTRACT_SCHEMA,
     system: `You distill company research into a verified decision-maker record. Use exactly these keys: "companyDomain", "legalName", "industry", "location", "companySize", "people", "companyEmails", "companyPhones", "summary".
 
 - companyDomain: the company's real official domain (e.g. "acme.co.in"), lowercase, no protocol/www. Empty string if genuinely unknown.

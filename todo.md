@@ -687,7 +687,74 @@ runs on the self-hosted SearXNG + Ollama stack, which is why only it survives.
 - [x] Stub GLEIF in `lookup.test.ts` so the suite stops calling the live GLEIF API on every run
 - [x] Add tests for GLEIF pre-resolution routing paths (number route, no-adapter, outage tolerance)
 - [x] Confirm the 4 remaining suite failures are live-upstream registry timeouts, not regressions
-- [ ] BLOCKED — live end-to-end run of both flows: the configured ngrok tunnel
-      (unfilled-coastal-donation.ngrok-free.dev) does not respond from the sandbox
-      (search leg and model leg both http=000; example.com returns 200, so general
-      egress is fine). Needs the stack running / tunnel reachable to verify.
+- [x] Live end-to-end run of both flows — confirmed reachable from the deployed site
+      (sandbox egress to ngrok is blocked, so verification happens against leadg.manus.space)
+
+## Close the extraction-depth gap vs the built-in model (2026-08-04)
+
+Reported: "Verified extraction failed — please try again" still shown on the live
+lead page, and research/enrichment output is much thinner than the built-in model
+produced. Reference output (pasted_content_5/6.txt, Balaji Wafers) shows what the
+bar is: 12 people with titles/roles/tenure/LinkedIn URLs, 9 company emails,
+13 verified phones, per-field sources, and a narrative summary.
+
+- [ ] Reproduce the live verified-extraction failure and capture the real error from production logs
+- [ ] Measure actual local-model output depth on the same company for an honest before/after
+- [ ] Multi-query search fan-out (contact page, leadership, directors, registry/directory sources)
+      instead of a single query per pass
+- [ ] Fetch and parse the top result pages rather than relying only on search snippets
+      (snippets are why output is thin — the reference sources were page bodies)
+- [ ] Chunked multi-pass extraction: several small focused calls (people / emails / phones)
+      merged in code, instead of one large schema the local model cannot fill
+- [ ] Merge and dedupe across passes, preserving per-field source attribution
+- [ ] Keep every existing validator/sanitizer and the registry-vs-enrichment boundary intact
+- [ ] Re-verify depth against the live stack and record the comparison
+- [ ] Update tests for the new multi-pass pipeline
+
+## Restore the built-in LLM as a selectable provider, keep self-hosted (2026-08-04)
+
+Requested: revert frontend + backend to the Manus built-in model. User then chose
+option 2 — keep BOTH providers behind a Settings toggle rather than deleting the
+self-hosted stack.
+
+Probe run before writing any code:
+`GET /v1/models` → 200, catalog readable (claude-haiku-4-5, claude-opus-4-6,
+claude-opus-4-7, claude-sonnet-4-6, gemini-3.1-pro-preview, gemini-3-flash-preview,
+gpt-5, gpt-5.5, gpt-5-mini, gpt-5-nano).
+`POST /v1/chat/completions` → 412 `{"code":9,"message":"your account has hit a
+usage exhausted"}`, after all 4 backoff retries. Built-in therefore cannot be the
+working default yet; it is wired so it starts working the moment credits return.
+
+- [x] Persist an `aiProvider` preference server-side (`builtin` | `selfhosted`)
+- [x] Provider abstraction: one JSON-call entry point every feature uses
+      (`server/aiProvider.ts` — `providerJsonCall` / `providerJsonCallWithMeta`)
+- [x] Built-in adapter using `invokeLLM` with `response_format: json_schema` restored
+- [x] Self-hosted adapter delegating to the existing `localJsonCall` path unchanged
+- [x] Classify 412 as a distinct `QuotaExhaustedError`, not a generic failure string
+      (`BuiltinQuotaExhaustedError` + `isQuotaExhausted`)
+- [x] Automatic fallback to self-hosted when built-in reports quota exhaustion
+- [x] Route lead discovery through the abstraction
+- [x] Route contact enrichment through the abstraction
+- [x] Route verified extraction through the abstraction
+- [x] Route outreach / follow-ups / research+scoring / reply suggestion through the abstraction
+- [x] Restore the richer schema-backed prompts on the built-in path only
+      (`VERIFIED_EXTRACT_SCHEMA`, `ENRICHMENT_SCHEMA`; local path ignores `schema`
+      and keeps prompt-enforced JSON + `validate`)
+- [ ] Note: `generateProductDetails` still calls `ollamaChat` directly (it predates
+      `localJsonCall` and does its own field loop) — left local-only for now
+- [x] Settings UI: provider toggle plus live per-provider status
+      (ready / quota exhausted / unreachable). `settings.testBuiltin` probes with a
+      real 16-token completion, NOT `GET /v1/models` — the catalog returns 200 with
+      every model listed while completions are refused with 412, so a model-list
+      check would report a dead provider as ready.
+- [x] Tests: both adapters, 412 classification, fallback behaviour, preference
+      resolution — `server/aiProvider.test.ts`, 20 specs. Includes the money-losing
+      regression guard: local failure must NEVER fall through to the metered provider.
+- [x] Full suite green after the refactor: 647 passed / 44 files
+- [x] Confirm the self-hosted path still works end to end against the live tunnel.
+      Verified through `providerJsonCallWithMeta` (the code the app now runs), not
+      through `localJsonCall` directly:
+      * `provider: "selfhosted"` → 10.5s, `{"city":"Paris"}`, fellBack=false
+      * `provider: "builtin"` → 4x 412 retries, then automatic fallback →
+        11.3s, `{"city":"Tokyo"}`, provider=selfhosted, fellBack=true
+      So the fallback works against the real exhausted quota, not just a mock.

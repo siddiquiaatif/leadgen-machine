@@ -22,9 +22,14 @@ import {
   localJsonCall,
 } from "./localAiJson";
 import {
+  CHAT_TIMEOUT_MS,
   DEFAULT_AI_MODEL,
+  EXTRACTION_TIMEOUT_MS,
+  LOCAL_AI_TIMEOUT,
+  LOCAL_AI_UNREACHABLE,
   LocalAiEmptyAnswerError,
   LocalAiError,
+  LocalAiTimeoutError,
   type SearchResult,
 } from "./selfHostedAi";
 import { discoverLeads, discoveryQueries, generateFollowUps, generateReplySuggestion } from "./aiEngine";
@@ -192,6 +197,118 @@ describe("localJsonCall", () => {
       validate: () => ({ ok: true }),
     });
     expect(mockInvokeLLM).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * These pin the fix for the reported "Add & Extract failed" bug.
+ *
+ * The failure was not connectivity: a 3000-token extraction measured at 110-150s
+ * against a hardcoded 120s abort. Two things had to change — the ceiling has to be
+ * per-call, and an abort must not be reported as an unreachable tunnel, because
+ * that diagnosis sends the user to restart a tunnel that was never broken.
+ */
+describe("per-call generation timeout", () => {
+  /**
+   * Stubs fetch as a request that never resolves on its own, so the abort timer is
+   * still armed while we advance the clock. Resolves only when the signal fires,
+   * rejecting the way undici does — which is what drives the real error path.
+   *
+   * Asserting after the call returns would always see `aborted === false`, because
+   * `fetchWithTimeout` clears the timer in its `finally`. That is correct
+   * behaviour, and an earlier version of this test mistook it for a missing
+   * timeout.
+   */
+  function stubHangingFetch() {
+    const seen: { signal: AbortSignal }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_input: unknown, init?: RequestInit) => {
+        const signal = init!.signal as AbortSignal;
+        seen.push({ signal });
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            const err = new Error("This operation was aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }),
+    );
+    return seen;
+  }
+
+  it("arms the product-sized ceiling when a caller does not ask for more", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen = stubHangingFetch();
+      const pending = localJsonCall({
+        label: "test",
+        system: "s",
+        user: "u",
+        validate: () => ({ ok: true }),
+      }).catch((e: unknown) => e);
+
+      await vi.advanceTimersByTimeAsync(CHAT_TIMEOUT_MS - 1);
+      expect(seen[0].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen[0].signal.aborted).toBe(true);
+      expect(await pending).toBeInstanceOf(LocalAiTimeoutError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("honours a raised ceiling, so a slow extraction is not aborted at 120s", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen = stubHangingFetch();
+      const pending = localJsonCall({
+        label: "test",
+        system: "s",
+        user: "u",
+        timeoutMs: EXTRACTION_TIMEOUT_MS,
+        validate: () => ({ ok: true }),
+      }).catch((e: unknown) => e);
+
+      // 150s: the measured worst case for verified extraction, and the exact band
+      // where the old hardcoded ceiling killed a working call.
+      await vi.advanceTimersByTimeAsync(150_000);
+      expect(seen[0].signal.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(EXTRACTION_TIMEOUT_MS);
+      expect(seen[0].signal.aborted).toBe(true);
+      expect(await pending).toBeInstanceOf(LocalAiTimeoutError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports an aborted generation as a timeout, not as an unreachable tunnel", async () => {
+    vi.useFakeTimers();
+    try {
+      stubHangingFetch();
+      const pending = localJsonCall({
+        label: "test",
+        system: "s",
+        user: "u",
+        validate: () => ({ ok: true }),
+      }).catch((e: unknown) => e);
+
+      await vi.advanceTimersByTimeAsync(CHAT_TIMEOUT_MS + 1);
+      const failure = (await pending) as LocalAiTimeoutError;
+
+      expect(failure).toBeInstanceOf(LocalAiTimeoutError);
+      expect(failure.message).toBe(LOCAL_AI_TIMEOUT);
+      expect(failure.timeoutMs).toBe(CHAT_TIMEOUT_MS);
+      // The regression this guards: the old code told the user to restart a tunnel
+      // that was working fine, because an abort and a dead tunnel shared a message.
+      expect(failure.message).not.toContain(LOCAL_AI_UNREACHABLE);
+      // Still a LocalAiError subclass, so existing catch blocks keep working.
+      expect(failure).toBeInstanceOf(LocalAiError);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

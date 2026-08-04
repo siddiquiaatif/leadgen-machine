@@ -8,11 +8,16 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { trpc } from "@/lib/trpc";
 
 /**
- * Settings for the self-hosted AI stack (SearXNG + Ollama behind one tunnel).
+ * Settings for whichever model backend serves the app's AI features.
  *
- * These live in the database rather than in env vars because a free ngrok URL
- * changes every time the tunnel restarts; the user needs to repoint the app
- * without a redeploy.
+ * Two providers are supported and the choice is the user's, because the tradeoff
+ * is a real one rather than a technical detail: the Manus built-in models are fast
+ * and accurate but metered per token, while the self-hosted stack is free but runs
+ * at laptop speed and only works while the tunnel is up.
+ *
+ * The tunnel URL and model live in the database rather than in env vars because a
+ * free ngrok URL changes every time the tunnel restarts; the user needs to repoint
+ * the app without a redeploy.
  */
 export default function SettingsPage() {
   const utils = trpc.useUtils();
@@ -50,6 +55,29 @@ export default function SettingsPage() {
   });
   const report = test.data;
 
+  const setProvider = trpc.leadgen.settings.setAiProvider.useMutation({
+    onSuccess: ({ provider }) => {
+      utils.leadgen.settings.getAiConfig.invalidate();
+      toast.success(
+        provider === "builtin"
+          ? "AI provider set to the Manus built-in model"
+          : "AI provider set to your self-hosted model",
+      );
+    },
+    onError: err => toast.error(err.message),
+  });
+
+  const testBuiltin = trpc.leadgen.settings.testBuiltin.useMutation({
+    onSuccess: result => {
+      if (result.status === "ready") toast.success("Built-in model responded");
+      else toast.error(result.message);
+    },
+    onError: err => toast.error(err.message),
+  });
+  const builtinReport = testBuiltin.data;
+
+  const provider = data?.provider;
+
   const defaults = data?.defaults;
   const dirty = hydrated && (baseUrl !== (data?.baseUrl ?? "") || model !== (data?.model ?? ""));
 
@@ -58,18 +86,119 @@ export default function SettingsPage() {
       <div>
         <h1 className="swiss-heading text-2xl sm:text-3xl">Settings</h1>
         <p className="text-muted-foreground text-sm mt-2 leading-relaxed">
-          Leadline generates product details using your own machine — SearXNG for web
-          search and Ollama for the language model, both reached through a single
-          tunnel. Nothing is sent to a paid AI provider, so the tunnel must be running
-          for generation to work.
+          Leadline's AI features can run on the Manus built-in models or on your own
+          machine (SearXNG for web search, Ollama for the language model, both reached
+          through one tunnel). Web search always runs on your machine; only the language
+          model changes with the setting below.
         </p>
       </div>
 
       <Card>
         <CardHeader>
+          <CardTitle className="swiss-heading text-lg">AI provider</CardTitle>
+          <CardDescription>
+            Which language model runs discovery, research, enrichment, extraction and
+            outreach copy.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {isLoading ? (
+            <Skeleton className="h-24 w-full" />
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {
+                      key: "builtin" as const,
+                      title: "Manus built-in",
+                      body: "Fast and accurate, and the only path that can enforce a JSON schema. Charged per token against your Manus credits — on the dev preview as well as the live site.",
+                    },
+                    {
+                      key: "selfhosted" as const,
+                      title: "Self-hosted",
+                      body: "Free to run and unlimited, but roughly 7 tokens/second on a laptop GPU, so extraction takes minutes rather than seconds. Needs your tunnel running.",
+                    },
+                  ]
+                ).map(option => {
+                  const active = provider === option.key;
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      onClick={() => setProvider.mutate({ provider: option.key })}
+                      disabled={setProvider.isPending || active}
+                      aria-pressed={active}
+                      className={`text-left border p-3 space-y-1 transition-colors duration-150 ${
+                        active
+                          ? "border-primary bg-accent text-accent-foreground"
+                          : "border-border hover:bg-muted"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-label text-[11px]">{option.title}</span>
+                        {active ? (
+                          <span className="font-mono-label text-[10px] text-primary">ACTIVE</span>
+                        ) : null}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        {option.body}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-3">
+                <Button
+                  variant="outline"
+                  onClick={() => testBuiltin.mutate()}
+                  disabled={testBuiltin.isPending}
+                  className="font-mono-label text-xs"
+                >
+                  {testBuiltin.isPending ? "Checking…" : "Check built-in credits"}
+                </Button>
+                <span className="font-mono-label text-[10px] text-muted-foreground">
+                  Default model: {defaults?.builtinModel}
+                </span>
+              </div>
+
+              {builtinReport ? (
+                <div
+                  className={`border p-3 text-[11px] leading-relaxed ${
+                    builtinReport.status === "ready"
+                      ? "border-border text-muted-foreground"
+                      : "border-primary text-foreground"
+                  }`}
+                >
+                  <span className="font-mono-label text-[10px] block mb-1">
+                    {builtinReport.status === "ready"
+                      ? "READY"
+                      : builtinReport.status === "quota_exhausted"
+                        ? "NO CREDITS"
+                        : "ERROR"}
+                  </span>
+                  {builtinReport.message}
+                </div>
+              ) : null}
+
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                If the built-in provider runs out of credits mid-run, Leadline falls back
+                to your self-hosted model for that call rather than failing the action.
+                The reverse never happens — a local model being offline will not silently
+                start spending credits.
+              </p>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle className="swiss-heading text-lg">Self-hosted AI stack</CardTitle>
           <CardDescription>
-            Update these if your tunnel URL changes or you pull a different model.
+            Update these if your tunnel URL changes or you pull a different model. Search
+            uses this tunnel regardless of which provider is selected.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -215,8 +344,9 @@ export default function SettingsPage() {
             the domain exists but no agent is connected to it.
           </p>
           <p>
-            Generation is never silently handed to a paid provider — if your machine is
-            offline, the action fails and tells you so.
+            When the self-hosted provider is selected, generation is never silently handed
+            to the metered built-in model — if your machine is offline, the action fails and
+            tells you so.
           </p>
         </CardContent>
       </Card>

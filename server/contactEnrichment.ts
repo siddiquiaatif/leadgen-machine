@@ -1,11 +1,12 @@
 import type { Lead } from "../drizzle/schema";
+import { providerJsonCall } from "./aiProvider";
 import {
   asArray,
   asString,
   asValueSource,
   groundWithSearch,
-  localJsonCall,
 } from "./localAiJson";
+import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 
 /* ---------- Validation: reject masked/partial/junk contact data ---------- */
 
@@ -166,6 +167,62 @@ export function contactResearchQueries(lead: Lead): string[] {
  */
 export const ENRICHMENT_SNIPPET_LIMIT = 12;
 
+/**
+ * Schema for the built-in provider's enrichment call.
+ *
+ * Worth having even though `sanitizeEnrichment` already rejects bad values: the
+ * validator can only filter items it can see, and the local model's habit of
+ * returning `"emails": "info@acme.com, sales@acme.com"` as one string means the
+ * second address is lost before any filtering happens. A schema makes that shape
+ * impossible on the built-in path.
+ *
+ * The per-item `{value, source}` pairing is required rather than optional because
+ * an unattributed contact is not useful here — the whole point of the source field
+ * is that the user can check where a number came from.
+ */
+export const ENRICHMENT_SCHEMA = {
+  name: "contact_enrichment",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["emails", "phones", "management", "summary"],
+    properties: {
+      emails: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["value", "source"],
+          properties: { value: { type: "string" }, source: { type: "string" } },
+        },
+      },
+      phones: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["value", "source"],
+          properties: { value: { type: "string" }, source: { type: "string" } },
+        },
+      },
+      management: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "title", "source"],
+          properties: {
+            name: { type: "string" },
+            title: { type: "string" },
+            source: { type: "string" },
+          },
+        },
+      },
+      summary: { type: "string" },
+    },
+  },
+} as const satisfies { name: string; schema: Record<string, unknown> };
+
 function leadIdentity(lead: Lead): string {
   return [
     `Company: ${lead.companyName}`,
@@ -206,9 +263,15 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
     return sanitizeEnrichment({ emails: [], phones: [], management: [], summary: "" }, false);
   }
 
-  const raw = await localJsonCall<RawEnrichment>({
+  const raw = await providerJsonCall<RawEnrichment>({
     label: "contactEnrichment",
     maxTokens: 2500,
+    // Same class of call as verified extraction — many keys, many snippets — so it
+    // gets the same raised ceiling rather than the product-details default.
+    timeoutMs: EXTRACTION_TIMEOUT_MS,
+    // Enforced on the built-in path only; the local path ignores it and relies on
+    // `validate` below, exactly as before.
+    schema: ENRICHMENT_SCHEMA,
     system: `You are a contact data extraction engine. Extract contact details for the target company from the web search results provided. Use these keys:
 - "emails": array of {"value","source"} — every COMPLETE email address that literally appears in the search results, copied character for character, including role addresses (info@, sales@, support@, hr@, accounts@) and person addresses. "source" is the URL or site name it came from.
 - "phones": array of {"value","source"} — every COMPLETE phone number that literally appears, with country code when shown.

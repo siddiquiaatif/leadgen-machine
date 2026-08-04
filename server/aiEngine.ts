@@ -1,13 +1,14 @@
 import type { Lead, Product } from "../drizzle/schema";
+import { providerJsonCall } from "./aiProvider";
 import {
   asArray,
   asInt,
   asString,
   citeSources,
   groundWithSearch,
-  localJsonCall,
 } from "./localAiJson";
 import {
+  EXTRACTION_TIMEOUT_MS,
   LocalAiEmptyAnswerError,
   formatSearchResults,
   getAiConfig,
@@ -203,9 +204,12 @@ export async function discoverLeads(product: Product, query: string, count: numb
     return [];
   }
 
-  const parsed = await localJsonCall<{ leads: DiscoveredLead[] }>({
+  const parsed = await providerJsonCall<{ leads: DiscoveredLead[] }>({
     label: "discoverLeads",
     maxTokens: 3000,
+    // Same 3000-token budget as verified extraction, so the same measured overrun
+    // applies: the default 120s ceiling would abort a working call mid-generation.
+    timeoutMs: EXTRACTION_TIMEOUT_MS,
     system: `You are a B2B lead discovery engine. From the web search results provided, extract companies that match the ideal customer profile. Return {"leads": [...]} where each lead has exactly these string keys: "companyName", "contactName", "jobTitle", "email", "phone", "linkedinUrl", "website", "industry", "companySize", "location", "sourceDetail".
 
 STRICT RULES:
@@ -292,7 +296,7 @@ export async function researchAndScoreLead(product: Product, lead: Lead): Promis
     evidence = "";
   }
 
-  const result = await localJsonCall<ResearchResult>({
+  const result = await providerJsonCall<ResearchResult>({
     label: "researchAndScoreLead",
     maxTokens: 2000,
     system: `You are an AI lead research and scoring engine. Analyze the lead against the product's ideal customer profile. Return these keys:
@@ -359,7 +363,7 @@ export async function generateOutreach(product: Product, lead: Lead): Promise<Ou
 
   // Pure generation — no grounding needed, since the research fields already on
   // the lead are the evidence. Only the transport changes here.
-  return await localJsonCall<OutreachResult>({
+  return await providerJsonCall<OutreachResult>({
     label: "generateOutreach",
     maxTokens: 2000,
     system: `You are an AI outreach copywriter. Write personalized cold outreach for the lead below, grounded in their research data and the product's value proposition. Return keys "email" (object with "subject" and "body"), "linkedin" (object with "body"), and "sms" (object with "body"). Rules:
@@ -400,7 +404,7 @@ export interface FollowUpResult {
 }
 
 export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
-  return await localJsonCall<FollowUpResult>({
+  return await providerJsonCall<FollowUpResult>({
     label: "generateFollowUps",
     maxTokens: 1800,
     system: `You are an AI follow-up sequence writer. Given the first outreach message, write two follow-up emails. Return {"steps": [{"dayLabel","subject","body"}, {"dayLabel","subject","body"}]}:
@@ -474,7 +478,7 @@ export async function generateReplySuggestion(product: Product, lead: Lead, repl
     lead.painPoints ? `Pain points: ${lead.painPoints}` : "",
   ].filter(Boolean).join("\n");
 
-  return await localJsonCall<ReplySuggestion>({
+  return await providerJsonCall<ReplySuggestion>({
     label: "generateReplySuggestion",
     maxTokens: 1500,
     system: `You are an AI sales assistant. A B2B lead has replied to our outreach. Analyze their reply and draft the ideal next response. Return exactly two keys, "sentiment" and "suggestedResponse".

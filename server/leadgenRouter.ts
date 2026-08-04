@@ -11,6 +11,15 @@ import { bulkActionsRouter } from "./bulkActionsRouter";
 import { enrichLeadContacts, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 import { extractVerifiedInfo, type VerifiedExtract } from "./verifiedExtraction";
 import {
+  AI_PROVIDER_SETTING,
+  BUILTIN_QUOTA_EXHAUSTED,
+  BuiltinQuotaExhaustedError,
+  DEFAULT_AI_PROVIDER,
+  DEFAULT_BUILTIN_MODEL,
+  builtinJsonCall,
+  getAiProvider,
+} from "./aiProvider";
+import {
   AI_BASE_URL_SETTING,
   AI_MODEL_SETTING,
   DEFAULT_AI_BASE_URL,
@@ -738,7 +747,67 @@ export const leadgenRouter = router({
   settings: router({
     getAiConfig: protectedProcedure.query(async () => {
       const config = await getAiConfig();
-      return { ...config, defaults: { baseUrl: DEFAULT_AI_BASE_URL, model: DEFAULT_AI_MODEL } };
+      const provider = await getAiProvider();
+      return {
+        ...config,
+        provider,
+        defaults: {
+          baseUrl: DEFAULT_AI_BASE_URL,
+          model: DEFAULT_AI_MODEL,
+          provider: DEFAULT_AI_PROVIDER,
+          builtinModel: DEFAULT_BUILTIN_MODEL,
+        },
+      };
+    }),
+    /**
+     * Persists which backend serves AI calls.
+     *
+     * Separate from `setAiConfig` on purpose: the tunnel URL/model fields only
+     * matter to the self-hosted path, and bundling them would force the UI to
+     * re-submit a tunnel URL just to switch to the built-in provider.
+     */
+    setAiProvider: protectedProcedure
+      .input(z.object({ provider: z.enum(["builtin", "selfhosted"]) }))
+      .mutation(async ({ ctx, input }) => {
+        await db.setSetting(AI_PROVIDER_SETTING, input.provider);
+        await db.logActivity({
+          userId: ctx.user.id,
+          type: "ai_settings_updated",
+          detail: `AI provider switched to ${input.provider === "builtin" ? "Manus built-in model" : "self-hosted model"}`,
+        });
+        return { provider: input.provider };
+      }),
+    /**
+     * Probes the built-in provider with the smallest possible real completion.
+     *
+     * A real completion rather than a model-list call, because those two questions
+     * have different answers: `GET /v1/models` returns 200 with a full catalog even
+     * when every `POST /v1/chat/completions` is refused with 412. Listing models
+     * would therefore report "ready" for a provider that cannot answer anything.
+     *
+     * Never throws: an exhausted quota is the result being reported, not an error
+     * in reporting it.
+     */
+    testBuiltin: protectedProcedure.mutation(async () => {
+      try {
+        await builtinJsonCall<{ ok: boolean }>({
+          label: "builtinProbe",
+          maxTokens: 16,
+          system: `Reply with {"ok": true}.`,
+          user: "ping",
+          validate: parsed =>
+            parsed && typeof parsed === "object" ? { ok: true } : null,
+        });
+        return { status: "ready" as const, message: "Built-in model responded normally." };
+      } catch (err) {
+        if (err instanceof BuiltinQuotaExhaustedError) {
+          return { status: "quota_exhausted" as const, message: BUILTIN_QUOTA_EXHAUSTED };
+        }
+        return {
+          status: "error" as const,
+          message: err instanceof Error ? err.message : "Built-in model call failed.",
+        };
+      }
     }),
     setAiConfig: protectedProcedure
       .input(z.object({
