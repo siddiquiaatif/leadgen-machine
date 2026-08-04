@@ -56,9 +56,12 @@ const JURISDICTIONS = [
   { value: "NO", label: "Norway — Brønnøysund" },
   { value: "FI", label: "Finland — PRH" },
   { value: "CZ", label: "Czech Republic — ARES" },
+  { value: "AU", label: "Australia — ABR" },
+  { value: "NZ", label: "New Zealand — NZBN" },
+  { value: "JP", label: "Japan — NTA 法人番号" },
 ] as const;
 
-type Jur = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ";
+type Jur = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ" | "AU" | "NZ" | "JP";
 
 /**
  * The licence verdict for one record.

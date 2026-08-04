@@ -1014,3 +1014,12 @@ Day 1 as sent and schedules the rest — so the burst risk lives in the cron onl
 - [x] Phase 5 — BRAIN-NOTES.md: schema divergences, honesty statement locations, deferred ideas, git diff --stat proof
 - [x] Phase 6 — acceptance: tsc clean, tests green with no existing test edited, zero mutations, theme flip, reduced motion, empty-DB state
 - [x] Fix the denominator mismatch the empty-DB acceptance case exposed: scope `getBrainOutreachCounts` to the selected product by joining through `leads`
+
+Reachability bug caught in review, immediately after the adapters were checkpointed:
+the three registers were unreachable from the UI. `CompanyLookupPage` hard-coded the
+original six jurisdictions in `JURISDICTIONS`, and `registryRouter`'s zod enum did the
+same, so the API would have rejected AU/JP/NZ as unknown countries even once a key
+existed. Both are fixed; the router enum is now DERIVED from `Object.keys(ADAPTERS)`
+so registering an adapter is sufficient and this class of drift cannot recur. Accepting
+a jurisdiction is deliberately not a claim it can answer — an ungated-but-keyless
+register reports itself unavailable, which is a more honest error than "unknown country".

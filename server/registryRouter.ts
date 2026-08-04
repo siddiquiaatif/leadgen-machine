@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { protectedProcedure, router } from "./_core/trpc";
-import { registryAvailability } from "./registry";
+import { ADAPTERS, registryAvailability } from "./registry";
+import type { Jurisdiction } from "./registry/types";
 import { lookupCompany, lookupByRegistryNumber } from "./registry/lookup";
 import {
   REGISTRY_PROVENANCE,
@@ -10,7 +11,19 @@ import {
   totalEntityCount,
 } from "./registry/provenance";
 
-const jurisdictionEnum = z.enum(["IN", "GB", "FR", "NO", "FI", "CZ"]);
+/**
+ * Which jurisdictions the API will accept.
+ *
+ * Hand-maintained lists drifted once already: three adapters shipped and were
+ * unreachable because this enum still named six countries. It is therefore
+ * derived from the adapter registry, so adding an adapter is enough.
+ *
+ * Accepting a jurisdiction is NOT a claim that it can answer — an adapter
+ * missing its credential is reported as unavailable by `availability`, which
+ * is a better error than zod rejecting the input as an unknown country.
+ */
+const SUPPORTED_JURISDICTIONS = Object.keys(ADAPTERS) as [Jurisdiction, ...Jurisdiction[]];
+const jurisdictionEnum = z.enum(SUPPORTED_JURISDICTIONS);
 
 /**
  * Official-register lookups.
