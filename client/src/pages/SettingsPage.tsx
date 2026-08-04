@@ -302,7 +302,7 @@ export default function SettingsPage() {
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-3)" }}>
                   Search is called at{" "}
                   <code className="code-t">/search/search</code> and the model at{" "}
-                  <code className="code-t">/ollama/v1/chat/completions</code> under this
+                  <code className="code-t">/ollama/api/chat</code> under this
                   URL. Leave empty to use the default ({defaults?.baseUrl}).
                 </p>
               </div>

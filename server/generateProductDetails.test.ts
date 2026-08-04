@@ -1,8 +1,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
+const { getSetting } = vi.hoisted(() => ({ getSetting: vi.fn() }));
+
 vi.mock("./db", () => ({
   logActivity: vi.fn().mockResolvedValue(undefined),
-  getSetting: vi.fn().mockResolvedValue(undefined),
+  getSetting,
   setSetting: vi.fn().mockResolvedValue(undefined),
 }));
 // Guards the "no paid fallback" requirement: the built-in LLM module is mocked
@@ -11,6 +13,7 @@ vi.mock("./_core/llm", () => ({ invokeLLM: vi.fn() }));
 
 import { invokeLLM } from "./_core/llm";
 import { generateProductDetails, productResearchQueries } from "./aiEngine";
+import { AI_PROVIDER_SETTING } from "./aiProvider";
 import {
   CHAT_TIMEOUT_MS,
   DEFAULT_AI_BASE_URL,
@@ -24,6 +27,13 @@ import {
 } from "./selfHostedAi";
 
 const mockInvokeLLM = vi.mocked(invokeLLM);
+
+/** Drives the persisted provider preference the way `getAiProvider` reads it. */
+function selectProvider(provider: "builtin" | "selfhosted") {
+  getSetting.mockImplementation(async (key: string) =>
+    key === AI_PROVIDER_SETTING ? { settingValue: provider } : undefined,
+  );
+}
 
 const FIELDS = JSON.stringify({
   description: "RydLoad is a logistics platform connecting shippers with verified drivers.",
@@ -83,6 +93,8 @@ function happyPath(chatContent = FIELDS) {
 describe("generateProductDetails on the self-hosted stack", () => {
   beforeEach(() => {
     mockInvokeLLM.mockReset();
+    getSetting.mockReset();
+    getSetting.mockResolvedValue(undefined);
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -404,5 +416,70 @@ describe("empty-content failures on the native route", () => {
 
   it("keeps the chat ceiling at the shared constant so one place governs it", () => {
     expect(CHAT_TIMEOUT_MS).toBe(120_000);
+  });
+});
+
+/**
+ * Product details used to call `ollamaChat` directly, which meant it silently
+ * ignored the Settings provider toggle every other feature obeys. It now goes
+ * through `providerJsonCall`, so these pin the two properties that matters: the
+ * selected provider is the one that runs, and a LOCAL failure must never spend
+ * money on the metered provider.
+ */
+describe("provider selection", () => {
+  beforeEach(() => {
+    mockInvokeLLM.mockReset();
+    getSetting.mockReset();
+    getSetting.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the built-in model when Settings selects it, still grounding on the user's own search", async () => {
+    selectProvider("builtin");
+    const calls = happyPath();
+    mockInvokeLLM.mockResolvedValue({
+      choices: [{ message: { content: FIELDS } }],
+    } as unknown as Awaited<ReturnType<typeof invokeLLM>>);
+
+    const result = await generateProductDetails("RydLoad");
+    expect(result.description).toContain("logistics platform");
+
+    // Grounding is always the user's own SearXNG; only the extraction call moves.
+    expect(calls.some(c => c.url.includes("/search/search"))).toBe(true);
+    expect(calls.some(c => c.url.includes("/ollama/"))).toBe(false);
+    expect(mockInvokeLLM).toHaveBeenCalledTimes(1);
+
+    // The built-in path gets a real shape guarantee, which the local path cannot offer.
+    const sent = mockInvokeLLM.mock.calls[0][0] as {
+      responseFormat?: { type: string; json_schema?: { name: string } };
+    };
+    expect(sent.responseFormat?.type).toBe("json_schema");
+    expect(sent.responseFormat?.json_schema?.name).toBe("product_fields");
+  });
+
+  it("falls back to the local stack when built-in credits are exhausted", async () => {
+    selectProvider("builtin");
+    const calls = happyPath();
+    // The exact 412 body the proxy returns on an exhausted account.
+    mockInvokeLLM.mockRejectedValue(
+      new Error('412 {"code":9,"message":"your account has hit a usage exhausted"}'),
+    );
+
+    const result = await generateProductDetails("RydLoad");
+    expect(result.description).toContain("logistics platform");
+    expect(calls.some(c => c.url.includes("/ollama/"))).toBe(true);
+  });
+
+  it("never escalates a local failure to the metered provider", async () => {
+    // The money-losing direction. Local is selected and local fails; that must
+    // surface as a local error, not quietly become a paid call.
+    selectProvider("selfhosted");
+    stubFetch(async () => {
+      throw new Error("getaddrinfo ENOTFOUND unfilled-coastal-donation.ngrok-free.dev");
+    });
+    await expect(generateProductDetails("RydLoad")).rejects.toThrow(LOCAL_AI_UNREACHABLE);
+    expect(mockInvokeLLM).not.toHaveBeenCalled();
   });
 });

@@ -10,12 +10,8 @@ import {
 import {
   EXTRACTION_TIMEOUT_MS,
   LocalAiEmptyAnswerError,
-  formatSearchResults,
   getAiConfig,
   ollamaChat,
-  parseLocalAiJson,
-  runSearchQueries,
-  selectSnippets,
   stripThinkBlock,
 } from "./selfHostedAi";
 
@@ -90,34 +86,47 @@ const PRODUCT_FIELDS = [
 type ProductFields = Record<(typeof PRODUCT_FIELDS)[number], string>;
 
 /**
- * Generates product description + ICP fields using the user's self-hosted stack
- * (SearXNG for grounding, local Ollama model for extraction).
+ * Shape guarantee for the built-in path. The local path ignores this and relies
+ * on the prompt plus `validate` instead, exactly like every other feature.
+ */
+const PRODUCT_FIELDS_SCHEMA = {
+  name: "product_fields",
+  schema: {
+    type: "object",
+    properties: Object.fromEntries(PRODUCT_FIELDS.map(k => [k, { type: "string" }])),
+    required: [...PRODUCT_FIELDS],
+    additionalProperties: false,
+  } as Record<string, unknown>,
+};
+
+/**
+ * Generates product description + ICP fields, grounded in SearXNG results.
  *
- * Deliberately has no built-in-LLM fallback. The user's requirement is that a
- * down tunnel is visible immediately rather than being papered over by metered
- * inference, so every failure — search wipeout, chat timeout, non-200, or a reply
- * that is not JSON — surfaces the same actionable message.
+ * Grounding is always the user's own SearXNG; only the extraction call honours the
+ * provider preference, via `providerJsonCall`. That keeps one rule for every
+ * feature: whichever provider Settings selects is the one that runs, and a local
+ * failure NEVER escalates to metered inference — only built-in quota exhaustion
+ * moves the other way.
  */
 export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
-  const { baseUrl, model } = await getAiConfig();
-
   // Step 1: grounding. SearXNG returns link + snippet only; there is no scraper,
   // so the snippets plus the user's own hints are the whole evidence base.
-  const results = await runSearchQueries(baseUrl, productResearchQueries(productName));
-  const foundOnWeb = results.length > 0;
   // Only the best 6 go to the model (own-domain hits first). Three queries could
   // yield 15 snippets, and on a ~7 tok/s box every extra snippet is paid for
   // twice: once in prompt-eval time and again in a longer answer.
-  const chosen = selectSnippets(results, productName);
-  const snippets = formatSearchResults(chosen);
+  const { snippets, chosen, all, foundOnWeb } = await groundWithSearch(
+    productResearchQueries(productName),
+    productName,
+  );
 
-  // Step 2: extraction by the local model. Reasoning is disabled at the engine
-  // level via the native route (`think: false`), so no `/no_think` prefix is
-  // needed here — that hint was measurably ignored anyway.
-  const raw = await ollamaChat(baseUrl, model, [
-    {
-      role: "system",
-      content: `You are a B2B go-to-market strategist. Using ONLY the web search results provided, produce concise fields for a lead-generation tool.
+  // Step 2: extraction. On the local route reasoning is disabled at the engine
+  // level (`think: false`), so no `/no_think` prompt prefix is needed — that hint
+  // was measurably ignored anyway.
+  const fields = await providerJsonCall<ProductFields>({
+    label: "generateProductDetails",
+    maxTokens: 2000,
+    schema: PRODUCT_FIELDS_SCHEMA,
+    system: `You are a B2B go-to-market strategist. Using ONLY the web search results provided, produce concise fields for a lead-generation tool.
 
 Return ONLY a JSON object — no prose, no markdown fences, no explanation — with exactly these six string keys:
 - "description": 2-3 sentences describing what the product does, taken from the search results.
@@ -132,44 +141,24 @@ GROUNDING RULES — these override everything else:
 2. If the search results do not support a field, return that field as an empty string "". An empty field is correct; a guess is not.
 3. Never invent company names, customer names, product names, numbers, prices, statistics, dates or URLs. If a number is not in the results, omit it.
 4. Do not describe a different product that merely has a similar name.`,
-    },
-    {
-      role: "user",
-      content: `PRODUCT NAME: ${productName}
+    user: `PRODUCT NAME: ${productName}
 ${hints ? `USER CONTEXT: ${hints}\n` : ""}
 WEB SEARCH RESULTS:
 ${snippets || "(no search results were found for this product)"}`,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
+      const out = {} as ProductFields;
+      for (const key of PRODUCT_FIELDS) out[key] = asString(rec[key], 4000);
+      // All six empty is a failed answer, not a product with nothing to say. Returning
+      // null here spends the one repair retry rather than saving blank fields.
+      return PRODUCT_FIELDS.some(key => out[key].length > 0) ? out : null;
     },
-  ]);
-
-  const parsed = parseLocalAiJson<Partial<ProductFields>>(raw);
-  if (!parsed || typeof parsed !== "object") {
-    // The model answered; it just answered badly. Using LocalAiError here would
-    // tell the user their tunnel is down and send them to restart a healthy
-    // stack, so this is a retry-worthy content failure instead.
-    throw new LocalAiEmptyAnswerError(
-      `local model reply was not parseable JSON (${raw.length} chars)`,
-    );
-  }
-
-  const fields = {} as ProductFields;
-  for (const key of PRODUCT_FIELDS) {
-    const value = parsed[key];
-    fields[key] = typeof value === "string" ? value.trim() : "";
-  }
-  if (PRODUCT_FIELDS.every(key => fields[key].length === 0)) {
-    throw new LocalAiEmptyAnswerError("local model returned no usable product fields");
-  }
+  });
 
   // Cite what the model actually saw, not everything search returned — otherwise
   // the summary implies grounding in sources that never reached the prompt.
-  const researchSummary = chosen.length
-    ? `Grounded in ${chosen.length} web result${chosen.length === 1 ? "" : "s"} via self-hosted search${
-        results.length > chosen.length ? ` (top ${chosen.length} of ${results.length})` : ""
-      }:\n${chosen.map(r => `- ${r.title || r.url} (${r.url})`).join("\n")}`
-    : "";
-
-  return { ...fields, researchSummary, foundOnWeb };
+  return { ...fields, researchSummary: citeSources(chosen, all), foundOnWeb };
 }
 
 /**

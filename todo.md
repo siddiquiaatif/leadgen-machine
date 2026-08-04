@@ -722,18 +722,24 @@ bar is: 12 people with titles/roles/tenure/LinkedIn URLs, 9 company emails,
       partly ignored regardless of timeout: `people` came back as a semicolon-joined
       string in 2 of 3 probes, `companyDomain` returned a category ("Food Products")
       in 2 of 3. Argues for FEWER fields per call, not more rules per field.
-- [ ] Add a page-body fetch layer (no scraper exists today — selfHostedAi stops at snippets)
-- [ ] Split extraction into focused passes (people / contacts / profile) sized to the box
-- [ ] Multi-query search fan-out (contact page, leadership, directors, registry/directory sources)
-      instead of a single query per pass
-- [ ] Fetch and parse the top result pages rather than relying only on search snippets
-      (snippets are why output is thin — the reference sources were page bodies)
-- [ ] Chunked multi-pass extraction: several small focused calls (people / emails / phones)
-      merged in code, instead of one large schema the local model cannot fill
-- [ ] Merge and dedupe across passes, preserving per-field source attribution
-- [ ] Keep every existing validator/sanitizer and the registry-vs-enrichment boundary intact
-- [ ] Re-verify depth against the live stack and record the comparison
-- [ ] Update tests for the new multi-pass pipeline
+This checklist was the plan; the work landed under "Extraction depth: page-body grounding +
+multi-pass split" below. Items are closed here with a pointer rather than restated, so there is one
+source of truth for each.
+
+- [x] Page-body fetch layer — `fetchPageText` / `fetchTopPages` / `formatPageBodies` in
+      `server/selfHostedAi.ts`, reached via `groundWithPages()` in `server/localAiJson.ts`.
+- [x] Split extraction into focused passes sized to the box — two sequential passes
+      (people, then profile + company channels) replacing the single 9-field call.
+- [x] Multi-query search fan-out per pass, rather than one query.
+- [x] Fetch and parse top result pages instead of relying on snippets. This was the actual root
+      cause: snippets carried 1,853 chars with zero emails and zero phones, while relevance-windowed
+      page bodies carried 8,963 chars with 3 emails, 12 phones and 9 director names.
+- [x] Merge and dedupe across passes with per-field source attribution preserved.
+- [x] Every existing validator/sanitizer and the registry-vs-enrichment boundary left intact, plus a
+      new DIN/CIN guard after a phone-shaped regex matched Director Identification Numbers.
+- [x] Tests for the multi-pass pipeline — see `localAiJson.test.ts` and `verifiedExtraction` specs.
+- [ ] BLOCKED: re-verify depth against the live stack and record the before/after comparison. The
+      input half is measured; the generation half needs the tunnel up (currently 404).
 
 ## Restore the built-in LLM as a selectable provider, keep self-hosted (2026-08-04)
 
@@ -764,8 +770,18 @@ working default yet; it is wired so it starts working the moment credits return.
 - [x] Restore the richer schema-backed prompts on the built-in path only
       (`VERIFIED_EXTRACT_SCHEMA`, `ENRICHMENT_SCHEMA`; local path ignores `schema`
       and keeps prompt-enforced JSON + `validate`)
-- [ ] Note: `generateProductDetails` still calls `ollamaChat` directly (it predates
-      `localJsonCall` and does its own field loop) — left local-only for now
+- [x] `generateProductDetails` moved off its direct `ollamaChat` call onto
+      `providerJsonCall` + `groundWithSearch` + `citeSources`, so it now obeys the Settings
+      provider toggle like every other feature and gains the single repair retry it never had.
+      Grounding stays on the user's own SearXNG regardless of provider; the built-in path gets a
+      `product_fields` JSON schema while the local path keeps prompt-enforced JSON plus `validate`.
+      Three new specs cover it: built-in selected (schema sent, no Ollama call), quota fallback to
+      local, and the money-losing direction — a local failure must never reach the metered provider.
+      Suite now 905 tests / 54 files.
+- [x] Fixed stale Settings help text that told the user the model was called at
+      `/ollama/v1/chat/completions`. The engine moved to the native `/ollama/api/chat` route
+      (needed for `think: false`), so the old copy would have sent anyone debugging their tunnel
+      to probe a route the app no longer uses.
 - [x] Settings UI: provider toggle plus live per-provider status
       (ready / quota exhausted / unreachable). `settings.testBuiltin` probes with a
       real 16-token completion, NOT `GET /v1/models` — the catalog returns 200 with
