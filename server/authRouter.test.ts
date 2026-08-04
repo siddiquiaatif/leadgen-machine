@@ -349,7 +349,7 @@ describe("email verification", () => {
     const token = await registerAndGetToken();
     const res = await call(`/api/auth/verify?token=${token}`);
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe("/dashboard?verified=1");
+    expect(res.headers.get("location")).toBe("/?verified=1");
     expect(cookieFrom(res, "leadline_session")).toBeTruthy();
     expect(state.users[0].emailVerified).toBe(1);
   });
@@ -693,7 +693,7 @@ describe("google sign-in", () => {
       "leadline_oauth_state=nonce1"
     );
     expect(res.status).toBe(302);
-    expect(res.location).toBe("/dashboard");
+    expect(res.location).toBe("/");
     expect(res.setCookie.join(";")).toContain("leadline_session=");
 
     expect(state.users).toHaveLength(1);
@@ -732,7 +732,7 @@ describe("google sign-in", () => {
       "/api/auth/callback/google?code=abc&state=n1",
       "leadline_oauth_state=n1"
     );
-    expect(res.location).toBe("/dashboard");
+    expect(res.location).toBe("/");
     expect(state.users).toHaveLength(1); // no second account created
     expect(state.accounts[0].userId).toBe(42);
     // The existing password still works; linking Google does not remove it.

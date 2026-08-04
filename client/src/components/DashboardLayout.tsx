@@ -120,13 +120,35 @@ export default function DashboardLayout({
                 researches and scores them, writes personalized outreach, runs follow-up
                 sequences, and books meetings.
               </p>
-              <Button
+              {/*
+                Two doors, deliberately ranked. Email/Google is the route for
+                ordinary users; the Manus workspace login stays available as a
+                secondary link because the owner's existing session depends on it.
+              */}
+              <div className="flex flex-wrap items-center gap-4">
+                <Button
+                  asChild
+                  size="lg"
+                  className="text-[11px] uppercase tracking-[0.2em] font-bold h-12 px-10"
+                >
+                  <a href="/signin">Sign in to start</a>
+                </Button>
+                <a
+                  href="/register"
+                  className="text-[11px] uppercase tracking-[0.18em] font-bold underline"
+                  style={{ color: "var(--text-2)" }}
+                >
+                  Create an account
+                </a>
+              </div>
+              <button
+                type="button"
                 onClick={() => startLogin()}
-                size="lg"
-                className="text-[11px] uppercase tracking-[0.2em] font-bold h-12 px-10"
+                className="mt-6 block text-[10px] uppercase tracking-[0.16em] underline"
+                style={{ color: "var(--text-3)" }}
               >
-                Sign in to start
-              </Button>
+                Sign in with a Manus workspace account
+              </button>
             </div>
           </div>
         </div>

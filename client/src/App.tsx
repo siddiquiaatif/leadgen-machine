@@ -19,8 +19,31 @@ import TemplatesPage from "./pages/TemplatesPage";
 import ImportHistoryPage from "./pages/ImportHistoryPage";
 import CompanyLookupPage from "./pages/CompanyLookupPage";
 import SettingsPage from "./pages/SettingsPage";
+import SignInPage from "./pages/auth/SignInPage";
+import RegisterPage from "./pages/auth/RegisterPage";
+import ForgotPasswordPage from "./pages/auth/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/auth/ResetPasswordPage";
 
 function Router() {
+  return (
+    <Switch>
+      {/*
+        Auth screens sit OUTSIDE DashboardLayout. A signed-out visitor has no
+        sidebar to render, and nesting these inside would hit the layout's own
+        signed-out gate and bounce the visitor straight back out.
+      */}
+      <Route path={"/signin"} component={SignInPage} />
+      <Route path={"/register"} component={RegisterPage} />
+      <Route path={"/forgot-password"} component={ForgotPasswordPage} />
+      <Route path={"/reset-password"} component={ResetPasswordPage} />
+      <Route>
+        <AppRoutes />
+      </Route>
+    </Switch>
+  );
+}
+
+function AppRoutes() {
   return (
     <DashboardLayout>
       <ProductProvider>

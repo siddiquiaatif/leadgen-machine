@@ -288,7 +288,9 @@ export function registerAuthRoutes(app: Express) {
       });
       await touchLastSignedIn(row.userId);
       res.setHeader("Set-Cookie", sessionCookieHeader(sessionToken, req));
-      return res.redirect(302, "/dashboard?verified=1");
+      // The authenticated entry point is "/" — there is no "/dashboard" route,
+      // and redirecting there would land a freshly verified user on the 404 page.
+      return res.redirect(302, "/?verified=1");
     } catch (err) {
       console.error("[auth] verify failed", err);
       return res.redirect(302, "/signin?verify=error");
@@ -561,7 +563,7 @@ export function registerAuthRoutes(app: Express) {
       });
       await touchLastSignedIn(userId);
       res.setHeader("Set-Cookie", [clearState, sessionCookieHeader(sessionToken, req)]);
-      return res.redirect(302, "/dashboard");
+      return res.redirect(302, "/");
     } catch (err) {
       console.error("[auth] google callback failed", err);
       res.setHeader("Set-Cookie", clearState);

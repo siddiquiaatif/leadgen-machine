@@ -1032,17 +1032,33 @@ The remote DB kept the tables and columns, so only the code is being rewritten.
 Verified facts live in `notes/auth-rebuild-ground-truth.md`. Checkpoint at the
 router, not at the end.
 
-- [ ] Describe existing `auth_sessions` / `auth_tokens` / `auth_accounts` + new `users` columns in `drizzle/schema.ts` WITHOUT generating a create-table migration
-- [ ] `server/localAuth.ts`: scrypt hash/verify, timing-safe compare, random token mint, session cookie serialise/clear via `cookie` pkg
-- [ ] `server/authDb.ts`: user-by-email, create local user with synthesised non-null `openId`, session CRUD, single-use token CRUD, provider-account link
-- [ ] `server/authRouter.ts`: register, verify-email, login, logout, forgot/reset password, Google authorize + callback, mounted at `/api/auth` alongside untouched Manus OAuth
-- [ ] Password login on a `passwordHash IS NULL` account says "sign in with Google", never "wrong password"
-- [ ] Email-verification gate exempts OAuth-linked accounts so the two existing `emailVerified=0` admin/user rows are not locked out
-- [ ] Google callback links to an existing user by verified email instead of inserting a duplicate row
-- [ ] Google `redirect_uri` derived from request origin (works on both prod domains), byte-identical at authorize and token exchange
-- [ ] Auth mail sends with `bypassSuppression: true` and without `outreach: true`
-- [ ] Vitest coverage for the above, including stubbed Google token+userinfo, with no existing test modified
-- [ ] Checkpoint immediately once the router is green
-- [ ] Resolve the local session in tRPC context so a locally signed-in user is recognised app-wide
-- [ ] Sign-in / register / forgot-password / reset-password screens
-- [ ] Verify register → verify → login → logout and reset against the running dev server
+- [x] Describe existing `auth_sessions` / `auth_tokens` / `auth_accounts` + new `users` columns in `drizzle/schema.ts` WITHOUT generating a create-table migration
+- [x] `server/localAuth.ts`: scrypt hash/verify, timing-safe compare, random token mint, session cookie serialise/clear via `cookie` pkg
+- [x] `server/authDb.ts`: user-by-email, create local user with synthesised non-null `openId`, session CRUD, single-use token CRUD, provider-account link
+- [x] `server/authRouter.ts`: register, verify-email, login, logout, forgot/reset password, Google authorize + callback, mounted at `/api/auth` alongside untouched Manus OAuth
+- [x] Password login on a `passwordHash IS NULL` account says "sign in with Google", never "wrong password"
+- [x] Email-verification gate exempts OAuth-linked accounts so the two existing `emailVerified=0` admin/user rows are not locked out
+- [x] Google callback links to an existing user by verified email instead of inserting a duplicate row
+- [x] Google `redirect_uri` derived from request origin (works on both prod domains), byte-identical at authorize and token exchange
+- [x] Auth mail sends with `bypassSuppression: true` and without `outreach: true`
+- [x] Vitest coverage for the above, including stubbed Google token+userinfo, with no existing test modified (56 new tests; 1046 total pass)
+- [x] Checkpoint immediately once the router is green (version 220a9fb3)
+- [x] Resolve the local session in tRPC context so a locally signed-in user is recognised app-wide (Manus OAuth tried first, local cookie as fallback — order matters so the owner's existing session keeps winning)
+- [x] Sign-in / register / forgot-password / reset-password screens, plus the signed-out `DashboardLayout` gate now offering email/Google first and the Manus workspace login as a secondary link
+- [x] Verify register → verify → login → logout and reset against the running dev server
+
+What the live run actually proved (throwaway `flowtest+…@example.com`, deleted afterwards —
+DB confirms 0 rows remain). Register 201 without a session cookie; login before verifying
+403 `EMAIL_UNVERIFIED`; wrong password 401; verify link 302 → `/?verified=1` with an
+httpOnly SameSite=Lax session cookie; reusing the same link 302 → `/signin?verify=invalid`;
+`auth.me` through tRPC returns the user with the local cookie and `null` without it;
+`forgot-password` answers byte-identically for a real and an unknown address; reset revokes
+the pre-existing session, invalidates the old password, accepts the new one, and refuses a
+second use of the token; Google authorize redirects to `accounts.google.com` with a state
+nonce, and a forged state 302s to `/signin?google=state` without creating a session.
+
+NOT proven, and not provable from the sandbox: that Google accepts our `redirect_uri`.
+The preview sends its own sandbox origin, which is not on the Console allowlist and changes
+on every reset. Both production domains ARE registered, so this is one click to confirm
+after publishing.
+- [ ] Confirm real Google sign-in on leadg.manus.space once published (owner action)
