@@ -1,9 +1,14 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
+
+const { getSetting } = vi.hoisted(() => ({ getSetting: vi.fn() }));
 
 vi.mock("./db", () => ({
   logActivity: vi.fn().mockResolvedValue(undefined),
-  getSetting: vi.fn().mockResolvedValue(undefined),
+  getSetting,
   setSetting: vi.fn().mockResolvedValue(undefined),
+  // The ladder audits every rung attempt through this. Leaving it out of the mock
+  // makes the import `undefined` and turns an ordinary AI call into a TypeError.
+  recordLlmUsage: vi.fn().mockResolvedValue(undefined),
 }));
 // Same guard as the product-details suite: the metered built-in LLM must never be
 // reached from any of these code paths. Its quota is exhausted in production, so a
@@ -34,8 +39,28 @@ import {
 } from "./selfHostedAi";
 import { discoverLeads, discoveryQueries, generateFollowUps, generateReplySuggestion } from "./aiEngine";
 import type { Lead, Product } from "../drizzle/schema";
+import { AI_PROVIDER_SETTING } from "./aiProvider";
 
 const mockInvokeLLM = vi.mocked(invokeLLM);
+
+/**
+ * Pins the provider this file exercises.
+ *
+ * This suite is about the SELF-HOSTED stack: its stubs speak Ollama's native
+ * `/api/chat` and SearXNG's `/search/search` shapes, and its assertions are about
+ * coercing loose local-model output. It used to reach that path by leaving
+ * `getSetting` unset and inheriting the default provider. That default has since
+ * moved (selfhosted -> groq), which silently rerouted these calls to a hosted rung
+ * whose response reader the stubs do not implement, collapsing every assertion into
+ * `res.text is not a function`. Naming the provider makes the coverage independent
+ * of a default that is a product decision and free to change again.
+ */
+beforeEach(() => {
+  getSetting.mockReset();
+  getSetting.mockImplementation(async (key: string) =>
+    key === AI_PROVIDER_SETTING ? { settingValue: "selfhosted" } : undefined,
+  );
+});
 
 type Call = { url: string; init?: RequestInit };
 

@@ -11,6 +11,7 @@ import {
 } from "../drizzle/schema";
 import { InsertImportJob, importJobs, InsertBulkJob, bulkJobs } from "../drizzle/schema";
 import { replies, emailDeliverability } from "../drizzle/schema";
+import { llmUsage } from "../drizzle/schema";
 import {
   InsertCompanyEntity, companyEntities,
   InsertCompanyOfficer, companyOfficers,
@@ -554,6 +555,73 @@ export async function listActivities(userId: number, limit = 30) {
 }
 
 /* ---------- App settings ---------- */
+/**
+ * Records one rung attempt in the AI provider ladder.
+ *
+ * Never throws, and never awaited on the hot path by callers who cannot afford
+ * it: an audit write failing must not turn a successful AI answer into a
+ * user-visible error. The point of this table is observability, and
+ * observability that can break the thing it observes is worse than none.
+ */
+export async function recordLlmUsage(row: {
+  provider: string;
+  model?: string | null;
+  label?: string | null;
+  ok: boolean;
+  outcome?: string | null;
+  detail?: string | null;
+  ms?: number;
+}): Promise<void> {
+  try {
+    const db = await getDb();
+    if (!db) return;
+    // Local calendar day, denormalised on write — see the column comment for why
+    // this is not derived from createdAt at read time.
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    await db.insert(llmUsage).values({
+      provider: row.provider.slice(0, 32),
+      model: row.model ? row.model.slice(0, 128) : null,
+      label: row.label ? row.label.slice(0, 96) : null,
+      ok: row.ok ? 1 : 0,
+      outcome: row.outcome ? row.outcome.slice(0, 32) : null,
+      detail: row.detail ? row.detail.slice(0, 500) : null,
+      ms: Math.max(0, Math.round(row.ms ?? 0)),
+      day,
+    });
+  } catch (err) {
+    console.warn(`[llmUsage] failed to record ${row.provider} attempt:`, err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Per-provider counters for one day. Aggregated in SQL so the read stays a single
+ * round trip no matter how many attempts the day accumulated.
+ */
+export async function getLlmUsageForDay(day: string) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select({
+      provider: llmUsage.provider,
+      attempts: sql<number>`count(*)`,
+      successes: sql<number>`sum(${llmUsage.ok})`,
+      quotaRefusals: sql<number>`sum(case when ${llmUsage.outcome} = 'quota' then 1 else 0 end)`,
+      unreachable: sql<number>`sum(case when ${llmUsage.outcome} = 'unreachable' then 1 else 0 end)`,
+      avgMs: sql<number>`round(avg(${llmUsage.ms}))`,
+    })
+    .from(llmUsage)
+    .where(eq(llmUsage.day, day))
+    .groupBy(llmUsage.provider);
+}
+
+/** The most recent ladder attempts across all providers, for a health panel. */
+export async function getRecentLlmUsage(limit = 20) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(llmUsage).orderBy(desc(llmUsage.createdAt)).limit(limit);
+}
+
 export async function getSetting(key: string) {
   const db = await requireDb();
   const rows = await db.select().from(appSettings).where(eq(appSettings.settingKey, key)).limit(1);

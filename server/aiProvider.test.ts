@@ -5,23 +5,34 @@
  * they regress, rather than the plumbing:
  *
  *  - a 412 must be classified as "out of credits", not as a transient outage
- *  - fallback must run built-in -> local and NEVER local -> built-in, because the
- *    latter spends credits the user did not choose to spend
+ *  - descent must run builtin -> groq -> selfhosted and NEVER upward, because
+ *    every step up spends money the user did not choose to spend
  *  - `validate()` must run on both paths, so a schema is never treated as a
  *    substitute for validation
+ *  - every rung ATTEMPT is audited, not only the one that finally answered, or the
+ *    usage table silently understates a failing rung
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // `vi.hoisted` because the `vi.mock` factories below are lifted above the imports,
 // so plain `const`s would not exist yet when the factories run.
-const { invokeLLM, localJsonCall, getSetting } = vi.hoisted(() => ({
+const { invokeLLM, localJsonCall, getSetting, recordLlmUsage, groqJsonCall } = vi.hoisted(() => ({
   invokeLLM: vi.fn(),
   localJsonCall: vi.fn(),
   getSetting: vi.fn(),
+  recordLlmUsage: vi.fn(),
+  groqJsonCall: vi.fn(),
 }));
 
 vi.mock("./_core/llm", () => ({ invokeLLM }));
-vi.mock("./db", () => ({ getSetting }));
+// `recordLlmUsage` is mocked because the real one writes to MySQL. Asserting on it
+// also gives the ordering tests a cheap way to prove each attempted rung was
+// audited with the right outcome.
+vi.mock("./db", () => ({ getSetting, recordLlmUsage }));
+vi.mock("./groqAi", async () => {
+  const actual = await vi.importActual<typeof import("./groqAi")>("./groqAi");
+  return { ...actual, groqJsonCall };
+});
 vi.mock("./localAiJson", async () => {
   const actual = await vi.importActual<typeof import("./localAiJson")>("./localAiJson");
   return { ...actual, localJsonCall };
@@ -37,6 +48,12 @@ import {
   isQuotaExhausted,
   providerJsonCallWithMeta,
 } from "./aiProvider";
+import {
+  GroqEmptyAnswerError,
+  GroqQuotaExhaustedError,
+  GroqUnavailableError,
+  isGroqQuotaResponse,
+} from "./groqAi";
 import { LocalAiEmptyAnswerError } from "./selfHostedAi";
 
 /** Minimal well-formed built-in response. */
@@ -57,6 +74,11 @@ const baseOpts = {
 beforeEach(() => {
   vi.clearAllMocks();
   getSetting.mockResolvedValue(undefined);
+  recordLlmUsage.mockResolvedValue(undefined);
+  // The Groq rung is skipped when no key is configured, and these tests need it
+  // present. Set it explicitly rather than depending on the ambient secret, so the
+  // suite behaves the same on a machine that has never had a Groq key.
+  process.env.GROQ_API_KEY = "test-key";
 });
 
 describe("isQuotaExhausted", () => {
@@ -180,12 +202,73 @@ describe("providerJsonCallWithMeta", () => {
     expect(localJsonCall).not.toHaveBeenCalled();
   });
 
-  it("falls back to the local stack when built-in credits are exhausted", async () => {
+  // Groq now sits between built-in and self-hosted, so an exhausted built-in quota
+  // must land on Groq — not skip past it to the user's laptop, which is usually off.
+  it("falls back to Groq when built-in credits are exhausted", async () => {
+    invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
+    groqJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
+    expect(result).toMatchObject({ provider: "groq", fellBack: true });
+    expect(groqJsonCall).toHaveBeenCalledTimes(1);
+    expect(localJsonCall).not.toHaveBeenCalled();
+  });
+
+  // The state that motivated this whole rung: built-in out of credits AND Groq
+  // refusing. The click must still be served rather than failing.
+  it("descends past Groq to self-hosted when Groq is also out of quota", async () => {
+    invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
+    groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429 rate limit"));
+    localJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
+    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+  });
+
+  it("descends past Groq to self-hosted when Groq is unreachable", async () => {
+    invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
+    groqJsonCall.mockRejectedValue(new GroqUnavailableError("fetch failed"));
+    localJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
+    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+  });
+
+  // A Groq answer that fails validation is NOT a reason to descend: the 7B local
+  // model is very unlikely to do better, so descending would only add tens of
+  // seconds of latency before the user sees the same error.
+  it("does not descend when Groq answers but the answer is unusable", async () => {
+    invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
+    groqJsonCall.mockRejectedValue(new GroqEmptyAnswerError("no usable JSON"));
+    await expect(
+      providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" }),
+    ).rejects.toBeInstanceOf(GroqEmptyAnswerError);
+    expect(localJsonCall).not.toHaveBeenCalled();
+  });
+
+  // With no key the rung does not exist; the ladder must step over it silently
+  // instead of throwing a configuration error at the user.
+  it("skips the Groq rung entirely when no key is configured", async () => {
+    delete process.env.GROQ_API_KEY;
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
     localJsonCall.mockResolvedValue({ ok: true });
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
     expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
-    expect(localJsonCall).toHaveBeenCalledTimes(1);
+    expect(groqJsonCall).not.toHaveBeenCalled();
+  });
+
+  it("uses Groq directly when it is the selected provider", async () => {
+    groqJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
+    expect(result).toMatchObject({ provider: "groq", fellBack: false });
+    expect(invokeLLM).not.toHaveBeenCalled();
+    expect(localJsonCall).not.toHaveBeenCalled();
+  });
+
+  it("falls back from Groq down to self-hosted, never up to the metered provider", async () => {
+    groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429"));
+    localJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
+    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+    // The money-losing regression, in its new form.
+    expect(invokeLLM).not.toHaveBeenCalled();
   });
 
   it("does not fall back for a non-quota built-in failure", async () => {
@@ -194,6 +277,7 @@ describe("providerJsonCallWithMeta", () => {
       providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" }),
     ).rejects.toThrow("ECONNRESET");
     expect(localJsonCall).not.toHaveBeenCalled();
+    expect(groqJsonCall).not.toHaveBeenCalled();
   });
 
   // The money-losing regression: if a local failure ever fell through to the metered
@@ -211,5 +295,80 @@ describe("providerJsonCallWithMeta", () => {
     invokeLLM.mockResolvedValue(reply('{"ok":true}'));
     const result = await providerJsonCallWithMeta({ ...baseOpts });
     expect(result.provider).toBe("builtin");
+  });
+
+  it("honours a stored groq preference", async () => {
+    getSetting.mockResolvedValue({ settingValue: "groq" });
+    groqJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts });
+    expect(result.provider).toBe("groq");
+  });
+});
+
+describe("isGroqQuotaResponse", () => {
+  it("treats a 429 as a quota refusal", () => {
+    expect(isGroqQuotaResponse(429, "")).toBe(true);
+  });
+
+  // Matched on body text too, so a 4xx reworded upstream does not silently become
+  // an "unknown error" that fails the click instead of descending the ladder.
+  it("recognises quota wording on other status codes", () => {
+    expect(isGroqQuotaResponse(400, "Rate limit reached for model")).toBe(true);
+    expect(isGroqQuotaResponse(403, "insufficient credit balance")).toBe(true);
+  });
+
+  it("does not treat ordinary failures as quota problems", () => {
+    expect(isGroqQuotaResponse(500, "internal server error")).toBe(false);
+    expect(isGroqQuotaResponse(400, "invalid model")).toBe(false);
+  });
+});
+
+describe("ladder usage auditing", () => {
+  it("records a success against the rung that actually answered", async () => {
+    groqJsonCall.mockResolvedValue({ ok: true });
+    await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
+    expect(recordLlmUsage).toHaveBeenCalledTimes(1);
+    expect(recordLlmUsage.mock.calls[0][0]).toMatchObject({
+      provider: "groq",
+      ok: true,
+      label: "test",
+    });
+  });
+
+  // The point of the table: a failed rung must leave a row. Without this the
+  // dashboard would show only successes and imply the ladder never struggled.
+  it("records every attempted rung when the ladder descends twice", async () => {
+    invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
+    groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429"));
+    localJsonCall.mockResolvedValue({ ok: true });
+    await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
+    const rows = recordLlmUsage.mock.calls.map(c => c[0]);
+    expect(rows).toHaveLength(3);
+    expect(rows.map(r => r.provider)).toEqual(["builtin", "groq", "selfhosted"]);
+    expect(rows.map(r => r.ok)).toEqual([false, false, true]);
+  });
+
+  it("classifies a quota refusal distinctly from an outage", async () => {
+    groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429"));
+    localJsonCall.mockResolvedValue({ ok: true });
+    await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
+    expect(recordLlmUsage.mock.calls[0][0].outcome).toBe("quota");
+  });
+
+  it("classifies an unreachable self-hosted tunnel as unreachable", async () => {
+    localJsonCall.mockRejectedValue(new Error("fetch failed: ECONNREFUSED"));
+    await providerJsonCallWithMeta({ ...baseOpts, provider: "selfhosted" }).catch(() => {});
+    expect(recordLlmUsage.mock.calls[0][0].outcome).toBe("unreachable");
+  });
+
+  // An audit write must never be able to fail a good answer — the table exists to
+  // observe the ladder, and observability that can break the thing it observes is
+  // worse than none.
+  it("still returns the answer when the audit write itself fails", async () => {
+    recordLlmUsage.mockRejectedValue(new Error("db down"));
+    groqJsonCall.mockResolvedValue({ ok: true });
+    await expect(
+      providerJsonCallWithMeta({ ...baseOpts, provider: "groq" }),
+    ).resolves.toMatchObject({ provider: "groq" });
   });
 });

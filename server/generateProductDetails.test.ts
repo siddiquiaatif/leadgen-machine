@@ -6,6 +6,9 @@ vi.mock("./db", () => ({
   logActivity: vi.fn().mockResolvedValue(undefined),
   getSetting,
   setSetting: vi.fn().mockResolvedValue(undefined),
+  // Every rung attempt is audited through this; an undefined import would fail the
+  // call before the assertion under test ever ran.
+  recordLlmUsage: vi.fn().mockResolvedValue(undefined),
 }));
 // Guards the "no paid fallback" requirement: the built-in LLM module is mocked
 // with a spy that must never be called by this code path.
@@ -28,8 +31,15 @@ import {
 
 const mockInvokeLLM = vi.mocked(invokeLLM);
 
-/** Drives the persisted provider preference the way `getAiProvider` reads it. */
-function selectProvider(provider: "builtin" | "selfhosted") {
+/**
+ * Drives the persisted provider preference the way `getAiProvider` reads it.
+ *
+ * Every suite here calls it rather than inheriting the default. Inheriting is what
+ * broke these tests when the default moved from `selfhosted` to `groq`: the calls
+ * retargeted a hosted rung, and the Ollama-shaped fetch stubs below failed with a
+ * TypeError in place of the real assertion.
+ */
+function selectProvider(provider: "builtin" | "groq" | "selfhosted") {
   getSetting.mockImplementation(async (key: string) =>
     key === AI_PROVIDER_SETTING ? { settingValue: provider } : undefined,
   );
@@ -64,6 +74,16 @@ function chatBody(content: string) {
     json: async () => ({ message: { role: "assistant", content }, done_reason: "stop" }),
   } as unknown as Response;
 }
+/**
+ * Groq's OpenAI-compatible envelope, as a real `Response`.
+ *
+ * The Groq rung reads the body with `res.text()` rather than `res.json()`, so the
+ * duck-typed literals above are not enough — a plain object made the step-down test
+ * fail with "res.text is not a function" instead of exercising the ladder.
+ */
+function groqBody(content: string) {
+  return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+}
 
 type Call = { url: string; init?: RequestInit };
 
@@ -86,7 +106,9 @@ function happyPath(chatContent = FIELDS) {
   return stubFetch(async url =>
     url.includes("/search/search")
       ? searchBody(["https://rydload.com", "https://play.google.com/rydload"])
-      : chatBody(chatContent),
+      : url.includes("groq.com")
+        ? groqBody(chatContent)
+        : chatBody(chatContent),
   );
 }
 
@@ -94,7 +116,7 @@ describe("generateProductDetails on the self-hosted stack", () => {
   beforeEach(() => {
     mockInvokeLLM.mockReset();
     getSetting.mockReset();
-    getSetting.mockResolvedValue(undefined);
+    selectProvider("selfhosted");
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -228,6 +250,14 @@ describe("snippet selection", () => {
   const results = (urls: string[]) =>
     urls.map(u => ({ title: `Title ${u}`, url: u, content: `Snippet for ${u}` }));
 
+  beforeEach(() => {
+    getSetting.mockReset();
+    selectProvider("selfhosted");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("caps the snippets sent to the model at six", () => {
     const many = results([
       "https://a.com/1",
@@ -328,6 +358,10 @@ describe("snippet selection", () => {
  * because a prompt edit that drops them would otherwise pass silently.
  */
 describe("grounding rules in the system prompt", () => {
+  beforeEach(() => {
+    getSetting.mockReset();
+    selectProvider("selfhosted");
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -372,6 +406,10 @@ describe("grounding rules in the system prompt", () => {
  * stack. These pin the distinct, actionable failure instead.
  */
 describe("empty-content failures on the native route", () => {
+  beforeEach(() => {
+    getSetting.mockReset();
+    selectProvider("selfhosted");
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -459,7 +497,12 @@ describe("provider selection", () => {
     expect(sent.responseFormat?.json_schema?.name).toBe("product_fields");
   });
 
-  it("falls back to the local stack when built-in credits are exhausted", async () => {
+  it("steps down to the next free rung when built-in credits are exhausted", async () => {
+    // Written when the ladder had two rungs, so "next" could only mean the local
+    // stack. Groq now sits between them. The assertion is therefore on the property
+    // that matters — exhaustion moves the call onward and still yields a real answer
+    // — rather than on which rung happens to be second. Pinning `/ollama/` would
+    // break on every rung insertion while saying nothing about the step-down.
     selectProvider("builtin");
     const calls = happyPath();
     // The exact 412 body the proxy returns on an exhausted account.
@@ -469,7 +512,8 @@ describe("provider selection", () => {
 
     const result = await generateProductDetails("RydLoad");
     expect(result.description).toContain("logistics platform");
-    expect(calls.some(c => c.url.includes("/ollama/"))).toBe(true);
+    // A free rung below the built-in provider served it.
+    expect(calls.some(c => c.url.includes("/ollama/") || c.url.includes("groq.com"))).toBe(true);
   });
 
   it("never escalates a local failure to the metered provider", async () => {

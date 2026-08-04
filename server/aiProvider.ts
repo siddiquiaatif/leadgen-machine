@@ -30,25 +30,40 @@
  */
 
 import { getSetting } from "./db";
+import { recordLlmUsage } from "./db";
 import { invokeLLM } from "./_core/llm";
 import { JSON_CONTRACT, localJsonCall, type LocalJsonOptions } from "./localAiJson";
 import { LocalAiEmptyAnswerError, parseLocalAiJson } from "./selfHostedAi";
+import {
+  DEFAULT_GROQ_MODEL,
+  GroqQuotaExhaustedError,
+  GroqUnavailableError,
+  groqJsonCall,
+  isGroqConfigured,
+} from "./groqAi";
 
 export const AI_PROVIDER_SETTING = "ai_provider";
 
-export type AiProvider = "builtin" | "selfhosted";
+/**
+ * `groq` was added as a third rung after both original rungs were observed down at
+ * the same moment: the built-in proxy refusing every completion with 412, and the
+ * self-hosted tunnel refusing connections because the user's machine was off. With
+ * only two rungs that state left every AI feature in the app dead on first click.
+ */
+export type AiProvider = "builtin" | "groq" | "selfhosted";
 
 /**
  * Default provider.
  *
- * `selfhosted` rather than `builtin`, and that is a measurement-driven choice, not
- * a preference: a probe of `POST /v1/chat/completions` returns
- * 412 `{"code":9,"message":"your account has hit a usage exhausted"}` while
- * `GET /v1/models` still returns 200. Defaulting to a backend that refuses every
- * completion would mean each AI button fails on first click. When credits return,
- * flipping the toggle is enough — no code change.
+ * `groq` rather than `selfhosted`, and as before this is measurement-driven. The
+ * built-in proxy answers `POST /v1/chat/completions` with 412 `usage exhausted`,
+ * and the self-hosted stack is reachable only while the user's laptop and ngrok
+ * tunnel are both up — a probe returns connection-refused. Groq's free tier
+ * answers today with a key already present in the environment, so it is the only
+ * default under which the app's AI features work on a first click. Changing this
+ * is a settings flip, not a code change.
  */
-export const DEFAULT_AI_PROVIDER: AiProvider = "selfhosted";
+export const DEFAULT_AI_PROVIDER: AiProvider = "groq";
 
 /**
  * Model used for built-in calls.
@@ -127,7 +142,7 @@ export async function getAiProvider(): Promise<AiProvider> {
   try {
     const row = await getSetting(AI_PROVIDER_SETTING);
     const value = row?.settingValue?.trim();
-    if (value === "builtin" || value === "selfhosted") return value;
+    if (value === "builtin" || value === "groq" || value === "selfhosted") return value;
   } catch {
     // A settings read failure must not decide provider policy; fall through.
   }
@@ -136,16 +151,18 @@ export async function getAiProvider(): Promise<AiProvider> {
 
 export interface ProviderJsonOptions<T> extends LocalJsonOptions<T> {
   /**
-   * JSON schema for the built-in path. When supplied the built-in call uses
-   * `response_format: json_schema` and gets a shape guarantee the local path
-   * cannot offer. Omit it and the built-in path falls back to prompt-enforced
-   * JSON, exactly like the local path.
+   * JSON schema for the hosted paths. When supplied, both the built-in call and
+   * the Groq call use `response_format: json_schema` and get a shape guarantee the
+   * self-hosted path cannot offer. Omit it and they fall back to prompt-enforced
+   * JSON, exactly like the self-hosted path.
    */
   schema?: { name: string; schema: Record<string, unknown> };
   /** Overrides the provider preference for this call. Used by tests and probes. */
   provider?: AiProvider;
   /** Overrides the built-in model for this call. */
   builtinModel?: string;
+  /** Overrides the Groq model for this call. */
+  groqModel?: string;
 }
 
 /**
@@ -210,19 +227,140 @@ export interface ProviderCallResult<T> {
   data: T;
   /** Which backend actually produced this answer. */
   provider: AiProvider;
-  /** True when the built-in provider was asked first and fell back to local. */
+  /** True when the preferred provider could not serve and a lower rung answered. */
   fellBack: boolean;
+}
+
+/**
+ * Classifies a rung failure into the small `outcome` vocabulary the audit table
+ * records. Lives here rather than in each rung so the vocabulary has one owner.
+ */
+function usageOutcome(err: unknown): "quota" | "unreachable" | "empty" | "error" {
+  if (err instanceof BuiltinQuotaExhaustedError || err instanceof GroqQuotaExhaustedError) return "quota";
+  if (err instanceof GroqUnavailableError) return "unreachable";
+  if (err instanceof LocalAiEmptyAnswerError) return "empty";
+  // The self-hosted rung surfaces an unreachable tunnel as a plain fetch failure.
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/ECONNREFUSED|fetch failed|ENOTFOUND|abort|timeout/i.test(msg)) return "unreachable";
+  return "error";
+}
+
+/**
+ * Runs one rung and records the attempt, whatever the outcome.
+ *
+ * Every rung goes through here so the audit table cannot drift from the ladder's
+ * real behaviour — there is no path that tries a provider without writing a row.
+ * The write is awaited rather than detached because production is serverless and
+ * may freeze the instant the response is sent; a fire-and-forget insert would be
+ * lost in exactly the cases where the ladder misbehaved and we need the evidence.
+ * The write goes through `audit()`, which cannot throw, so recording an attempt can
+ * never turn a good answer into a failed click.
+ */
+async function runRung<T>(
+  provider: AiProvider,
+  model: ModelRef,
+  label: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const started = Date.now();
+  try {
+    const data = await fn();
+    await audit({ provider, model: resolveModel(model), label, ok: true, ms: Date.now() - started });
+    return data;
+  } catch (err) {
+    await audit({
+      provider,
+      model: resolveModel(model),
+      label,
+      ok: false,
+      outcome: usageOutcome(err),
+      detail: err instanceof Error ? err.message : String(err),
+      ms: Date.now() - started,
+    });
+    throw err;
+  }
+}
+
+/**
+ * Lets a rung name the model it actually used.
+ *
+ * The Groq rung walks its own model list, so the model is not known until the call
+ * returns. `runRung` is handed a thunk instead of a value so the audit row records
+ * the model that answered rather than the one that was tried first — otherwise an
+ * intra-rung retry is invisible in the very table built to make provider behaviour
+ * auditable, and its latency is misattributed to a model that only returned a 400.
+ */
+type ModelRef = string | null | (() => string | null);
+
+function resolveModel(model: ModelRef): string | null {
+  return typeof model === "function" ? model() : model;
+}
+
+/**
+ * Runs the Groq rung, letting it report which of its models answered.
+ *
+ * Kept as one helper because both entry paths into the Groq rung — the descent from
+ * an exhausted built-in provider, and Groq being the chosen provider — need the same
+ * audit fidelity. Two inline copies would be two places to forget it.
+ */
+function runGroqRung<T>(requested: string | undefined, opts: ProviderJsonOptions<T>): Promise<T> {
+  // Falls back to the requested/default model so a failure before any model
+  // resolves is still attributed to the model that was about to be tried.
+  let answered: string | null = requested ?? DEFAULT_GROQ_MODEL;
+  return runRung(
+    "groq",
+    () => answered,
+    opts.label,
+    () =>
+      groqJsonCall<T>({
+        ...opts,
+        onModelResolved: model => {
+          answered = model;
+        },
+      }),
+  );
+}
+
+/**
+ * Audit write that cannot become a failure mode of its own.
+ *
+ * `recordLlmUsage` already swallows database errors, but the guarantee that matters
+ * — observability never breaks the thing it observes — should not depend on another
+ * function keeping that discipline forever. Enforcing it at the call site makes it
+ * true regardless of how the writer is later changed.
+ */
+async function audit(row: Parameters<typeof recordLlmUsage>[0]): Promise<void> {
+  try {
+    await recordLlmUsage(row);
+  } catch (err) {
+    console.warn(
+      `[${row.label ?? "llm"}] usage audit write failed:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
 }
 
 /**
  * The single entry point every AI feature uses.
  *
- * Resolves the provider preference, runs the call, and — when the built-in
- * provider is out of credits — transparently retries on the self-hosted stack
- * rather than failing the user's click. The fallback is deliberately one-directional:
- * an exhausted quota is a hard, persistent state, whereas an unreachable laptop is
- * the user's own machine being off, which they can see and fix. Falling back from
- * local to metered built-in would spend money the user did not ask to spend.
+ * Resolves the provider preference, runs the call, and descends the ladder rather
+ * than failing the user's click when a rung cannot serve. Rung order is
+ * builtin -> groq -> selfhosted.
+ *
+ * Descent is strictly one-directional, and that is a spending guarantee, not a
+ * stylistic choice: a lower rung is always free-or-cheaper than the one above, so
+ * the ladder can never escalate a click into metered spend the user did not choose.
+ *
+ * Groq sits above self-hosted because it is a hosted free tier that answers whether
+ * or not the user's laptop is on, making it the rung most likely to actually serve
+ * the request; the self-hosted stack remains the floor because it is free and works
+ * offline when it happens to be running.
+ *
+ * The Groq rung additionally walks its own model list internally (see
+ * `GROQ_MODEL_LADDER`), so a model that rejects `json_schema` costs a few
+ * milliseconds inside the rung rather than a descent to the next provider. That
+ * detail is deliberately invisible here: to this function Groq is one rung that
+ * either serves or does not.
  */
 export async function providerJsonCallWithMeta<T>(
   opts: ProviderJsonOptions<T>,
@@ -231,21 +369,50 @@ export async function providerJsonCallWithMeta<T>(
 
   if (provider === "builtin") {
     try {
-      const data = await builtinJsonCall<T>(opts);
+      const data = await runRung("builtin", opts.builtinModel ?? DEFAULT_BUILTIN_MODEL, opts.label, () =>
+        builtinJsonCall<T>(opts),
+      );
       return { data, provider: "builtin", fellBack: false };
     } catch (err) {
       if (err instanceof BuiltinQuotaExhaustedError) {
-        console.warn(
-          `[${opts.label}] built-in quota exhausted — falling back to self-hosted model`,
-        );
-        const data = await localJsonCall<T>(opts);
+        if (isGroqConfigured()) {
+          console.warn(`[${opts.label}] built-in quota exhausted — falling back to Groq`);
+          try {
+            const data = await runGroqRung(opts.groqModel, opts);
+            return { data, provider: "groq", fellBack: true };
+          } catch (groqErr) {
+            // Only quota/unreachable justify descending further. A validation
+            // failure means Groq answered and the answer was unusable — something
+            // a 7B self-hosted model is very unlikely to improve on, so descending
+            // would only add tens of seconds before the same error reaches the user.
+            if (!(groqErr instanceof GroqQuotaExhaustedError) && !(groqErr instanceof GroqUnavailableError)) {
+              throw groqErr;
+            }
+            console.warn(`[${opts.label}] Groq could not serve — falling back to self-hosted model`);
+          }
+        }
+        const data = await runRung("selfhosted", null, opts.label, () => localJsonCall<T>(opts));
         return { data, provider: "selfhosted", fellBack: true };
       }
       throw err;
     }
   }
 
-  const data = await localJsonCall<T>(opts);
+  if (provider === "groq") {
+    try {
+      const data = await runGroqRung(opts.groqModel, opts);
+      return { data, provider: "groq", fellBack: false };
+    } catch (err) {
+      if (err instanceof GroqQuotaExhaustedError || err instanceof GroqUnavailableError) {
+        console.warn(`[${opts.label}] Groq could not serve — falling back to self-hosted model`);
+        const data = await runRung("selfhosted", null, opts.label, () => localJsonCall<T>(opts));
+        return { data, provider: "selfhosted", fellBack: true };
+      }
+      throw err;
+    }
+  }
+
+  const data = await runRung("selfhosted", null, opts.label, () => localJsonCall<T>(opts));
   return { data, provider: "selfhosted", fellBack: false };
 }
 

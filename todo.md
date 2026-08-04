@@ -1062,3 +1062,67 @@ The preview sends its own sandbox origin, which is not on the Console allowlist 
 on every reset. Both production domains ARE registered, so this is one click to confirm
 after publishing.
 - [ ] Confirm real Google sign-in on leadg.manus.space once published (owner action)
+
+## LLM provider ladder — Groq rung (2026-08-04)
+
+Context, probed not assumed (see `notes/llm-provider-state.md`): the ladder in
+`server/aiProvider.ts` already exists (builtin -> selfhosted, one-directional,
+`fellBack` flag). BOTH rungs are currently dead — built-in returns HTTP 412
+quota-exhausted, and the self-hosted ngrok tunnel returns 000 (user's box is off).
+Groq returns HTTP 200 with the key already in env. So all six AI features are down,
+and the fix is to insert Groq as a rung, not to build a ladder.
+
+Two claims I made earlier in this session were wrong and are corrected here: there
+was never a "Groq/OpenRouter free-tier ladder" built in an earlier phase, and it is
+also untrue that "no provider ladder exists". OpenRouter's free llama slug has been
+retired, so OpenRouter would be a paid rung and is deliberately left out.
+
+- [x] Add a `groq` rung to `AiProvider` in `server/aiProvider.ts` with a
+      `groqJsonCall()` honouring the same `JSON_CONTRACT` + `validate()` contract
+      and throwing the same empty-answer error type as the other two rungs
+- [x] Order the ladder builtin -> groq -> selfhosted, keep fallback one-directional,
+      and report which rung actually answered
+- [x] Detect Groq rate-limit/quota responses as a distinct error so the ladder can
+      advance past Groq instead of failing the user's click
+- [x] New `llm_usage` table: per-provider, per-day call counters that survive
+      restarts and can be audited; increment on every rung attempt with outcome
+- [x] Tests: rung ordering, one-directional fallback, Groq quota advancing the
+      ladder, counters incrementing per provider, `validate()` rejecting bad shapes
+- [x] Stop the two legacy AI suites inheriting the default provider — they drive
+      Ollama-shaped stubs, so changing the default silently rerouted them to Groq
+      and every assertion collapsed into `res.text is not a function`
+- [ ] Verify ONE real AI feature end to end against Groq on the live stack and
+      record the actual output, not just an HTTP 200
+- [ ] Surface which provider answered (and the daily counters) in the UI so the
+      degraded state is visible rather than silent
+- [ ] NOTE TO CARRY: the Groq rung has a weaker shape guarantee than the built-in
+      rung (no reliable `json_schema` equivalent), so it relies on the prompt
+      contract plus `validate()`. Do not describe it as equivalent to built-in.
+      SUPERSEDED by the live probe: `openai/gpt-oss-*` on Groq DO accept the same
+      `json_schema` payload the built-in rung sends. Only llama/qwen reject it.
+
+## Intra-rung model selection on the Groq rung (2026-08-05)
+
+A model that rejects `json_schema` should not cost the ladder an entire rung. The
+retry belongs inside Groq — same quota pool, same free tier, milliseconds of extra
+latency — rather than paying the next provider's full round-trip overhead.
+
+- [x] Groq model ladder: primary `llama-3.3-70b-versatile` (fastest), then
+      `openai/gpt-oss-120b`, then `openai/gpt-oss-20b` (both accept `json_schema`)
+- [x] On a schema-related 400 with a caller-supplied schema, advance to the next
+      Groq model instead of degrading to `json_object` on the same model
+- [x] Log every intra-rung model switch so the retry is visible, not silent
+- [x] Cascade to the next rung only once every Groq model is exhausted or timing out
+- [x] Audit row names the model that actually answered, not the one tried first
+      (`runRung` now accepts a thunk; `runGroqRung` fills it in from the rung)
+- [x] Quota (429) still cascades out immediately rather than walking the model list —
+      a 429 is an account-level verdict and every Groq model shares the account
+- [x] Classify Groq's intermittent `json_validate_failed` 400 as a bad generation
+      (one same-model repair retry) rather than an outage that burns the model list
+- [x] `server/groqModelLadder.test.ts` — 12 tests stubbing `fetch` to assert which
+      requests leave the process, in what order, and with which `response_format`
+- [x] Record the model-selection behaviour in `notes/groq-rung-probe.md`, superseding
+      the earlier "default to gpt-oss-120b" conclusion
+- [ ] Tests: schema rejection advances the model, a working model short-circuits the
+      remaining ones, all-models-fail cascades out, quota still cascades immediately
+- [ ] Record the behaviour in `notes/groq-rung-probe.md`

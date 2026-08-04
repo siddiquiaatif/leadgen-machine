@@ -1,0 +1,133 @@
+# Groq rung — probed capabilities (2026-08-04)
+
+Everything here was measured against the live Groq API with the `GROQ_API_KEY`
+already in the environment (key length 56, `GET /openai/v1/models` -> 200).
+Recorded because a sandbox reset already destroyed one session's work, and
+because I twice stated things about this ladder that turned out to be false.
+
+## Ladder state that motivated this work
+
+| Rung | Probe result |
+|---|---|
+| built-in Manus proxy | HTTP 412, `your account has hit a usage exhausted` |
+| self-hosted (Ollama via ngrok) | curl exit / HTTP 000 — tunnel down, user's box off |
+| Groq | HTTP 200 |
+
+Both existing rungs are down at once, which is why every AI feature is dead.
+
+## Corrections to earlier claims in this session
+
+1. I said a "Groq/OpenRouter free-tier ladder" was built and checkpointed in an
+   earlier phase. It never existed.
+2. I then said "no provider ladder exists". Also false — `server/aiProvider.ts`
+   has always had builtin -> selfhosted with a one-directional fallback and a
+   `fellBack` flag. The correct task is inserting a rung, not building a ladder.
+
+## Structured-output support, measured per model
+
+`response_format: json_schema` is NOT uniformly supported on Groq:
+
+| Model | `json_schema` | `json_object` | Latency (single short call) |
+|---|---|---|---|
+| `openai/gpt-oss-120b` | 200 OK | (n/a, schema preferred) | ~3.0s |
+| `openai/gpt-oss-20b` | 200 OK | — | ~1.0s |
+| `llama-3.3-70b-versatile` | 400 unsupported | 200 OK, clean JSON | ~4.0s |
+| `qwen/qwen3.6-27b` | 400 unsupported | — | ~1.3s |
+| `llama-3.1-8b-instant` | 400 unsupported | — | ~2.0s |
+
+Without `response_format` at all, `llama-3.3-70b-versatile` wraps its reply in
+```json fences — harmless, `parseLocalAiJson` strips fences, but it wastes tokens.
+
+### Consequence for the implementation
+
+This changes what I told the user earlier. I had said the Groq rung would have a
+"weaker shape guarantee" than built-in because Groq has no reliable `json_schema`
+equivalent. That is true of the llama/qwen models but NOT of `openai/gpt-oss-*`,
+which accept the same `json_schema` payload the built-in path uses.
+
+So the rung should:
+- default to `openai/gpt-oss-120b` and pass `opts.schema` through as `json_schema`
+  when the caller supplied one — same shape guarantee as built-in;
+- fall back to `json_object` when no schema was supplied, or when the model in use
+  rejects `json_schema` with a 400 naming `response_format`;
+- always still run `validate()`, exactly like both existing rungs.
+
+Model choice `gpt-oss-120b` over the faster `20b`: these are extraction jobs where
+a wrong field is worse than a slow one, and 3s vs 1s is irrelevant next to the
+5-25s grounding fetch that precedes it.
+
+## OpenRouter
+
+Deliberately not wired. The free llama slug returns 404 (retired), so OpenRouter
+can only be a paid rung, which defeats the purpose of a free-tier ladder.
+
+## Intra-rung model selection (current behaviour, 2026-08-05)
+
+Groq rung uses model selection on `json_schema` failure — `llama-3.3-70b-versatile`
+first, then `openai/gpt-oss-120b` if the schema is rejected, then `openai/gpt-oss-20b`,
+and falls to the next rung (Cerebras / self-hosted) only if all Groq models fail.
+
+This supersedes the "default to `openai/gpt-oss-120b`" conclusion above. That
+reasoning was right about shape guarantees but drew the wrong operational conclusion:
+it optimised the schema case by making *every* call pay 120b latency, including the
+majority that supply no schema. Ordering fastest-first and stepping sideways on a 400
+gets both — the common case is fast, and the schema case costs one extra Groq request
+instead of a whole provider's overhead.
+
+| Situation | What the rung does |
+|---|---|
+| No schema supplied | `llama-3.3-70b-versatile` with `json_object`, one request |
+| Schema supplied | primary is asked with `json_object`, since it is measured to reject schemas — the shape guarantee comes from `validate()`; only models measured to accept schemas are sent the real `json_schema` payload |
+| Schema-rejection 400 | advance to the next model in the ladder, logged, no cascade |
+| 429 / quota | cascade out of the rung immediately — a 429 is an account-level verdict and all models share the account, so walking the list would only collect a second 429 |
+| 5xx / timeout | advance to the next model; cascade only after the last one |
+| Unusable JSON | one repair retry per model, then advance; `validate()` stays the authority on every model |
+
+### `json_validate_failed` is a bad generation, not a capability verdict
+
+Probing `openai/gpt-oss-20b` with an identical schema-carrying request 14 times
+returned 200 on all but two, which came back 400:
+
+```
+{"error":{"message":"Failed to validate JSON. Please adjust your prompt...",
+          "type":"invalid_request_error","code":"json_validate_failed",
+          "failed_generation":""}}
+```
+
+Same key, same body, same model, roughly 1-in-6. This is Groq's own schema
+enforcement catching a bad generation before returning it — not the model refusing
+the format. The first implementation lumped it in with 5xx and skipped to the next
+model, which is wrong twice over: it spends the ladder on a fault that clears on
+retry, and on the last model it fails the click outright. It is now classified
+separately and handled by the same-model repair retry that already exists for replies
+that fail our own `validate()`.
+
+### Live verification
+
+A schema-carrying extraction through the rung answers on the primary model, because
+the primary is deliberately not asked for a schema it cannot honour:
+
+```
+answer: {"city":"Pune","country":"India"}
+answered by: llama-3.3-70b-versatile
+```
+
+Pinning the primary via `groqModel` with a schema still reproduces the raw 400, so
+the ladder does not hide underlying model behaviour from probes:
+
+```
+[pinned-primary] Groq llama-3.3-70b-versatile rejected json_schema and no models remain
+-> GroqUnavailableError
+```
+
+### Audit fidelity
+
+`recordLlmUsage` names the model that actually answered, not the one tried first:
+`runRung` accepts a thunk for the model field and `runGroqRung` fills it from the
+rung's `onModelResolved` callback. Without this an intra-rung retry would be invisible
+in exactly the table built to make provider behaviour auditable, and its latency would
+be misattributed to a model that only returned a 400.
+
+Covered by `server/groqModelLadder.test.ts` (12 tests), which stubs `fetch` rather
+than mocking `groqJsonCall`, so the assertions are about which HTTP requests actually
+leave the process and in what order.

@@ -530,3 +530,49 @@ export const researchCache = mysqlTable("research_cache", {
 
 export type ResearchCache = typeof researchCache.$inferSelect;
 export type InsertResearchCache = typeof researchCache.$inferInsert;
+
+/**
+ * One row per rung attempt in the AI provider ladder.
+ *
+ * Rows, not a counter column: a counter would have to be read-modify-written on
+ * every call, which races under the concurrent bulk jobs this app runs, and it
+ * would discard exactly the information needed to answer "why is today's research
+ * worse than yesterday's" — namely which rung served it and why the rung above
+ * declined. Aggregating rows by day is one GROUP BY; recovering per-rung history
+ * from a bumped integer is impossible.
+ *
+ * Failed attempts are recorded too. A ladder that silently fell through two rungs
+ * before answering looks identical to a healthy first-rung answer when only
+ * successes are logged, and that difference is the whole point of the audit.
+ */
+export const llmUsage = mysqlTable("llm_usage", {
+  id: int("id").autoincrement().primaryKey(),
+  /** Rung identity: "builtin" | "groq" | "selfhosted". */
+  provider: varchar("provider", { length: 32 }).notNull(),
+  /** Model actually asked, so cost/quality can be attributed within a provider. */
+  model: varchar("model", { length: 128 }),
+  /** Caller label (e.g. "research", "score"), for per-feature attribution. */
+  label: varchar("label", { length: 96 }),
+  /** 1 when this rung produced a usable, validated answer. */
+  ok: int("ok").notNull(),
+  /**
+   * Why this rung did not answer, drawn from a small vocabulary rather than free
+   * text so the ladder's behaviour stays queryable:
+   * "quota" | "unreachable" | "empty" | "error".
+   */
+  outcome: varchar("outcome", { length: 32 }),
+  /** Truncated diagnostic; never the full prompt or reply. */
+  detail: varchar("detail", { length: 500 }),
+  ms: int("ms").default(0).notNull(),
+  /**
+   * Local calendar day as YYYY-MM-DD, denormalised on write. Free-tier limits
+   * reset on a daily boundary, so the day is the unit these rows are read by;
+   * deriving it from `createdAt` at query time would make every dashboard read
+   * depend on the server's timezone at that moment rather than at call time.
+   */
+  day: varchar("day", { length: 10 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type LlmUsage = typeof llmUsage.$inferSelect;
+export type InsertLlmUsage = typeof llmUsage.$inferInsert;
