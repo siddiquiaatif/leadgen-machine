@@ -880,3 +880,28 @@ Day 1 as sent and schedules the rest — so the burst risk lives in the cron onl
 - [x] Mobile sweep at 375px: SectionLabel actions now wrap instead of overlapping the rule;
       deliverability stats go single-column below sm
 - [ ] Deferred by design: enrichment depth cannot distinguish "ran, found nothing" from "never ran" without a payload change (presentation cannot fix; recorded as a recommendation)
+
+## Pipeline Brain screen at /brain (spec: LEADLINE-BRAIN-SCREEN-PROMPT.txt)
+
+- [x] Phase 1 — BRAIN-AUDIT.md: real schema field names/types/nullability for every field §4 names, divergences flagged
+- [x] Phase 1 — reuse inventory: Terminal primitives + client/src/lib/viz helpers usable as-is
+- [x] Phase 1 — per-visualization verdict: composable from existing procedures vs needs a new read-only query, with justification
+- [x] Phase 1 — list every count that can be null (never ran) versus 0 (ran, found none)
+- [x] Phase 2 — add only the justified read-only procedures (leadgen.analytics.brain.graph / brain.counts)
+- [x] Phase 2 — payload preserves null-vs-zero; unit tests added; suite stays green (766 pass, +39 new)
+- [x] Phase 3 — confirm `--ease` on bare `:root`; port any tokens not already defined (all present already; nothing to port)
+- [x] Phase 3 — port the full motion library incl. the reduced-motion block in the same change (only gap was the marching-dash reset; added + covered by brainMotion.test.ts)
+- [x] Phase 3 — theme-flip gate: data-theme=light re-themes every existing screen before building components (verified on activity/settings/products via new `?theme=` override)
+- [x] Phase 4 — viz/gateLadder.ts + unit tests, then the Gate Ladder renderer
+- [x] Phase 4 — Gate Ladder: 2 heavy chokepoint rungs, `inconclusive` as its own outcome, `--ok` fill only on confirmed_deliverable, totals line with denominator
+- [x] Phase 4 — Evidence Core: rings per subsystem, gauge = real_send / all graded, loud webhook ring
+- [x] Phase 4 — Grade Donut: exact gradeLabels, sixth ungraded slice, dns_assessment footer
+- [x] Phase 4 — Queue Spine: real batch/concurrency constants, failed and skipped never summed, animate only when draining
+- [x] Phase 4 — Stall Lanes: 4 lanes, position encodes staleness, printed gravity rule, `quiet` when empty
+- [x] Phase 4 — viz/brainGraph.ts radial layout + tests (FNV-1a seed, 2dp rounding), then the graph renderer
+- [x] Phase 4 — graph: focusable nodes, per-frame camera lerp (0.075 / 0.3 / 1 reduced), counter-scaled labels, self-describing legend
+- [x] Phase 5 — assemble BrainPage, add /brain route + nav entry, detail panel that pushes not overlays
+- [x] Phase 5 — brainInputs.ts adapters + 23 unit tests; subtitle now always states the scheduling fact
+- [x] Phase 5 — all five mandatory honesty statements present without hovering (locations recorded in BRAIN-NOTES.md §2)
+- [x] Phase 5 — BRAIN-NOTES.md: schema divergences, honesty statement locations, deferred ideas, git diff --stat proof
+- [ ] Phase 6 — acceptance: tsc clean, tests green with no existing test edited, zero mutations, theme flip, reduced motion, empty-DB state

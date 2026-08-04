@@ -10,6 +10,7 @@ import {
   appSettings,
 } from "../drizzle/schema";
 import { InsertImportJob, importJobs, InsertBulkJob, bulkJobs } from "../drizzle/schema";
+import { replies, emailDeliverability } from "../drizzle/schema";
 import {
   InsertCompanyEntity, companyEntities,
   InsertCompanyOfficer, companyOfficers,
@@ -658,4 +659,195 @@ export async function listCompanyOfficers(entityId: number) {
   return db.select().from(companyOfficers)
     .where(eq(companyOfficers.entityId, entityId))
     .orderBy(companyOfficers.seniorityRank);
+}
+
+/* ---------- Pipeline Brain (read-only aggregates) ---------- */
+
+/**
+ * Lead rows for the Brain graph, capped and ordered by recency.
+ *
+ * Returns the capped slice AND the uncapped total as separate values, because
+ * the screen is required to print `showing 300 of N` rather than truncate
+ * silently. Deriving the total from the slice length would make the cap
+ * invisible exactly when it starts mattering.
+ *
+ * `verifiedExtract` is selected because the surviving-address count per lead can
+ * only be read out of that JSON payload; nothing persists it as a column.
+ */
+export async function listBrainLeads(userId: number, productId: number | undefined, cap: number) {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(leads.userId, userId), eq(leads.productId, productId))
+    : eq(leads.userId, userId);
+
+  const [rows, totalRows] = await Promise.all([
+    db.select({
+      id: leads.id,
+      companyName: leads.companyName,
+      productId: leads.productId,
+      stage: leads.stage,
+      scoreLabel: leads.scoreLabel,
+      scoreValue: leads.scoreValue,
+      source: leads.source,
+      researchStatus: leads.researchStatus,
+      enrichmentStatus: leads.enrichmentStatus,
+      verifiedExtractStatus: leads.verifiedExtractStatus,
+      verifiedExtractAt: leads.verifiedExtractAt,
+      verifiedExtract: leads.verifiedExtract,
+      meetingStatus: leads.meetingStatus,
+      hotAlertSent: leads.hotAlertSent,
+      email: leads.email,
+      updatedAt: leads.updatedAt,
+    }).from(leads).where(cond).orderBy(desc(leads.updatedAt)).limit(cap),
+    db.select({ n: sql<number>`count(*)` }).from(leads).where(cond),
+  ]);
+
+  return { rows, total: Number(totalRows[0]?.n ?? 0) };
+}
+
+/**
+ * Pipeline-wide status tallies computed in SQL rather than in JS.
+ *
+ * The gate ladder needs counts over EVERY lead, not just the 300 shown in the
+ * graph, otherwise the ladder would silently describe a subset while claiming to
+ * describe the pipeline. Doing it as grouped counts keeps that correct without
+ * pulling every row into memory.
+ */
+export async function getBrainStatusCounts(userId: number, productId?: number) {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(leads.userId, userId), eq(leads.productId, productId))
+    : eq(leads.userId, userId);
+
+  const [research, enrichment, extract, score, stage, source, total] = await Promise.all([
+    db.select({ k: leads.researchStatus, n: sql<number>`count(*)` }).from(leads).where(cond).groupBy(leads.researchStatus),
+    db.select({ k: leads.enrichmentStatus, n: sql<number>`count(*)` }).from(leads).where(cond).groupBy(leads.enrichmentStatus),
+    db.select({ k: leads.verifiedExtractStatus, n: sql<number>`count(*)` }).from(leads).where(cond).groupBy(leads.verifiedExtractStatus),
+    db.select({ k: leads.scoreLabel, n: sql<number>`count(*)` }).from(leads).where(cond).groupBy(leads.scoreLabel),
+    db.select({ k: leads.stage, n: sql<number>`count(*)` }).from(leads).where(cond).groupBy(leads.stage),
+    db.select({ k: leads.source, n: sql<number>`count(*)` }).from(leads).where(cond).groupBy(leads.source),
+    db.select({ n: sql<number>`count(*)` }).from(leads).where(cond),
+  ]);
+
+  const tally = (rows: Array<{ k: string | null; n: number }>) => {
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.k ?? "null"] = Number(r.n);
+    return out;
+  };
+
+  return {
+    total: Number(total[0]?.n ?? 0),
+    research: tally(research),
+    enrichment: tally(enrichment),
+    extract: tally(extract),
+    score: tally(score),
+    stage: tally(stage),
+    source: tally(source),
+  };
+}
+
+/**
+ * Whether the deliverability table holds anything at all, plus the send-evidence
+ * counters the Evidence Core gauge needs.
+ *
+ * `deliverability.stats` already aggregates grades, but it returns all-zeros both
+ * when the table is empty and when the DB is unreachable — so it cannot answer
+ * "has this ever run". That distinction is the whole point of this screen, hence
+ * this separate row-presence probe.
+ */
+export async function getBrainDeliverabilityPresence() {
+  const db = await getDb();
+  if (!db) return null;
+  const [rows] = await db
+    .select({
+      n: sql<number>`count(*)`,
+      sends: sql<number>`coalesce(sum(${emailDeliverability.sentCount}), 0)`,
+      delivered: sql<number>`coalesce(sum(${emailDeliverability.deliveredCount}), 0)`,
+      hardBounces: sql<number>`coalesce(sum(${emailDeliverability.hardBounceCount}), 0)`,
+      softBounces: sql<number>`coalesce(sum(${emailDeliverability.softBounceCount}), 0)`,
+      complaints: sql<number>`coalesce(sum(${emailDeliverability.complaintCount}), 0)`,
+      withSendGrade: sql<number>`sum(case when ${emailDeliverability.sendGrade} is not null then 1 else 0 end)`,
+    })
+    .from(emailDeliverability);
+  return {
+    rowCount: Number(rows?.n ?? 0),
+    sends: Number(rows?.sends ?? 0),
+    delivered: Number(rows?.delivered ?? 0),
+    hardBounces: Number(rows?.hardBounces ?? 0),
+    softBounces: Number(rows?.softBounces ?? 0),
+    complaints: Number(rows?.complaints ?? 0),
+    withSendGrade: Number(rows?.withSendGrade ?? 0),
+  };
+}
+
+/** Outreach send/reply tallies, used by the send and webhook rungs. */
+export async function getBrainOutreachCounts(userId: number) {
+  const db = await requireDb();
+  const [byStatus, replyRows, sentLeads] = await Promise.all([
+    db.select({ k: outreachMessages.status, n: sql<number>`count(*)` })
+      .from(outreachMessages).where(eq(outreachMessages.userId, userId)).groupBy(outreachMessages.status),
+    db.select({ k: replies.sentiment, n: sql<number>`count(*)` })
+      .from(replies).where(eq(replies.userId, userId)).groupBy(replies.sentiment),
+    db.select({ leadId: outreachMessages.leadId, lastSentAt: sql<Date | null>`max(${outreachMessages.sentAt})` })
+      .from(outreachMessages).where(eq(outreachMessages.userId, userId)).groupBy(outreachMessages.leadId),
+  ]);
+
+  const tally = (rows: Array<{ k: string | null; n: number }>) => {
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.k ?? "null"] = Number(r.n);
+    return out;
+  };
+
+  const [openReplies] = await db.select({ n: sql<number>`count(*)` })
+    .from(replies).where(and(eq(replies.userId, userId), eq(replies.status, "open")));
+
+  return {
+    byStatus: tally(byStatus),
+    sentiment: tally(replyRows),
+    openReplies: Number(openReplies?.n ?? 0),
+    perLead: sentLeads.map(r => ({
+      leadId: r.leadId,
+      lastSentAt: r.lastSentAt ? new Date(r.lastSentAt).getTime() : null,
+    })),
+  };
+}
+
+/** Lead ids that have at least one reply, for the "sent, no reply" stall lane. */
+export async function listBrainRepliedLeadIds(userId: number) {
+  const db = await requireDb();
+  const rows = await db.select({ leadId: replies.leadId })
+    .from(replies).where(eq(replies.userId, userId)).groupBy(replies.leadId);
+  return rows.map(r => r.leadId);
+}
+
+/**
+ * Effective-grade distribution for the donut.
+ *
+ * The effective grade is send evidence when present, otherwise the DNS
+ * assessment — the same precedence `effectiveGrade` applies per row. Expressing
+ * it as one grouped count keeps the donut consistent with the detail views
+ * without loading every address.
+ */
+export async function getBrainGradeDistribution() {
+  const db = await getDb();
+  if (!db) return null;
+  // Grouping by the two raw columns rather than by the COALESCE expression: this
+  // database runs with `ONLY_FULL_GROUP_BY`, which rejects selecting a projected
+  // expression built from columns that are not themselves in the GROUP BY. The
+  // precedence fold (send evidence beats DNS assessment) is applied in JS below,
+  // which produces exactly the same buckets from at most a few dozen rows.
+  const rows = await db
+    .select({
+      sendGrade: emailDeliverability.sendGrade,
+      assessedGrade: emailDeliverability.assessedGrade,
+      n: sql<number>`count(*)`,
+    })
+    .from(emailDeliverability)
+    .groupBy(emailDeliverability.sendGrade, emailDeliverability.assessedGrade);
+  const out: Record<string, number> = {};
+  for (const r of rows) {
+    const key = r.sendGrade ?? r.assessedGrade ?? "ungraded";
+    out[key] = (out[key] ?? 0) + Number(r.n);
+  }
+  return out;
 }

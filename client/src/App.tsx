@@ -12,6 +12,7 @@ import LeadsPage from "./pages/LeadsPage";
 import LeadDetailPage from "./pages/LeadDetailPage";
 import PipelinePage from "./pages/PipelinePage";
 import AnalyticsPage from "./pages/AnalyticsPage";
+import BrainPage from "./pages/BrainPage";
 import ActivityPage from "./pages/ActivityPage";
 import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
@@ -35,6 +36,7 @@ function Router() {
           <Route path={"/inbox"} component={InboxPage} />
           <Route path={"/templates"} component={TemplatesPage} />
           <Route path={"/analytics"} component={AnalyticsPage} />
+          <Route path={"/brain"} component={BrainPage} />
           <Route path={"/activity"} component={ActivityPage} />
           <Route path={"/settings"} component={SettingsPage} />
           <Route path={"/404"} component={NotFound} />

@@ -35,10 +35,177 @@ import {
   setFollowupDailyCap,
   setPublicBaseUrl,
 } from "./outreachSettings";
+import { buildGateRungs, buildQueueHubs, buildStallLanes, gateLadderTotals, type MaybeCount } from "./brainData";
+import { BATCH_SIZE as BULK_BATCH_SIZE, KIND_LABELS as BULK_KIND_LABELS, LEAD_CONCURRENCY } from "./bulkQueue";
+import { BATCH_SIZE as IMPORT_BATCH_SIZE } from "./importQueue";
+import { deriveCronFacts, type RawScheduleJob } from "./brainCron";
+import { deliverabilityStats } from "./deliverabilityStore";
+import { smtpEgressStatus } from "./smtpProbe";
+import { registryAvailability } from "./registry";
+import { listHeartbeatJobs } from "./_core/heartbeat";
+import { COOKIE_NAME } from "@shared/const";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
 const meetingEnum = z.enum(["none", "requested", "confirmed", "completed"]);
+
+/**
+ * How many lead nodes the Brain graph will draw.
+ *
+ * The cap exists because the graph is an SVG and a few thousand nodes stops being
+ * readable long before it stops being renderable. The procedure returns the
+ * uncapped total alongside, so the screen can say "showing N of M" rather than
+ * quietly implying the pipeline is smaller than it is.
+ */
+const NODE_CAP = 300;
+
+/**
+ * Read the per-address figures that only exist inside the stored extract JSON.
+ *
+ * Nothing persists a surviving-address count as a column, so the alternative to
+ * parsing here would be inventing the number. Malformed or absent payloads yield
+ * zeros rather than throwing, because one bad row should not blank the screen.
+ */
+function parseExtract(raw: string | null): {
+  seen: number;
+  syntaxOk: number;
+  surviving: number;
+  confirmedMailboxes: number;
+} {
+  if (!raw) return { seen: 0, syntaxOk: 0, surviving: 0, confirmedMailboxes: 0 };
+  try {
+    const parsed = JSON.parse(raw) as VerifiedExtract;
+    const addresses = [
+      ...(parsed.companyEmails ?? []),
+      ...(parsed.people ?? []).flatMap(p => p.emails ?? []),
+    ];
+    const seen = addresses.length;
+    // Every stored address already passed syntax validation at write time, so
+    // "well-formed" is the count of rows that exist, not a re-check.
+    const syntaxOk = seen;
+    const surviving = addresses.filter(a => a.status === "verified" && !a.suppressed).length;
+    const confirmedMailboxes = addresses.filter(a => a.confidence === "mailbox_confirmed").length;
+    return { seen, syntaxOk, surviving, confirmedMailboxes };
+  } catch {
+    return { seen: 0, syntaxOk: 0, surviving: 0, confirmedMailboxes: 0 };
+  }
+}
+
+/**
+ * Ask the scheduler what is actually registered.
+ *
+ * Returns null schedules (not an empty list) when the lookup fails, so the Brain
+ * can distinguish "no schedules exist" from "we could not find out" — those are
+ * different facts and only one of them is a pipeline problem.
+ */
+async function readCronFacts(req: { headers: Record<string, unknown> }) {
+  const now = Date.now();
+  try {
+    const cookieHeader = typeof req.headers.cookie === "string" ? req.headers.cookie : "";
+    const match = cookieHeader
+      .split(";")
+      .map(c => c.trim())
+      .find(c => c.startsWith(`${COOKIE_NAME}=`));
+    let token = match ? decodeURIComponent(match.slice(COOKIE_NAME.length + 1)) : undefined;
+    if (!token) {
+      const auth = req.headers.authorization;
+      if (typeof auth === "string" && auth.startsWith("Bearer ")) token = auth.slice(7);
+    }
+    if (!token) {
+      return deriveCronFacts(null, now, "no session token available to query the scheduler");
+    }
+    const res = await listHeartbeatJobs(token, { pageSize: 50 });
+    const jobs: RawScheduleJob[] = res.jobs.map(j => ({
+      name: j.name,
+      cronExpression: j.cronExpression,
+      isEnable: j.isEnable,
+      lastExecutedAt: j.lastExecutedAt ?? null,
+      nextExecutionAt: j.nextExecutionAt ?? null,
+    }));
+    return deriveCronFacts(jobs, now);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "unknown error";
+    return deriveCronFacts(null, now, `scheduler lookup failed: ${detail}`);
+  }
+}
+
+/**
+ * Queue depth from the job tables.
+ *
+ * Both tables are currently empty, and that is reported as `hasHistory: false`
+ * rather than as a queue of depth zero, because "nothing is waiting" and "this
+ * subsystem has never run" should not render identically.
+ */
+interface QueueRow {
+  status: string;
+  /** Items the job set out to process. */
+  total: number;
+  /** Items it has finished, successfully or not. */
+  processed: number;
+  /** Statuses that mean work is still outstanding for this table. */
+  activeStatuses: readonly string[];
+}
+
+export interface QueueSummary {
+  /** False when the table holds no row at all — never ran, as opposed to idle. */
+  hasHistory: boolean;
+  queued: MaybeCount;
+  running: MaybeCount;
+  done: MaybeCount;
+  failed: MaybeCount;
+  /** Items still outstanding across active jobs. */
+  pendingItems: MaybeCount;
+}
+
+function summarizeQueueRows(rows: QueueRow[]): QueueSummary {
+  if (rows.length === 0) {
+    return { hasHistory: false, queued: null, running: null, done: null, failed: null, pendingItems: null };
+  }
+  const byStatus: Record<string, number> = {};
+  let pendingItems = 0;
+  for (const r of rows) {
+    byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    if (r.activeStatuses.includes(r.status)) {
+      pendingItems += Math.max(0, r.total - r.processed);
+    }
+  }
+  return {
+    hasHistory: true,
+    // `paused` and `cancelled` are counted separately from `queued` on purpose:
+    // a job the user stopped is not waiting for a worker.
+    queued: byStatus.queued ?? 0,
+    running: (byStatus.running ?? 0) + (byStatus.researching ?? 0) + (byStatus.importing ?? 0),
+    done: byStatus.done ?? 0,
+    failed: (byStatus.failed ?? 0) + (byStatus.cancelled ?? 0),
+    pendingItems,
+  };
+}
+
+function summarizeQueues(
+  bulk: Array<{ status: string; totalCount: number; doneCount: number; failedCount: number; skippedCount: number }>,
+  imports: Array<{ status: string; totalRows: number; researchedCount: number; failedCount: number; skippedCount: number; duplicateCount: number }>,
+) {
+  return {
+    bulk: summarizeQueueRows(
+      bulk.map(r => ({
+        status: r.status,
+        total: r.totalCount,
+        processed: r.doneCount + r.failedCount + r.skippedCount,
+        activeStatuses: ["queued", "running"] as const,
+      })),
+    ),
+    imports: summarizeQueueRows(
+      imports.map(r => ({
+        status: r.status,
+        // Duplicates and junk rows never enter the research queue, so they are
+        // already accounted for rather than pending.
+        total: Math.max(0, r.totalRows - r.duplicateCount - r.skippedCount),
+        processed: r.researchedCount + r.failedCount,
+        activeStatuses: ["queued", "researching", "importing"] as const,
+      })),
+    ),
+  };
+}
 
 async function requireLead(leadId: number, userId: number) {
   const lead = await db.getLead(leadId, userId);
@@ -740,6 +907,198 @@ export const leadgenRouter = router({
       return { totalLeads, scoreDist, stageDist, outreachSent: sent, replies, meetingsBooked };
     }),
     activities: protectedProcedure.query(({ ctx }) => db.listActivities(ctx.user.id, 30)),
+  }),
+
+  /* ---------- Pipeline Brain (read-only; issues no mutations) ---------- */
+  brain: router({
+    /**
+     * Nodes and edges for the graph, plus the stall lanes.
+     *
+     * Capped at `NODE_CAP` rows but returns the uncapped total so the screen can
+     * print "showing N of M" — a cap the reader cannot see is a lie about scale.
+     */
+    graph: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const productId = input?.productId;
+        const { rows, total } = await db.listBrainLeads(ctx.user.id, productId, NODE_CAP);
+        const [outreach, repliedIds] = await Promise.all([
+          db.getBrainOutreachCounts(ctx.user.id),
+          db.listBrainRepliedLeadIds(ctx.user.id),
+        ]);
+
+        const repliedSet = new Set(repliedIds);
+        const lastSentByLead = new Map(outreach.perLead.map(p => [p.leadId, p.lastSentAt]));
+
+        const nodes = rows.map(r => {
+          const extract = parseExtract(r.verifiedExtract);
+          return {
+            id: r.id,
+            companyName: r.companyName,
+            stage: r.stage,
+            scoreLabel: r.scoreLabel,
+            scoreValue: r.scoreValue,
+            source: r.source,
+            researchStatus: r.researchStatus,
+            enrichmentStatus: r.enrichmentStatus,
+            verifiedExtractStatus: r.verifiedExtractStatus,
+            meetingStatus: r.meetingStatus,
+            hotAlertSent: r.hotAlertSent,
+            hasEmail: Boolean(r.email),
+            survivingAddresses: extract.surviving,
+            confirmedMailboxes: extract.confirmedMailboxes,
+            hasOutreach: lastSentByLead.has(r.id),
+            lastSentAt: lastSentByLead.get(r.id) ?? null,
+            hasReply: repliedSet.has(r.id),
+            updatedAt: (r.updatedAt ?? new Date(0)).getTime(),
+          };
+        });
+
+        const lanes = buildStallLanes({
+          now: Date.now(),
+          leads: nodes.map(n => ({
+            id: n.id,
+            companyName: n.companyName,
+            scoreValue: n.scoreValue,
+            scoreLabel: n.scoreLabel,
+            researchStatus: n.researchStatus,
+            enrichmentStatus: n.enrichmentStatus,
+            verifiedExtractStatus: n.verifiedExtractStatus,
+            hotAlertSent: n.hotAlertSent,
+            stage: n.stage,
+            updatedAt: n.updatedAt,
+            survivingAddresses: n.survivingAddresses,
+            hasOutreach: n.hasOutreach,
+            hasReply: n.hasReply,
+            lastSentAt: n.lastSentAt,
+          })),
+        });
+
+        return {
+          nodes,
+          lanes,
+          cap: NODE_CAP,
+          shown: nodes.length,
+          total,
+          /** True when the graph is a sample rather than the whole pipeline. */
+          capped: total > nodes.length,
+          generatedAt: Date.now(),
+        };
+      }),
+
+    /**
+     * Every aggregate the ladder, gauge, donut and spine need.
+     *
+     * Deliberately returns `null` (never `0`) for any subsystem that has never
+     * produced a row, and names the reason, so the client never has to guess
+     * whether a zero is measured or absent.
+     */
+    counts: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const productId = input?.productId;
+        const [status, presence, grades, outreach, bulkJobRows, importJobRows, leadRows] = await Promise.all([
+          db.getBrainStatusCounts(ctx.user.id, productId),
+          db.getBrainDeliverabilityPresence(),
+          db.getBrainGradeDistribution(),
+          db.getBrainOutreachCounts(ctx.user.id),
+          db.listBulkJobs(ctx.user.id, productId, 200),
+          db.listImportJobs(ctx.user.id, productId, 200),
+          db.listBrainLeads(ctx.user.id, productId, NODE_CAP),
+        ]);
+
+        const stats = presence && presence.rowCount > 0 ? await deliverabilityStats() : null;
+        const egress = smtpEgressStatus();
+        const cron = await readCronFacts(ctx.req);
+
+        // Address-level figures come out of the stored extracts, because nothing
+        // persists a per-address survivor count as a column.
+        let addressesSeen = 0;
+        let addressesSyntaxOk = 0;
+        for (const r of leadRows.rows) {
+          const e = parseExtract(r.verifiedExtract);
+          addressesSeen += e.seen;
+          addressesSyntaxOk += e.syntaxOk;
+        }
+
+        const sent = (outreach.byStatus.sent ?? 0) + (outreach.byStatus.replied ?? 0);
+        const hasSendEvidence = (presence?.withSendGrade ?? 0) > 0 || (presence?.sends ?? 0) > 0;
+
+        const rungs = buildGateRungs({
+          totalLeads: status.total,
+          researchDone: status.research.done ?? 0,
+          researchFailed: status.research.failed ?? 0,
+          researchPending: status.research.pending ?? 0,
+          scored: (status.score.hot ?? 0) + (status.score.warm ?? 0) + (status.score.cold ?? 0),
+          enrichDone: status.enrichment.done ?? 0,
+          enrichFailed: status.enrichment.failed ?? 0,
+          enrichNone: status.enrichment.none ?? 0,
+          extractDone: status.extract.done ?? 0,
+          extractFailed: status.extract.failed ?? 0,
+          extractNone: status.extract.none ?? 0,
+          addressesSeen,
+          addressesSyntaxOk,
+          // No probe outcome is persisted anywhere, so every branch is unknown
+          // rather than zero. Recording them needs a write-path change.
+          probe: {
+            mailboxExists: null,
+            mailboxRejected: null,
+            catchAll: null,
+            inconclusive: null,
+            unsupported: null,
+          },
+          smtpEgressBlocked: egress.known ? !egress.ok : null,
+          smtpEgressDetail: egress.detail,
+          deliverability: {
+            hasRows: (presence?.rowCount ?? 0) > 0,
+            assessedOnly: stats?.assessedOnly ?? 0,
+            confirmedDeliverable: stats?.confirmedDeliverable ?? 0,
+            confirmedInvalid: stats?.confirmedInvalid ?? 0,
+            suppressed: stats?.suppressed ?? 0,
+          },
+          sent,
+          webhookEvents: hasSendEvidence ? presence!.withSendGrade : null,
+          bounced: hasSendEvidence ? presence!.hardBounces + presence!.softBounces : null,
+        });
+
+        return {
+          totals: { ...status, gate: gateLadderTotals(rungs) },
+          rungs,
+          grades: presence && presence.rowCount > 0 ? grades : null,
+          gradesReason:
+            presence === null
+              ? "database unreachable, so no grade can be read"
+              : presence.rowCount === 0
+                ? "no address has been assessed or sent to yet"
+                : undefined,
+          deliverability: presence,
+          outreach: {
+            sent,
+            drafts: outreach.byStatus.draft ?? 0,
+            replied: outreach.byStatus.replied ?? 0,
+            sentiment: outreach.sentiment,
+            openReplies: outreach.openReplies,
+          },
+          smtpEgress: egress,
+          cron,
+          queue: summarizeQueues(bulkJobRows, importJobRows),
+          // Per-queue hubs carry the drain's real batch size and concurrency, so
+          // the spine never restates constants that could silently drift.
+          hubs: buildQueueHubs(
+            bulkJobRows,
+            importJobRows,
+            {
+              bulkBatch: BULK_BATCH_SIZE,
+              bulkConcurrency: LEAD_CONCURRENCY,
+              bulkLabels: BULK_KIND_LABELS,
+              importBatch: IMPORT_BATCH_SIZE,
+            },
+            Date.now(),
+          ),
+          registry: registryAvailability(),
+          generatedAt: Date.now(),
+        };
+      }),
   }),
 
   /* ---------- Feature 19: Reply Inbox ---------- */

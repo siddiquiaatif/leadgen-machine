@@ -31,6 +31,23 @@ function normalizeTheme(value: string | null | undefined): Theme | null {
   return (THEMES as readonly string[]).includes(value) ? (value as Theme) : null;
 }
 
+/**
+ * `?theme=light` forces a theme for the current load without writing to the
+ * stored preference. The pre-paint script in `index.html` reads the same
+ * parameter; this function is what stops React from overwriting that choice a
+ * moment later during hydration. Its practical purpose is to make the light
+ * theme — the proof that no component names a colour directly — inspectable on
+ * any screen by URL alone.
+ */
+function themeFromQuery(): Theme | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return normalizeTheme(new URLSearchParams(window.location.search).get("theme"));
+  } catch {
+    return null;
+  }
+}
+
 interface ThemeContextType {
   theme: Theme;
   setTheme: (theme: Theme) => void;
@@ -66,7 +83,12 @@ export function ThemeProvider({
 }: ThemeProviderProps) {
   const fallback = normalizeTheme(defaultTheme) ?? DEFAULT_THEME;
 
+  // Resolved once per mount: a forced theme must not be re-read on every
+  // render, and must not be written back to storage.
+  const [forced] = useState<Theme | null>(() => themeFromQuery());
+
   const [theme, setThemeState] = useState<Theme>(() => {
+    if (forced) return forced;
     if (!switchable) return fallback;
     try {
       // The pre-paint script in index.html has already applied this value, so
@@ -80,13 +102,16 @@ export function ThemeProvider({
   useEffect(() => {
     applyTheme(theme);
     if (!switchable) return;
+    // A theme forced by URL is a temporary inspection aid, so it deliberately
+    // does not overwrite whatever the user actually chose.
+    if (forced) return;
     try {
       localStorage.setItem("theme", theme);
     } catch {
       // Storage can be unavailable (private mode); the theme still applies for
       // this session, it just will not persist.
     }
-  }, [theme, switchable]);
+  }, [theme, switchable, forced]);
 
   const setTheme = (next: Theme) => {
     setThemeState(normalizeTheme(next) ?? fallback);

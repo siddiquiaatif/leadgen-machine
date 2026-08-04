@@ -23,6 +23,7 @@ import { useIsMobile } from "@/hooks/useMobile";
 import {
   Activity as ActivityIcon,
   BarChart3,
+  BrainCircuit,
   Columns3,
   FileText,
   Inbox,
@@ -53,6 +54,7 @@ const menuItems = [
   { icon: Inbox, label: "Inbox", path: "/inbox" },
   { icon: FileText, label: "Templates", path: "/templates" },
   { icon: BarChart3, label: "Analytics", path: "/analytics" },
+  { icon: BrainCircuit, label: "The Brain", path: "/brain" },
   { icon: ActivityIcon, label: "Activity", path: "/activity" },
   { icon: SettingsIcon, label: "Settings", path: "/settings" },
 ];

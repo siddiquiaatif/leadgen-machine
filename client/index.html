@@ -24,6 +24,16 @@
         } catch (e) {
           /* private mode / storage disabled — fall back to the default */
         }
+        /* `?theme=light` forces a theme for one load without touching the
+           stored preference. This exists so the light theme — which is the
+           proof that no component names a colour directly — can be inspected
+           on any screen by URL, including by automated capture. */
+        try {
+          var q = new URLSearchParams(location.search).get("theme");
+          if (q && THEMES.indexOf(q) !== -1) t = q;
+        } catch (e) {
+          /* URLSearchParams unavailable — keep the resolved theme */
+        }
         var root = document.documentElement;
         root.setAttribute("data-theme", t);
         /* Keep the legacy class in sync: shadcn's `dark:` variant and the

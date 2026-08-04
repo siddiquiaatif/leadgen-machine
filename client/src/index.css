@@ -926,4 +926,13 @@ html {
   .dot.pulse {
     opacity: 1 !important;
   }
+  /* Marching dashes stop mid-cycle when their animation is cut to 0.001ms,
+     which leaves the dash pattern frozen at an arbitrary offset and reads as a
+     misaligned stroke rather than a still one. Resetting the offset returns
+     every path to its authored phase. */
+  .live-path,
+  .edge-active,
+  .ray {
+    stroke-dashoffset: 0 !important;
+  }
 }
