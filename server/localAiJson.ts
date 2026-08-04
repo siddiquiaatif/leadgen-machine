@@ -32,11 +32,13 @@ import {
   formatPageBodies,
   formatSearchResults,
   getAiConfig,
+  getLastSearchEngine,
   ollamaChat,
   parseLocalAiJson,
   runSearchQueries,
   selectSnippets,
   type PageBody,
+  type SearchEngine,
   type SearchResult,
 } from "./selfHostedAi";
 
@@ -212,10 +214,23 @@ export async function groundWithPages(
 }
 
 /** Cites only the results that actually reached the prompt. */
-export function citeSources(chosen: SearchResult[], all: SearchResult[]): string {
+/**
+ * Cites only the results that actually reached the prompt, naming the engine that
+ * served them.
+ *
+ * The engine label defaults to whatever `runSearchQueries` last recorded rather than
+ * being a required argument, so existing callers keep working and cannot accidentally
+ * pass a stale value. It is overridable for tests.
+ */
+export function citeSources(
+  chosen: SearchResult[],
+  all: SearchResult[],
+  engine: SearchEngine = getLastSearchEngine(),
+): string {
   if (chosen.length === 0) return "";
   const extra = all.length > chosen.length ? ` (top ${chosen.length} of ${all.length})` : "";
-  return `Grounded in ${chosen.length} web result${chosen.length === 1 ? "" : "s"} via self-hosted search${extra}:\n${chosen
+  const engineLabel = engine === "hosted" ? "hosted web search" : "self-hosted search";
+  return `Grounded in ${chosen.length} web result${chosen.length === 1 ? "" : "s"} via ${engineLabel}${extra}:\n${chosen
     .map(r => `- ${r.title || r.url} (${r.url})`)
     .join("\n")}`;
 }

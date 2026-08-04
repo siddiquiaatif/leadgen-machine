@@ -44,6 +44,145 @@ function SettingsPanel({
   );
 }
 
+/** Provider keys the ladder can report, in ladder order, with display names. */
+const PROVIDER_LABELS: Record<string, string> = {
+  builtin: "Manus built-in",
+  groq: "Groq",
+  cerebras: "Cerebras",
+  selfhosted: "Self-hosted",
+};
+
+/**
+ * Reads the ladder's audit trail so a fallback is visible after the fact.
+ *
+ * Shows counters rather than a live "current provider" indicator because there is no
+ * such thing: the ladder decides per call, so the honest answer is a distribution over
+ * recent calls, not a single state. A single-state badge would be wrong exactly when it
+ * mattered — during the partial degradation this panel exists to reveal.
+ */
+function AiDiagnosticsPanel() {
+  const { data, isLoading, refetch, isRefetching } =
+    trpc.leadgen.settings.getAiDiagnostics.useQuery();
+
+  if (isLoading) {
+    return (
+      <div className="space-y-3">
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
+      </div>
+    );
+  }
+
+  // The procedure degrades to empty lists rather than throwing, so distinguish
+  // "audit unavailable" from "nothing has run yet" — they need different actions.
+  if (data && !data.available) {
+    return (
+      <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+        The usage audit could not be read, so provider activity is unavailable. AI calls
+        themselves are unaffected — the ladder never depends on this table.
+      </p>
+    );
+  }
+
+  const totals = data?.totals ?? [];
+  const recent = data?.recent ?? [];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--text-3)" }}>
+          Today · {data?.day}
+        </span>
+        <Button
+          variant="outline"
+          onClick={() => refetch()}
+          disabled={isRefetching}
+          className="h-7 text-[10px] uppercase tracking-[0.18em]"
+        >
+          {isRefetching ? "Refreshing…" : "Refresh"}
+        </Button>
+      </div>
+
+      {totals.length === 0 ? (
+        <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+          No AI calls recorded today. Counters appear here as soon as a feature runs.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {totals.map(row => {
+            const attempts = Number(row.attempts ?? 0);
+            const successes = Number(row.successes ?? 0);
+            const quota = Number(row.quotaRefusals ?? 0);
+            const unreachable = Number(row.unreachable ?? 0);
+            const avgMs = Number(row.avgMs ?? 0);
+            // Any success at all is the useful signal: a provider that answered some
+            // calls is working, whereas 0/N means it is effectively out of the ladder.
+            const healthy = successes > 0;
+            return (
+              <div
+                key={row.provider}
+                className="p-3 space-y-1.5"
+                style={{
+                  border: "1px solid var(--border-t)",
+                  borderLeft: `3px solid ${healthy ? "var(--ok)" : "var(--err)"}`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-2"
+                    style={{ color: "var(--text)" }}
+                  >
+                    <Dot state={healthy ? "ok" : "err"} />
+                    {PROVIDER_LABELS[row.provider] ?? row.provider}
+                  </span>
+                  <Badge role={healthy ? "ok" : "err"} ghost>
+                    {successes}/{attempts} ok
+                  </Badge>
+                </div>
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
+                  {avgMs > 0 ? `${avgMs} ms average` : "no timing recorded"}
+                  {quota > 0 ? ` · ${quota} refused for quota` : ""}
+                  {unreachable > 0 ? ` · ${unreachable} unreachable` : ""}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {recent.length > 0 ? (
+        <div className="space-y-2">
+          <p className="text-[10px] uppercase tracking-[0.14em]" style={{ color: "var(--text-3)" }}>
+            Recent attempts
+          </p>
+          <div className="space-y-1">
+            {recent.map(row => (
+              <div
+                key={row.id}
+                className="flex items-center justify-between gap-3 py-1.5 text-[11px]"
+                style={{ borderBottom: "1px solid var(--border-t)", color: "var(--text-2)" }}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Dot state={row.ok ? "ok" : "err"} />
+                  <span className="truncate" style={{ color: "var(--text)" }}>
+                    {PROVIDER_LABELS[row.provider] ?? row.provider}
+                    {row.model ? ` · ${row.model}` : ""}
+                  </span>
+                </span>
+                <span className="shrink-0 tabular-nums" style={{ color: "var(--text-3)" }}>
+                  {row.label ? `${row.label} · ` : ""}
+                  {row.ms ? `${row.ms} ms` : "—"}
+                  {row.createdAt ? ` · ${new Date(row.createdAt).toLocaleTimeString()}` : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Settings for whichever model backend serves the app's AI features.
  *
@@ -155,10 +294,10 @@ export default function SettingsPage() {
         subtitle="AI provider · self-hosted stack · outreach pacing"
       />
       <p className="text-sm leading-relaxed mb-6" style={{ color: "var(--text-2)" }}>
-        Leadline's AI features can run on the Manus built-in models or on your own machine
-        (SearXNG for web search, Ollama for the language model, both reached through one
-        tunnel). Web search always runs on your machine; only the language model changes
-        with the setting below.
+        Leadline's AI features run on whichever provider is available, in a fixed order:
+        the setting below chooses the starting point, and a call that cannot be served
+        steps down the ladder rather than failing. Web search prefers your own SearXNG
+        instance and falls back to hosted search only when every query to your box fails.
       </p>
 
       <div className="space-y-4">
@@ -264,9 +403,10 @@ export default function SettingsPage() {
               ) : null}
 
               <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
-                If the built-in provider runs out of credits mid-run, Leadline falls back
-                to your self-hosted model for that call rather than failing the action.
-                The reverse never happens — a local model being offline will not silently
+                If the built-in provider runs out of credits mid-run, Leadline steps down
+                to the next free provider for that call rather than failing the action:
+                Groq, then Cerebras, then your self-hosted model. The ladder only ever
+                moves in that direction — a local model being offline will not silently
                 start spending credits.
               </p>
             </>
@@ -275,8 +415,15 @@ export default function SettingsPage() {
         </SettingsPanel>
 
         <SettingsPanel
+          label="Provider activity"
+          description="Which provider actually served your AI calls. The fallback ladder is silent by design, so this is the only place a degraded run is visible."
+        >
+          <AiDiagnosticsPanel />
+        </SettingsPanel>
+
+        <SettingsPanel
           label="Self-hosted AI stack"
-          description="Update these if your tunnel URL changes or you pull a different model. Search uses this tunnel regardless of which provider is selected."
+          description="Update these if your tunnel URL changes or you pull a different model. Search tries this tunnel first no matter which provider is selected, so keeping it up keeps search free and unmetered."
         >
           <div className="space-y-5">
           {isLoading ? (

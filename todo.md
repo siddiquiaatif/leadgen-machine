@@ -618,10 +618,13 @@ Two issues to fix:
 - [x] Tests for the reasoning/truncation path and the timeout constants — `generateProductDetails.test.ts`
       ("empty-content failures on the native route", 4 tests) plus the existing timeout block in
       `localAiJson.test.ts`.
-- [ ] BLOCKED: verify product-details generation end to end against the live stack. The tunnel
-      `unfilled-coastal-donation.ngrok-free.dev` is down again — both `/search/search` and
-      `/ollama/api/tags` return HTTP 404 (ERR_NGROK_3200, the reserved domain is unbound), so no real
-      generation can be timed from here. Needs the user's laptop agent running.
+- [x] UNBLOCKED WITHOUT THE TUNNEL (2026-08-05): verify product-details generation end to end. The
+      tunnel is still down, but this no longer blocks verification — the Groq rung supplies inference
+      and the Tavily rung supplies grounding, so the whole feature ran without the user's laptop.
+      `generateProductDetails("Zoho Corporation")`: 20.6s total, all six fields populated, 15 hosted
+      results found, audit row `groq | llama-3.3-70b-versatile | ok=1 | 3002ms`. Full output in
+      `notes/groq-rung-probe.md`. Note this verifies the FEATURE, not the self-hosted route — the
+      Ollama path's own live numbers still need the user's box.
 
 ### Performance fix — native /api/chat + tighter grounding (2026-08-04, user-approved option 1+3)
 - [x] Switch the generation call to the native `/ollama/api/chat` with `think: false`; read
@@ -639,8 +642,10 @@ Two issues to fix:
       real prompt wire, own-domain promotion past higher-ranked pages, ranking preserved as
       tie-breaker, loose/failed domain hints harmless, unparseable URL tolerated, and each grounding
       rule asserted on the outgoing system prompt). Suite now 902 tests across 54 files.
-- [ ] BLOCKED with the item above: one real end-to-end generation (Zoho Corporation) reporting total
-      time, finish reason and the six fields. Cannot be run while the tunnel returns 404.
+- [x] SUPERSEDED by the run above: one real end-to-end generation (Zoho Corporation) with total time
+      and the six fields, served by Groq + hosted search rather than the local stack. The self-hosted
+      route's own timing (the `think: false` / 120s ceiling claims in this section) remains unmeasured
+      live and still needs the user's laptop.
 
 ## GLEIF global pre-resolution layer (2026-08-04)
 
@@ -1128,21 +1133,36 @@ that tunnel is down — the ladder is real but unreachable.
 
 ## Residual gaps found in the verified output (2026-08-05)
 
-- [ ] `researchSummary` hardcodes "via self-hosted search" (`localAiJson.ts:218`) and
+- [x] `researchSummary` hardcodes "via self-hosted search" (`localAiJson.ts:218`) and
       said so even though hosted search actually answered — make the label reflect the
-      engine that served the results
-- [ ] Surface the answering provider/model in the UI, not only in `llm_usage`, so a
-      fallback run is visible to the user rather than silent
+      engine that served the results. `runSearchQueries` now records the serving engine
+      and `citeSources` renders "via hosted web search" or "via self-hosted search"
+      accordingly; 4 tests including staleness between calls.
 - [ ] Grounding quality: 4 of 6 snippets for "Zoho Corporation" were pricing pages,
       which weakened `icpIndustry`/`icpGeography` relative to `description`. Consider
       query shaping or snippet selection that prefers about/company pages
-- [ ] Surface which provider answered (and the daily counters) in the UI so the
-      degraded state is visible rather than silent
-- [ ] NOTE TO CARRY: the Groq rung has a weaker shape guarantee than the built-in
+- [x] Surface the answering provider/model, the search engine, and the daily
+      per-provider counters in the UI so a degraded run is visible to the user instead
+      of only in `llm_usage` (merged with the near-duplicate item below it).
+      `settings.getAiDiagnostics` reads today's counters plus the last 20 attempts; the
+      new "Provider activity" panel on Settings renders per-provider success ratio,
+      average latency, quota refusals and unreachable counts, plus a recent-attempts
+      list naming the exact model. Shows a distribution rather than a single "current
+      provider" badge, because the ladder decides per call. 6 tests in
+      `server/aiDiagnostics.test.ts` pinning the day-key agreement with the writer and
+      non-fatal degradation when the audit read fails.
+- [x] Two stale Settings claims the ladder made false: the page intro said AI runs on
+      "the Manus built-in models or on your own machine" (Groq/Cerebras now sit between
+      them), and "Web search always runs on your machine" stopped being true once the
+      hosted rung existed. Both rewritten, plus the built-in panel's fallback paragraph
+      which named the self-hosted model as the next step.
+- [x] NOTE TO CARRY: the Groq rung has a weaker shape guarantee than the built-in
       rung (no reliable `json_schema` equivalent), so it relies on the prompt
       contract plus `validate()`. Do not describe it as equivalent to built-in.
       SUPERSEDED by the live probe: `openai/gpt-oss-*` on Groq DO accept the same
       `json_schema` payload the built-in rung sends. Only llama/qwen reject it.
+      Closed as resolved: the intra-rung ladder now reaches a schema-capable model
+      whenever a schema is supplied, so the weaker guarantee no longer applies.
 
 ## Intra-rung model selection on the Groq rung (2026-08-05)
 
@@ -1171,3 +1191,12 @@ latency — rather than paying the next provider's full round-trip overhead.
       (duplicate of the two items above — closed by `server/groqModelLadder.test.ts`)
 - [x] Record the behaviour in `notes/groq-rung-probe.md` (duplicate — closed by the
       "Intra-rung model selection" section added there)
+- [x] Stop deriving ICP fields from pricing pages. The first verified live run filled
+      `description` well and `icpIndustry`/`icpGeography` poorly because 4 of 6 snippets
+      that reached the model were pricing tables, and a pricing page states what a
+      product costs, not who it is for. Two changes: the middle research query became
+      "<name> company overview what it does" (was "<name> pricing features"), and
+      `selectSnippets` now sorts into four buckets — own-domain substance, own-domain
+      pricing, third-party substance, third-party pricing — so pricing pages lose every
+      tie but are never dropped, which keeps a thin-evidence run from becoming a
+      no-evidence one. 17 tests in `server/groundingQueryShape.test.ts`.

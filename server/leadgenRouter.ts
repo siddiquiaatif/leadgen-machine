@@ -1213,6 +1213,41 @@ export const leadgenRouter = router({
       return testConnection();
     }),
     /**
+     * Reads the provider ladder's own audit trail: today's per-provider counters plus
+     * the most recent attempts.
+     *
+     * Exists because the ladder is deliberately silent — a Groq answer after the
+     * built-in quota is exhausted looks identical to a normal one from the UI, which
+     * is right for the user's workflow and wrong for diagnosing cost and degradation.
+     * Reading the audit table is the only honest source for "what actually served my
+     * last twenty calls", since a self-report from the ladder could not show attempts
+     * that failed before returning.
+     *
+     * Never throws: an unavailable audit table must not break the Settings page, so a
+     * read failure degrades to empty lists with a flag the UI can explain.
+     */
+    getAiDiagnostics: protectedProcedure.query(async () => {
+      // Built the same way `recordLlmUsage` builds the column it is matched against.
+      // Not `toLocaleDateString("en-CA")`: that agrees with this format today but is
+      // an ICU-dependent coincidence, and a mismatch here would silently report zero
+      // usage rather than fail loudly.
+      const now = new Date();
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      try {
+        const [totals, recent] = await Promise.all([
+          db.getLlmUsageForDay(day),
+          db.getRecentLlmUsage(20),
+        ]);
+        return { day, totals, recent, available: true as const };
+      } catch (err) {
+        console.warn(
+          "[settings] AI diagnostics read failed:",
+          err instanceof Error ? err.message : err,
+        );
+        return { day, totals: [], recent: [], available: false as const };
+      }
+    }),
+    /**
      * Outreach compliance + pacing settings.
      *
      * The public base URL is surfaced in the UI rather than kept internal because

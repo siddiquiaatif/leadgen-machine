@@ -8,7 +8,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LocalAiError, runSearchQueries } from "./selfHostedAi";
+import { LocalAiError, getLastSearchEngine, runSearchQueries } from "./selfHostedAi";
+import { citeSources } from "./localAiJson";
 
 vi.mock("./db", () => ({
   getSetting: vi.fn().mockResolvedValue(undefined),
@@ -161,5 +162,63 @@ describe("runSearchQueries hosted fallback", () => {
 
     expect(results).toEqual([]);
     expect(seen).toHaveLength(0);
+  });
+});
+
+/**
+ * The citation line is the only place the user learns where an answer came from, so a
+ * wrong engine name there is a false provenance claim, not a cosmetic bug. The first
+ * verified end-to-end run said "via self-hosted search" while Tavily had served every
+ * snippet; these tests exist so that cannot come back.
+ */
+describe("citeSources engine provenance", () => {
+  const chosen = [{ title: "Zoho", url: "https://zoho.com", content: "c" }];
+
+  it("names hosted search when the hosted rung served the results", async () => {
+    captureRequests(host =>
+      host === "searxng" ? new Response("down", { status: 502 }) : tavilyOk(["https://hosted.example"]),
+    );
+
+    const results = await runSearchQueries(BASE, QUERIES);
+
+    expect(getLastSearchEngine()).toBe("hosted");
+    expect(citeSources(results, results)).toContain("via hosted web search");
+    expect(citeSources(results, results)).not.toContain("self-hosted");
+  });
+
+  it("names self-hosted search when SearXNG served the results", async () => {
+    captureRequests(host =>
+      host === "searxng" ? searxngOk(["https://a.example"]) : new Response("nope", { status: 500 }),
+    );
+
+    const results = await runSearchQueries(BASE, QUERIES);
+
+    expect(getLastSearchEngine()).toBe("searxng");
+    expect(citeSources(results, results)).toContain("via self-hosted search");
+  });
+
+  // The marker is module-level state, so the risk it introduces is staleness: a
+  // hosted fallback on one request mislabelling the next one.
+  it("resets the engine marker on the next successful SearXNG call", async () => {
+    captureRequests(host =>
+      host === "searxng" ? new Response("down", { status: 502 }) : tavilyOk(["https://hosted.example"]),
+    );
+    await runSearchQueries(BASE, QUERIES);
+    expect(getLastSearchEngine()).toBe("hosted");
+
+    vi.unstubAllGlobals();
+    captureRequests(host =>
+      host === "searxng" ? searxngOk(["https://a.example"]) : new Response("nope", { status: 500 }),
+    );
+    await runSearchQueries(BASE, QUERIES);
+
+    expect(getLastSearchEngine()).toBe("searxng");
+  });
+
+  // An explicit argument must win, so a caller holding provenance from an earlier
+  // search is not silently relabelled by a later unrelated one.
+  it("honours an explicitly passed engine over the recorded one", () => {
+    expect(citeSources(chosen, chosen, "hosted")).toContain("via hosted web search");
+    expect(citeSources(chosen, chosen, "searxng")).toContain("via self-hosted search");
   });
 });

@@ -153,6 +153,30 @@ export interface SearchResult {
   content: string;
 }
 
+/**
+ * Which engine produced a result set.
+ *
+ * Recorded because the citation shown to the user used to hardcode "via self-hosted
+ * search", which was a false statement the moment the hosted rung answered. A
+ * provenance claim that cannot be wrong is worth more than one that reads nicely.
+ */
+export type SearchEngine = "searxng" | "hosted";
+
+/**
+ * Mutable per-call record of which engine served the last query set.
+ *
+ * A return-value change would touch every `runSearchQueries` caller and its tests;
+ * this keeps the array return shape while letting the one caller that renders a
+ * citation ask what happened. Written on every call, so a stale value cannot leak
+ * into a later request.
+ */
+let lastSearchEngine: SearchEngine = "searxng";
+
+/** Engine that served the most recent `runSearchQueries` call. */
+export function getLastSearchEngine(): SearchEngine {
+  return lastSearchEngine;
+}
+
 export interface AiConfig {
   baseUrl: string;
   model: string;
@@ -354,6 +378,9 @@ export async function runSearchQueries(baseUrl: string, queries: string[]): Prom
   let failures = 0;
   const cleaned = queries.map(q => q.trim()).filter(Boolean);
 
+  // Reset per call so a previous hosted fallback cannot mislabel this one.
+  lastSearchEngine = "searxng";
+
   for (const query of cleaned) {
     try {
       const results = await searxngSearch(baseUrl, query);
@@ -373,7 +400,10 @@ export async function runSearchQueries(baseUrl: string, queries: string[]): Prom
   // "is there any grounding at all", and there is.
   if (cleaned.length > 0 && failures === cleaned.length) {
     const hosted = await runHostedSearchQueries(cleaned);
-    if (hosted.length > 0) return hosted;
+    if (hosted.length > 0) {
+      lastSearchEngine = "hosted";
+      return hosted;
+    }
     throw new LocalAiError(
       "every SearXNG query failed",
       undefined,
@@ -569,11 +599,38 @@ export function productDomainHints(productName: string): string[] {
 }
 
 /**
+ * Marks a result as a pricing/plans page.
+ *
+ * Deliberately narrow: only URL path segments and unambiguous title words, never the
+ * snippet body — almost every SaaS page mentions the word "pricing" somewhere, so
+ * matching on content would demote the whole result set and change nothing.
+ */
+export function isPricingPage(result: SearchResult): boolean {
+  let path = "";
+  try {
+    path = new URL(result.url).pathname.toLowerCase();
+  } catch {
+    path = "";
+  }
+  if (/(^|[/\-_])(pricing|plans|price|cost|buy|subscribe|pricing-plans)([/\-_]|$)/.test(path)) {
+    return true;
+  }
+  return /\b(pricing|plans? (?:and|&) pricing|price list|cost breakdown)\b/i.test(result.title || "");
+}
+
+/**
  * Picks the snippets sent to the model: results whose host looks like the
  * product's own site first, then the remaining results in their original
- * (relevance) order, capped at `limit`.
+ * (relevance) order, capped at `limit` — with pricing pages demoted within each
+ * group.
  *
  * Order within each group is preserved, so SearXNG's ranking still decides ties.
+ *
+ * Pricing pages are demoted rather than dropped. They answer "what does it cost",
+ * which no field asks, but they are still evidence that the product exists and is
+ * commercial — worth having as filler when nothing better was found, and worth losing
+ * every tie against an about/product page. Dropping them outright would turn a
+ * thin-evidence run into a no-evidence run, which is strictly worse.
  */
 export function selectSnippets(
   results: SearchResult[],
@@ -581,14 +638,21 @@ export function selectSnippets(
   limit: number = MAX_SNIPPETS_FOR_MODEL,
 ): SearchResult[] {
   const hints = productDomainHints(productName);
-  const own: SearchResult[] = [];
-  const rest: SearchResult[] = [];
+  // Four buckets, best first: own-domain substance, own-domain pricing, third-party
+  // substance, third-party pricing. Own-domain still outranks page type, because a
+  // vendor's own pricing page at least describes the vendor's own product.
+  const ownMain: SearchResult[] = [];
+  const ownPricing: SearchResult[] = [];
+  const restMain: SearchResult[] = [];
+  const restPricing: SearchResult[] = [];
   for (const r of results) {
     const host = hostOf(r.url);
     const isOwn = host.length > 0 && hints.some(h => h.length > 2 && host.includes(h));
-    (isOwn ? own : rest).push(r);
+    const pricing = isPricingPage(r);
+    if (isOwn) (pricing ? ownPricing : ownMain).push(r);
+    else (pricing ? restPricing : restMain).push(r);
   }
-  return [...own, ...rest].slice(0, Math.max(0, limit));
+  return [...ownMain, ...ownPricing, ...restMain, ...restPricing].slice(0, Math.max(0, limit));
 }
 
 /** Renders search results into the compact block sent to the model. */

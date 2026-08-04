@@ -188,9 +188,65 @@ Real populated fields from real sources, on free infrastructure, with both the
 built-in LLM quota exhausted and the user's laptop off. That is the first time any AI
 feature in this project has completed end to end without the user's box.
 
-Two known gaps in this output, neither a blocker: `researchSummary` still says "via
+Two gaps in this output, both since fixed (see below): `researchSummary` said "via
 self-hosted search" when hosted search actually answered (a hardcoded string in
-`localAiJson.ts:218`), and `icpGeography`/`icpIndustry` read as if scraped from
-whatever pages ranked — four of the six grounding URLs were Zoho pricing pages, so
-the ICP fields are weaker than the description. Both belong to the open "surface which
-provider answered in the UI" item.
+`localAiJson.ts`), and `icpGeography`/`icpIndustry` read as if scraped from whatever
+pages ranked — four of the six grounding URLs were Zoho pricing pages, so the ICP
+fields were weaker than the description.
+
+## Grounding query shaping (2026-08-05)
+
+The pricing-page problem above was a query-design fault, not a model fault. One of the
+three research queries was literally `<name> pricing features`, so a third of the
+evidence budget was spent fetching the one page type that cannot answer four of the six
+fields — a pricing page states what a product costs, essentially never who it is for.
+
+Two changes:
+
+1. The middle query became `<name> company overview what it does`. The bare-name query
+   still feeds `description`, and the third query still asks for customers/industries.
+2. `selectSnippets` sorts into four buckets instead of two: own-domain substance,
+   own-domain pricing, third-party substance, third-party pricing. Own-domain still
+   outranks page type, because a vendor's own pricing page at least describes the
+   vendor's own product.
+
+Pricing pages are demoted, never dropped. They are weak evidence, not anti-evidence,
+and filtering them out would turn a thin-evidence run into a no-evidence run — strictly
+worse. `isPricingPage` matches only URL path segments and unambiguous title words, never
+the snippet body: nearly every SaaS page mentions pricing somewhere, so a body match
+would demote the entire result set equally and therefore reorder nothing.
+
+### Second verified run, same product, after the change
+
+```
+[search] every SearXNG query failed — falling back to hosted search for 3 queries
+[search] hosted search recovered 11 result(s)
+
+Grounded in 6 web results via hosted web search (top 6 of 11):
+- zohocorp.com (home)          - zoho.com (suite)
+- zoho.com/aboutus.html        - zoho.com/blog/crm case studies
+- zoho.com/crm/resources/usecases
+- Zoho One customer success stories
+```
+
+Zero pricing pages in the six that reached the model, versus four of six before. The
+ICP fields moved with the evidence:
+
+| Field | Before (pricing-heavy) | After (overview/use-case) |
+|---|---|---|
+| `icpIndustry` | "Technology, Finance, Entertainment" | "Aviation, Business Services, Technology, Financial Services, FMCG, Wealth Management" |
+| `icpCompanySize` | "Large enterprises, Fortune 500 companies" | "1-500 employees (small to medium-sized businesses)" |
+| `icpJobTitles` | "CEO, President, Senior Managers, IT Managers" | "CEO, Director of Marketing, Business Development Director, General Manager" |
+
+The `icpIndustry` and `icpJobTitles` values are now traceable to the case-study and
+use-case pages that entered the prompt, which is the point: the fields should be
+derived from sources that discuss customers. `icpCompanySize` flipped from enterprise to
+SMB, which is a genuine ambiguity in Zoho's own positioning rather than a regression —
+both claims appear on their site, and the run now reflects whichever pages were cited.
+
+`researchSummary` now names the engine that answered ("via hosted web search"), so the
+provenance line no longer credits the user's box for a hosted result.
+
+Audit row: `groq | llama-3.3-70b-versatile | ok=1 | 11112ms`. Slower than the 3002ms
+first run — same model, longer prompt from substance pages, which is the trade being
+made deliberately.

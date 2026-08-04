@@ -68,10 +68,21 @@ export interface GeneratedProductDetails {
   foundOnWeb: boolean;
 }
 
-/** The three queries used to ground product-detail generation. */
+/**
+ * The three queries used to ground product-detail generation.
+ *
+ * The middle query used to be "<name> pricing features", which is why the first
+ * verified run filled `description` well and `icpIndustry`/`icpGeography` poorly: 4 of
+ * 6 snippets were pricing tables. A pricing page states what a product costs, almost
+ * never who it is for, so that query was spending a third of the evidence budget on the
+ * one page type that cannot answer four of the six fields.
+ *
+ * "overview" replaces it because about/product pages carry the positioning language the
+ * ICP fields need, while `description` still gets what it needs from the bare-name query.
+ */
 export function productResearchQueries(productName: string): string[] {
   const name = productName.trim();
-  return [name, `${name} pricing features`, `${name} target customers use cases`];
+  return [name, `${name} company overview what it does`, `${name} target customers industries use cases`];
 }
 
 const PRODUCT_FIELDS = [
