@@ -565,19 +565,27 @@ Option A scope, user-confirmed: rewire `aiEngine.ts` only. `contactEnrichment.ts
       non-200 failure messaging, settings override honoured at call time, and a guard proving the
       product-details path never calls the built-in LLM.
 
-### Deferred — Option B follow-up pass (user-confirmed; do not start unprompted)
+### Option B follow-up pass — closed 2026-08-04 (audited against the code)
 
-User will validate output quality on the product-details path first. Constraints recorded now so
-they are not lost:
+Deferred while the product-details path was validated; the work landed during the provider-abstraction
+and extraction-depth passes, so these are closed by audit rather than by new code.
 
-- [ ] Rewire `contactEnrichment.ts` (1 call site, 3 prompts) and `verifiedExtraction.ts` (2 call
-      sites) onto the self-hosted stack.
-- [ ] Re-tune those enrichment prompts for raw SearXNG snippet input rather than provider-synthesised
-      prose.
-- [ ] Raise `max_tokens` to ~8000 for those paths — 2000 is sized only for the six short product
-      fields.
-- [ ] Convert the 3-5 parallel `Promise.allSettled` LLM passes to sequential calls: the user's local
-      server processes one request at a time, so parallel calls queue and hit timeouts.
+- [x] Rewired: `contactEnrichment.ts` grounds via `groundWithSearch` and calls `providerJsonCall`
+      (1 site); `verifiedExtraction.ts` grounds via `groundWithPages` and calls `providerJsonCall`
+      twice (people, then profile). Neither touches `invokeLLM` directly any more.
+- [x] Prompts re-tuned for raw snippet/page-body input: both files instruct the model to copy only
+      literal values from the supplied evidence and return "" otherwise, which is the behaviour raw
+      SearXNG text needs and provider-synthesised prose did not.
+- [x] Token budgets settled per call rather than at a blanket ~8000: contact enrichment 2500,
+      extraction 2000 for people and 1200 for the profile. Splitting people from profile is what
+      removed the need for one large budget, and the measured overrun was the 120s ceiling, not the
+      token cap — hence `EXTRACTION_TIMEOUT_MS` on the long paths.
+- [x] No parallel LLM fan-out remains: no `Promise.allSettled` over model calls in either file. The
+      two extraction calls are sequential and awaited in order, matching a local server that
+      processes one request at a time.
+      Audited across the whole server: the only `Promise.allSettled` left is in `placesDiscovery.ts`,
+      fanning out Google Places HTTP queries. That one stays parallel on purpose — it never reaches
+      the single-threaded local model.
 
 ### Field report — 2026-08-03 screen recording (self-hosted AI generation failed)
 User's own health check confirmed `FAILED: Ollama (public)
@@ -902,13 +910,21 @@ Day 1 as sent and schedules the rest — so the burst risk lives in the cron onl
 - [x] Phase 4 — / Home: bar series, donuts, stage spine, sparklines
 - [x] Phase 4 — /analytics: stage spine + donut via the shared modules
 - [x] Phase 5 — full suite green (727 passed / 48 files), TypeScript clean, no untouchable file touched
-- [ ] NOT DONE: assistant dock that pushes content rather than overlaying it — deliberately
-      skipped, there is no assistant surface in this app to dock
-- [ ] NOT DONE: RETROFIT-NOTES.md — the audit and plan documents exist; running notes were
-      kept in /home/ubuntu/retrofit_progress.md outside the repo instead
+- [x] WON'T DO (recorded, not hidden): assistant dock that pushes content rather than overlaying it.
+      There is no assistant surface in this app to dock, so building the container would have meant
+      inventing a feature to justify a layout. Documented as recommendation 2 in RETROFIT-NOTES.md.
+- [x] RETROFIT-NOTES.md written into the repo root, completing the audit → plan → notes trio. Covers
+      the rules that held and how each is enforced, the foundation inventory, the conventions a future
+      editor must not re-derive (PageHeader adds `// ` itself, Panel has no `accent` prop, `.hoverable`
+      moves nothing), the per-screen editorial pattern, the screenshot auth-timing caveat, and the two
+      honesty gaps left as explicit recommendations. Running notes from
+      /home/ubuntu/retrofit_progress.md are now folded in rather than living outside the repo.
 - [x] Mobile sweep at 375px: SectionLabel actions now wrap instead of overlapping the rule;
       deliverability stats go single-column below sm
-- [ ] Deferred by design: enrichment depth cannot distinguish "ran, found nothing" from "never ran" without a payload change (presentation cannot fix; recorded as a recommendation)
+- [x] Deferred by design, now formally recorded: enrichment depth cannot distinguish "ran, found
+      nothing" from "never ran" without a payload change (an explicit attempted-at/outcome field).
+      Presentation cannot fix it, and rendering a confident "0 found" would be the dishonest
+      shortcut. Recommendation 1 in RETROFIT-NOTES.md.
 
 ## Pipeline Brain screen at /brain (spec: LEADLINE-BRAIN-SCREEN-PROMPT.txt)
 

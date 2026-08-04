@@ -184,3 +184,25 @@ Unresolved: whether 61.3s reflects a cold model load. A warm second run would
 separate load time from generation, and is worth measuring before quoting an
 expected duration in the UI copy (the modal currently promises "10-30 seconds",
 which is optimistic).
+
+## Provider probe — 2026-08-04, close of the provider-abstraction pass
+
+Both inference providers were re-probed before deciding whether any "BLOCKED, verify
+live" item in todo.md could be closed. Neither is usable right now, which is why those
+items stay open rather than being marked done on the strength of unit tests.
+
+| Provider | Probe | Result |
+|---|---|---|
+| Self-hosted tunnel | `GET /ollama/api/tags` | HTTP 404 |
+| Self-hosted tunnel | `GET /search/search?q=test&format=json` | HTTP 404 |
+| Manus built-in | `POST $BUILT_IN_FORGE_API_URL/v1/chat/completions`, gpt-5-mini, 16 tokens | HTTP 412 `{"code":9,"message":"your account has hit a usage exhausted"}` |
+
+A 404 on both tunnel legs — rather than a connection refusal — is the ERR_NGROK_3200
+signature described above: the reserved domain resolves but no agent is bound to it, so
+the laptop stack is not running or `start.sh` did not complete the authtoken step. The
+tunnel worked earlier today, so this is a stopped stack rather than a new fault.
+
+Consequence for the open items: every remaining live end-to-end verification needs
+either the tunnel up or built-in credit restored. Unit tests against recorded fixtures
+cover the code paths; what they cannot substitute is proof that a real company name
+yields real populated fields on the real stack.
