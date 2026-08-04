@@ -36,6 +36,29 @@ export default function SettingsPage() {
     }
   }, [data, hydrated]);
 
+  const { data: outreach } = trpc.leadgen.settings.getOutreachConfig.useQuery();
+  const [publicBaseUrl, setPublicBaseUrl] = useState("");
+  const [dailyCap, setDailyCap] = useState("");
+  const [outreachHydrated, setOutreachHydrated] = useState(false);
+
+  useEffect(() => {
+    if (outreach && !outreachHydrated) {
+      setPublicBaseUrl(outreach.publicBaseUrl);
+      setDailyCap(String(outreach.followupDailyCap));
+      setOutreachHydrated(true);
+    }
+  }, [outreach, outreachHydrated]);
+
+  const saveOutreach = trpc.leadgen.settings.setOutreachConfig.useMutation({
+    onSuccess: saved => {
+      setPublicBaseUrl(saved.publicBaseUrl);
+      setDailyCap(String(saved.followupDailyCap));
+      utils.leadgen.settings.getOutreachConfig.invalidate();
+      toast.success("Outreach settings saved");
+    },
+    onError: err => toast.error(err.message),
+  });
+
   const save = trpc.leadgen.settings.setAiConfig.useMutation({
     onSuccess: saved => {
       setBaseUrl(saved.baseUrl);
@@ -80,6 +103,12 @@ export default function SettingsPage() {
 
   const defaults = data?.defaults;
   const dirty = hydrated && (baseUrl !== (data?.baseUrl ?? "") || model !== (data?.model ?? ""));
+  const capNumber = Number(dailyCap);
+  const capValid = dailyCap.trim() !== "" && Number.isInteger(capNumber) && capNumber >= 0 && capNumber <= 5000;
+  const outreachDirty =
+    outreachHydrated &&
+    (publicBaseUrl !== (outreach?.publicBaseUrl ?? "") ||
+      dailyCap !== String(outreach?.followupDailyCap ?? ""));
 
   return (
     <div className="max-w-3xl space-y-4">
@@ -320,6 +349,82 @@ export default function SettingsPage() {
               </p>
             </div>
           ) : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="swiss-heading text-lg">Outreach compliance &amp; pacing</CardTitle>
+          <CardDescription>
+            Where opt-out links point, and how many follow-ups may leave per day.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="space-y-2">
+            <Label htmlFor="public-base-url" className="font-mono-label text-xs">
+              Public base URL
+            </Label>
+            <Input
+              id="public-base-url"
+              value={publicBaseUrl}
+              onChange={e => setPublicBaseUrl(e.target.value)}
+              placeholder={outreach?.defaults.publicBaseUrl}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <p className="text-xs text-muted-foreground">
+              Every outreach email carries an unsubscribe link on this domain. It must be a
+              URL recipients can reach from outside — if it is wrong, opt-out links break
+              silently and only the recipient finds out. Leave empty to use{" "}
+              <code className="font-mono-label">{outreach?.defaults.publicBaseUrl}</code>.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="followup-cap" className="font-mono-label text-xs">
+              Follow-up emails per day
+            </Label>
+            <Input
+              id="followup-cap"
+              type="number"
+              min={0}
+              max={5000}
+              value={dailyCap}
+              onChange={e => setDailyCap(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+              className="max-w-[10rem]"
+            />
+            <p className="text-xs text-muted-foreground">
+              The scheduled sender stops once this many follow-ups have gone out in a UTC
+              day; the rest stay pending and go out on the next run. Sends are also spaced a
+              few seconds apart rather than fired back-to-back. Set to 0 to remove the
+              ceiling — not recommended on a new domain. Default is{" "}
+              {outreach?.defaults.followupDailyCap}.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 pt-1">
+            <Button
+              onClick={() =>
+                saveOutreach.mutate({
+                  publicBaseUrl: publicBaseUrl.trim(),
+                  followupDailyCap: capNumber,
+                })
+              }
+              disabled={saveOutreach.isPending || !outreachDirty || !capValid}
+              className="font-mono-label text-xs"
+            >
+              {saveOutreach.isPending ? "Saving…" : "Save outreach settings"}
+            </Button>
+            {!capValid && dailyCap.trim() !== "" ? (
+              <span className="font-mono-label text-[10px] text-primary">
+                Cap must be a whole number between 0 and 5000
+              </span>
+            ) : outreachDirty && !saveOutreach.isPending ? (
+              <span className="font-mono-label text-[10px] text-muted-foreground">
+                Unsaved changes
+              </span>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
 

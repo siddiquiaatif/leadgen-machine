@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser, users,
@@ -511,6 +511,34 @@ export async function skipRemainingSteps(userId: number, leadId: number) {
     eq(sequenceSteps.leadId, leadId),
     eq(sequenceSteps.status, "pending"),
   ));
+}
+
+/**
+ * How many follow-up emails this user has had sent so far in the current UTC day.
+ *
+ * Backs the cron's per-user daily send ceiling. Derived by counting `sent` steps
+ * via `sentAt` instead of keeping a separate counter, so the number stays correct
+ * across restarts, redeploys and repeated cron ticks — there is no extra state to
+ * fall out of sync. The window is UTC-based, matching how every timestamp in this
+ * app is stored, so the cap resets at a fixed instant.
+ *
+ * A slight over-count is possible: a step marked `sent` whose provider call
+ * failed still counts. That errs toward sending less, which is the safe
+ * direction for sender reputation.
+ */
+export async function countFollowupEmailsSentToday(userId: number, now: Date) {
+  const db = await requireDb();
+  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+  const rows = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(sequenceSteps)
+    .where(and(
+      eq(sequenceSteps.userId, userId),
+      eq(sequenceSteps.status, "sent"),
+      eq(sequenceSteps.channel, "email"),
+      gte(sequenceSteps.sentAt, dayStart),
+    ));
+  return Number(rows[0]?.n ?? 0);
 }
 
 /* ---------- Activities ---------- */

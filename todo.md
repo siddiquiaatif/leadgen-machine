@@ -808,3 +808,43 @@ rewording recovers facts that were never in the prompt.
       the local stack was stopped, so a full run on the new path has never been
       observed. Re-run one real extraction when the local AI is next started before
       trusting the output quality claim.
+
+## Compliance & send-rate hardening (Aug 4)
+
+Context: an audit of the send path found outreach email carries no opt-out of any
+kind (zero matches for unsubscribe/List-Unsubscribe across `server/`), and the
+follow-up cron sends every due step back-to-back with no ceiling. Correction to an
+earlier assessment: the bulk `sequence` action does NOT send mail — it writes
+Day 1 as sent and schedules the rest — so the burst risk lives in the cron only.
+
+- [x] Signed stateless opt-out tokens (`server/unsubscribeToken.ts`), HMAC-SHA256
+      over the address keyed by JWT_SECRET, timing-safe compare, no expiry
+- [x] `recordUnsubscribe(email)` in `deliverabilityStore.ts`, suppressing the
+      address with its own reason, reusing existing suppression enforcement
+- [x] Public `GET /unsubscribe` confirmation page + `POST /unsubscribe` for
+      RFC 8058 one-click, registered before the Vite/static fallthrough,
+      idempotent on repeat clicks
+- [x] `List-Unsubscribe` + `List-Unsubscribe-Post` headers and a visible footer
+      on outreach sends only — never on owner/transactional mail
+- [x] Configurable public base URL app setting for building opt-out links
+      (no PUBLIC_BASE_URL env exists; must not hardcode the domain)
+- [x] Both send call sites carry the opt-out: manual `outreach.send` and cron
+- [x] Per-user daily send ceiling in the follow-up cron; on hit leave the step
+      `pending` so it defers to the next tick rather than being lost
+- [x] Bounded jitter between cron sends + a per-tick wall-clock budget, disabled
+      under vitest
+- [x] Tests: token round-trip and tamper rejection, route idempotency, header +
+      footer presence, owner mail exempt, cap deferral, jitter disabled in tests
+- [x] Settings card "Outreach compliance & pacing" exposing the public base URL and
+      the follow-up daily cap, with client-side validation on the cap
+- [x] Live route proof on the dev server: a valid token returned the confirmation
+      page and really wrote the suppression row (reason "Recipient unsubscribed");
+      a forged token was rejected with no suppression. Probe rows deleted after.
+- [x] Suite green after the change: 674 passed / 46 files, TypeScript clean
+- [ ] NOT VERIFIED: no real outreach email has been sent through the new footer +
+      header path yet, so the rendered footer and Gmail's native unsubscribe button
+      are unproven in a real inbox. The daily cap has also never fired on real
+      volume — only in tests. Send one real email to yourself and inspect it.
+- [ ] Public base URL default is `https://leadg.manus.space`, correct only while
+      that stays the published domain. If the domain is rebound, this setting must
+      be updated or every opt-out link 404s silently.

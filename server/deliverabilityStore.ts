@@ -405,6 +405,45 @@ export async function isSuppressed(email: string): Promise<{ suppressed: boolean
   return { suppressed: true, reason: row.suppressedReason ?? "Previously suppressed" };
 }
 
+/**
+ * Record that the recipient asked never to be contacted again.
+ *
+ * Written by the public opt-out route. Two deliberate choices:
+ *
+ * - `sendGrade` becomes `confirmed_deliverable`, exactly as for a complaint.
+ *   Using an unsubscribe link is proof a human received and read the message,
+ *   which is stronger evidence the mailbox is real than any DNS check could be.
+ *   Recording it keeps the evidence trail honest even though the address will
+ *   never be used again.
+ * - Idempotent by construction: re-running on an already-suppressed address
+ *   rewrites the same values, so a recipient clicking twice — or a mail client
+ *   pre-fetching the link — cannot produce an error.
+ *
+ * Returns whether the address was already suppressed before this call, so the
+ * route can say "you're unsubscribed" vs "you already were" truthfully.
+ */
+export async function recordUnsubscribe(email: string): Promise<{ alreadySuppressed: boolean }> {
+  const key = (email || "").trim().toLowerCase();
+  if (!key) return { alreadySuppressed: false };
+  const db = await getDb();
+  if (!db) return { alreadySuppressed: false };
+  const before = await getDeliverabilityRow(key);
+  const alreadySuppressed = before?.suppressed === 1;
+  await ensureRow(key);
+  await db
+    .update(emailDeliverability)
+    .set({
+      sendGrade: "confirmed_deliverable",
+      sendEvidence:
+        "The recipient used the unsubscribe link. The mailbox exists, and this address must not be contacted again.",
+      sendEvidenceAt: new Date(),
+      suppressed: 1,
+      suppressedReason: "Recipient unsubscribed",
+    })
+    .where(eq(emailDeliverability.email, key));
+  return { alreadySuppressed };
+}
+
 /** Recently bounced or complained addresses, for a suppression list view. */
 export async function listSuppressed(limit = 100): Promise<EmailDeliverability[]> {
   const db = await getDb();

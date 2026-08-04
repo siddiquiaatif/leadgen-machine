@@ -12,6 +12,7 @@ import { handleScheduledFollowups } from "../scheduledFollowups";
 import { handleScheduledImportResearch } from "../importQueue";
 import { handleScheduledBulkActions } from "../bulkQueue";
 import { handleResendWebhook } from "../resendWebhook";
+import { registerUnsubscribeRoutes } from "../unsubscribeRoute";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -55,6 +56,9 @@ async function startServer() {
   app.post("/api/scheduled/followups", handleScheduledFollowups);
   app.post("/api/scheduled/importResearch", handleScheduledImportResearch);
   app.post("/api/scheduled/bulkActions", handleScheduledBulkActions);
+  // Public opt-out page — unauthenticated, and registered ahead of the SPA
+  // fallthrough so the unsubscribe link in outreach mail always resolves here.
+  registerUnsubscribeRoutes(app);
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);

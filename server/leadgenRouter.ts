@@ -27,6 +27,14 @@ import {
   getAiConfig,
   testConnection,
 } from "./selfHostedAi";
+import {
+  DEFAULT_FOLLOWUP_DAILY_CAP,
+  DEFAULT_PUBLIC_BASE_URL,
+  getFollowupDailyCap,
+  getPublicBaseUrl,
+  setFollowupDailyCap,
+  setPublicBaseUrl,
+} from "./outreachSettings";
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -591,7 +599,9 @@ export const leadgenRouter = router({
               body = rendered.body;
             }
           } catch { /* fall back to AI copy on template errors */ }
-          const result = await sendEmail({ to: lead.email, subject, text: body });
+          // `outreach: true` attaches the unsubscribe footer and List-Unsubscribe
+          // headers. Cold mail must never go out without them.
+          const result = await sendEmail({ to: lead.email, subject, text: body, outreach: true });
           if (!result.ok) {
             const reason = result.reason ?? "unknown error";
             // A suppressed address is a deliberate refusal, not a fixable failure.
@@ -842,5 +852,55 @@ export const leadgenRouter = router({
     testConnection: protectedProcedure.mutation(async () => {
       return testConnection();
     }),
+    /**
+     * Outreach compliance + pacing settings.
+     *
+     * The public base URL is surfaced in the UI rather than kept internal because
+     * a wrong value produces unsubscribe links pointing at someone else's domain
+     * — a failure invisible from inside the app and visible only to the recipient
+     * who then cannot opt out.
+     */
+    getOutreachConfig: protectedProcedure.query(async () => {
+      const [publicBaseUrl, followupDailyCap] = await Promise.all([
+        getPublicBaseUrl(),
+        getFollowupDailyCap(),
+      ]);
+      return {
+        publicBaseUrl,
+        followupDailyCap,
+        defaults: {
+          publicBaseUrl: DEFAULT_PUBLIC_BASE_URL,
+          followupDailyCap: DEFAULT_FOLLOWUP_DAILY_CAP,
+        },
+      };
+    }),
+    setOutreachConfig: protectedProcedure
+      .input(z.object({
+        // Empty means "fall back to the default", same convention as setAiConfig.
+        publicBaseUrl: z.string().trim().max(500),
+        // 0 is meaningful (no ceiling). The upper bound guards against a typo
+        // like 20000 silently disabling the brake.
+        followupDailyCap: z.number().int().min(0).max(5000),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const baseUrl = input.publicBaseUrl.replace(/\/+$/, "");
+        if (baseUrl && !/^https?:\/\/\S+$/i.test(baseUrl)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Public base URL must start with http:// or https://",
+          });
+        }
+        await setPublicBaseUrl(baseUrl || null);
+        await setFollowupDailyCap(input.followupDailyCap);
+        await db.logActivity({
+          userId: ctx.user.id,
+          type: "outreach_settings_updated",
+          detail: `Outreach settings updated: opt-out links on ${baseUrl || DEFAULT_PUBLIC_BASE_URL}, follow-up cap ${input.followupDailyCap === 0 ? "unlimited" : `${input.followupDailyCap}/day`}`,
+        });
+        return {
+          publicBaseUrl: await getPublicBaseUrl(),
+          followupDailyCap: await getFollowupDailyCap(),
+        };
+      }),
   }),
 });
