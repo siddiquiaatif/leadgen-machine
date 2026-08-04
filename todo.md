@@ -1023,3 +1023,26 @@ existed. Both are fixed; the router enum is now DERIVED from `Object.keys(ADAPTE
 so registering an adapter is sufficient and this class of drift cannot recur. Accepting
 a jurisdiction is deliberately not a claim it can answer — an ungated-but-keyless
 register reports itself unavailable, which is a more honest error than "unknown country".
+
+## Local auth stack (rebuild after sandbox reset)
+
+A sandbox reset reloaded the project from checkpoint `c7b8fd9e` and destroyed the
+uncommitted auth code (`localAuth.ts`, `authDb.ts`, `authRouter.ts`, 2 test files).
+The remote DB kept the tables and columns, so only the code is being rewritten.
+Verified facts live in `notes/auth-rebuild-ground-truth.md`. Checkpoint at the
+router, not at the end.
+
+- [ ] Describe existing `auth_sessions` / `auth_tokens` / `auth_accounts` + new `users` columns in `drizzle/schema.ts` WITHOUT generating a create-table migration
+- [ ] `server/localAuth.ts`: scrypt hash/verify, timing-safe compare, random token mint, session cookie serialise/clear via `cookie` pkg
+- [ ] `server/authDb.ts`: user-by-email, create local user with synthesised non-null `openId`, session CRUD, single-use token CRUD, provider-account link
+- [ ] `server/authRouter.ts`: register, verify-email, login, logout, forgot/reset password, Google authorize + callback, mounted at `/api/auth` alongside untouched Manus OAuth
+- [ ] Password login on a `passwordHash IS NULL` account says "sign in with Google", never "wrong password"
+- [ ] Email-verification gate exempts OAuth-linked accounts so the two existing `emailVerified=0` admin/user rows are not locked out
+- [ ] Google callback links to an existing user by verified email instead of inserting a duplicate row
+- [ ] Google `redirect_uri` derived from request origin (works on both prod domains), byte-identical at authorize and token exchange
+- [ ] Auth mail sends with `bypassSuppression: true` and without `outreach: true`
+- [ ] Vitest coverage for the above, including stubbed Google token+userinfo, with no existing test modified
+- [ ] Checkpoint immediately once the router is green
+- [ ] Resolve the local session in tRPC context so a locally signed-in user is recognised app-wide
+- [ ] Sign-in / register / forgot-password / reset-password screens
+- [ ] Verify register → verify → login → logout and reset against the running dev server

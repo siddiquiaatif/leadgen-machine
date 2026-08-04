@@ -13,6 +13,7 @@ import { handleScheduledImportResearch } from "../importQueue";
 import { handleScheduledBulkActions } from "../bulkQueue";
 import { handleResendWebhook } from "../resendWebhook";
 import { registerUnsubscribeRoutes } from "../unsubscribeRoute";
+import { registerAuthRoutes } from "../authRouter";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -44,6 +45,12 @@ async function startServer() {
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
   registerStorageProxy(app);
   registerOAuthRoutes(app);
+  /**
+   * Local email/password + Google sign-in, mounted under /api/auth.
+   * Additive: the Manus OAuth routes above keep their own paths and their own
+   * cookie, so the existing admin sign-in is unaffected.
+   */
+  registerAuthRoutes(app);
   // tRPC API
   app.use(
     "/api/trpc",

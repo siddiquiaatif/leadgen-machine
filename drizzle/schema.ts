@@ -20,10 +20,42 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
+  /**
+   * scrypt hash of the account password; `null` for accounts that only ever
+   * signed in through an OAuth provider. A null here is meaningful — password
+   * login must answer "use Google" rather than "wrong password".
+   */
+  passwordHash: varchar("passwordHash", { length: 255 }),
+  phone: varchar("phone", { length: 32 }),
+  /**
+   * 1 once the address is proven. An int rather than a boolean because that is
+   * what the live column already is. Provider-backed accounts are trusted via
+   * their provider and are not held behind this gate.
+   */
+  emailVerified: int("emailVerified").default(0).notNull(),
 });
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
+
+/**
+ * Local email/password + Google sign-in tables. Defined in their own file to
+ * keep the auth surface legible, re-exported here so every existing
+ * `from "../drizzle/schema"` import keeps working.
+ */
+export {
+  authSessions,
+  authTokens,
+  authAccounts,
+} from "./authSchema";
+export type {
+  AuthSession,
+  InsertAuthSession,
+  AuthToken,
+  InsertAuthToken,
+  AuthAccount,
+  InsertAuthAccount,
+} from "./authSchema";
 
 /** Products with ICP definition — the lead engine configuration */
 export const products = mysqlTable("products", {
