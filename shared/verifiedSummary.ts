@@ -248,6 +248,12 @@ export function verifiedSummary(lead: VerifiedSummaryInput): VerifiedSummary {
   }
   const extract = parsed as Record<string, unknown>;
 
+  // An error payload { error: "..." } is stored when extraction fails.
+  // Treat it as no extract so the Leads page shows the failed state correctly.
+  if (typeof extract.error === "string" && !Array.isArray(extract.people)) {
+    return { ...EMPTY_VERIFIED_SUMMARY, website: fallbackWebsite };
+  }
+
   /* ---------- people ---------- */
   const rawPeople = arr(extract.people);
   const people = dedupeBy(

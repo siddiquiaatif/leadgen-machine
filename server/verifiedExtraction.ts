@@ -559,7 +559,7 @@ ${evidence}`;
    * ----------------------------------------------------------------- */
   const peopleRaw = await providerJsonCall<{ people: RawPerson[] }>({
     label: "verifiedExtraction.people",
-    maxTokens: 2000,
+    maxTokens: 4000,
     timeoutMs: EXTRACTION_TIMEOUT_MS,
     schema: PEOPLE_PASS_SCHEMA,
     system: `List the people who founded or currently run the TARGET company. Return one key: "people".
@@ -606,7 +606,7 @@ ${evidence}`;
    * ----------------------------------------------------------------- */
   const profileRawResult = await providerJsonCall<Omit<RawExtract, "people">>({
     label: "verifiedExtraction.profile",
-    maxTokens: 2000,
+    maxTokens: 4000,
     timeoutMs: EXTRACTION_TIMEOUT_MS,
     schema: PROFILE_PASS_SCHEMA,
     system: `Summarise the TARGET company's profile and its general contact channels. Use exactly these keys: "companyDomain", "legalName", "industry", "location", "companySize", "companyEmails", "companyPhones", "summary".
