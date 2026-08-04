@@ -349,7 +349,11 @@ export async function runVerifiedExtraction(userId: number, leadId: number) {
     await db.logActivity({ userId, leadId, type: "verified_extracted", detail });
     return { ok: true as const, leadId, ...result.stats };
   } catch (err) {
-    await db.updateLead(leadId, userId, { verifiedExtractStatus: "failed" });
+    const errMsg = err instanceof Error ? err.message : String(err);
+    await db.updateLead(leadId, userId, {
+      verifiedExtractStatus: "failed",
+      verifiedExtract: JSON.stringify({ error: errMsg }),
+    });
     throw err;
   }
 }

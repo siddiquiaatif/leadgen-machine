@@ -129,6 +129,18 @@ function parseVerifiedExtract(raw: string | null | undefined): VerifiedExtract |
   }
 }
 
+/** Extract the stored error message from a failed verifiedExtract payload, if any. */
+function parseVerifiedExtractError(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw);
+    if (p && typeof p.error === "string") return p.error;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 const ROLE_LABEL: Record<VerifiedPerson["role"], string> = {
   founder: "Founding director",
   current: "Current director",
@@ -529,7 +541,10 @@ export default function LeadDetailPage() {
           ? `Verified info extracted — ${v.stats.people} decision-maker(s), ${v.stats.verifiedEmails} email(s) on a mail-accepting domain, ${v.stats.verifiedPhones} valid phone(s)`
           : "Verified extraction finished");
       } else if (status === "failed") {
-        toast.error("Verified extraction failed — run Find Contact Info first, then try again");
+        const errDetail = parseVerifiedExtractError(lead?.verifiedExtract);
+        toast.error(errDetail
+          ? `Extraction failed: ${errDetail.slice(0, 100)}${errDetail.length > 100 ? "…" : ""}`
+          : "Verified extraction failed — try again, or run Find Contact Info first.");
       }
       invalidateAll();
     }
@@ -569,6 +584,7 @@ export default function LeadDetailPage() {
   const enriching = enrichMutation.isPending || lead.enrichmentStatus === "enriching";
   const verified = parseVerifiedExtract(lead.verifiedExtract);
   const extracting = extractMutation.isPending || lead.verifiedExtractStatus === "extracting";
+  const extractError = parseVerifiedExtractError(lead.verifiedExtract);
 
   return (
     <div className="container py-6 max-w-[1600px]">
@@ -770,7 +786,11 @@ export default function LeadDetailPage() {
                   <div className="flex items-center gap-2">
                     <Dot state="err" />
                     <p className="text-[11px]" style={{ color: "var(--err)" }}>
-                      Verified extraction failed — run Find contact info first, then try again.
+                      {extractError
+                        ? extractError.length > 120
+                          ? extractError.slice(0, 120) + "…"
+                          : extractError
+                        : "Verified extraction failed — try again, or run Find Contact Info first."}
                     </p>
                   </div>
                 )}
