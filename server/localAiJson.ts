@@ -28,12 +28,15 @@ import {
   CHAT_MAX_TOKENS,
   CHAT_TIMEOUT_MS,
   LocalAiEmptyAnswerError,
+  fetchTopPages,
+  formatPageBodies,
   formatSearchResults,
   getAiConfig,
   ollamaChat,
   parseLocalAiJson,
   runSearchQueries,
   selectSnippets,
+  type PageBody,
   type SearchResult,
 } from "./selfHostedAi";
 
@@ -155,6 +158,56 @@ export async function groundWithSearch(
     chosen,
     all,
     foundOnWeb: all.length > 0,
+  };
+}
+
+/**
+ * Grounding that additionally reads the BODIES of the most promising pages.
+ *
+ * Kept separate from `groundWithSearch` deliberately: snippet-only grounding is
+ * the right trade for cheap short-answer features (product details, outreach
+ * copy), and paying for page fetches there would slow them down for no gain.
+ *
+ * Extraction is the opposite case, and the numbers are the argument. Measured on
+ * the reference company: search snippets carried 1,853 characters and yielded
+ * zero emails and zero phone numbers, while relevance-windowed page bodies
+ * carried 8,963 characters containing 3 emails, 12 phone numbers and 9 director
+ * names. The thin extraction output was a missing-input problem, not a
+ * prompt-wording problem — no rewording recovers facts that were never in the
+ * prompt.
+ *
+ * Page failures are absorbed (403 from datacenter IPs and credit paywalls are
+ * routine), so this degrades to `groundWithSearch` behaviour instead of failing.
+ */
+export async function groundWithPages(
+  queries: string[],
+  nameHint: string,
+  snippetLimit?: number,
+  pageLimit?: number,
+): Promise<GroundingResult & { pages: PageBody[]; pageText: string }> {
+  const { baseUrl } = await getAiConfig();
+  const all = await runSearchQueries(baseUrl, queries);
+  const chosen = selectSnippets(all, nameHint, snippetLimit);
+
+  let pages: PageBody[] = [];
+  try {
+    // Candidates are drawn from the FULL result set rather than the snippets that
+    // reached the prompt: a registry page can rank poorly as a snippet while
+    // being the single most useful body to read.
+    pages = await fetchTopPages(all, pageLimit);
+  } catch {
+    // fetchTopPages already absorbs per-page errors; this guards the unexpected
+    // so grounding degrades rather than throwing.
+    pages = [];
+  }
+
+  return {
+    snippets: formatSearchResults(chosen),
+    chosen,
+    all,
+    foundOnWeb: all.length > 0,
+    pages,
+    pageText: formatPageBodies(pages),
   };
 }
 

@@ -698,8 +698,19 @@ produced. Reference output (pasted_content_5/6.txt, Balaji Wafers) shows what th
 bar is: 12 people with titles/roles/tenure/LinkedIn URLs, 9 company emails,
 13 verified phones, per-field sources, and a narrative summary.
 
-- [ ] Reproduce the live verified-extraction failure and capture the real error from production logs
-- [ ] Measure actual local-model output depth on the same company for an honest before/after
+- [x] Reproduce the live verified-extraction failure and capture the real error from production logs.
+      Root cause is NOT the tunnel and NOT the 120s ceiling. Measured on the live box:
+      identical snippets + identical num_predict finished in 27.9s with a 496-char
+      system prompt but exceeded 316s with the shipped field-by-field prompt.
+      Prompt-eval alone costs ~1/50s per token (1775 tokens = 35.9s), so a verbose
+      spec is charged twice: once to read, again via the longer answer it induces.
+- [x] Measure actual local-model output depth on the same company for an honest before/after.
+      Baseline recorded in /home/ubuntu/probe/FINDINGS.md. Also found the contract is
+      partly ignored regardless of timeout: `people` came back as a semicolon-joined
+      string in 2 of 3 probes, `companyDomain` returned a category ("Food Products")
+      in 2 of 3. Argues for FEWER fields per call, not more rules per field.
+- [ ] Add a page-body fetch layer (no scraper exists today — selfHostedAi stops at snippets)
+- [ ] Split extraction into focused passes (people / contacts / profile) sized to the box
 - [ ] Multi-query search fan-out (contact page, leadership, directors, registry/directory sources)
       instead of a single query per pass
 - [ ] Fetch and parse the top result pages rather than relying only on search snippets
@@ -758,3 +769,42 @@ working default yet; it is wired so it starts working the moment credits return.
       * `provider: "builtin"` → 4x 412 retries, then automatic fallback →
         11.3s, `{"city":"Tokyo"}`, provider=selfhosted, fellBack=true
       So the fallback works against the real exhausted quota, not just a mock.
+
+## Extraction depth: page-body grounding + multi-pass split
+
+Root cause of the thin extraction output (vs the reference built-in run) was a
+missing-input problem, not a prompt-wording problem. Measured on the reference
+company: search snippets carried 1,853 chars and yielded ZERO emails and ZERO
+phone numbers, while relevance-windowed page bodies carried 8,963 chars
+containing 3 emails, 12 phone numbers and 9 director names. No amount of
+rewording recovers facts that were never in the prompt.
+
+- [x] Page-body fetch layer in `selfHostedAi.ts`: `fetchPageText` / `fetchTopPages`
+      / `formatPageBodies`. Per-page failures are absorbed (403 from datacenter IPs
+      and credit paywalls are routine), so grounding degrades instead of failing.
+- [x] Keep page text by RELEVANCE WINDOW, not head truncation. Head-truncating the
+      first 4000 chars kept nav menus and cookie banners and dropped every phone
+      number on real pages — measured, not theorised.
+- [x] Page fetches run in parallel (unrelated public hosts), unlike model calls
+      which stay sequential against the user's single-slot GPU box.
+- [x] `groundWithPages()` added beside `groundWithSearch()` rather than replacing it,
+      so only extraction pays the page-fetch cost; short-answer features
+      (product details, outreach copy) keep snippet-only grounding.
+- [x] Split verified extraction from one 9-field call into two focused passes
+      (pass 1 people, pass 2 profile + company channels), run sequentially.
+      The single call measured >316s on the user's box while the same snippets under
+      a short prompt finished in 27.9s, and the model still partly ignored the
+      contract (`people` arrived as a semicolon string in 2 of 3 probes).
+- [x] Per-pass schemas for the built-in path: `PEOPLE_PASS_SCHEMA`, `PROFILE_PASS_SCHEMA`
+- [x] Explicit DIN/CIN warning in both prompts. Not hypothetical: a phone-shaped
+      regex over Tofler registry text matched 00525200 / 00533173 / 00944105, which
+      are Director Identification Numbers. The verification layer cannot catch these
+      because they are structurally plausible digit runs.
+- [x] Removed `server/probeReal.test.ts` — a live scratch probe that hit the user's
+      tunnel on every suite run and added ~4 minutes.
+- [x] Offline suite green after the split: 647 passed / 44 files, TypeScript clean
+- [ ] NOT VERIFIED LIVE END TO END. The input half is proven on the real stack
+      (page-fetch numbers above). The two-pass generation completed pass 1 and then
+      the local stack was stopped, so a full run on the new path has never been
+      observed. Re-run one real extraction when the local AI is next started before
+      trusting the output quality claim.

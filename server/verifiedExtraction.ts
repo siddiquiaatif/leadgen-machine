@@ -4,7 +4,7 @@ import { verifyEmailDeep, verifyPhone, type EmailConfidence, type VerificationSt
 import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
 import { providerJsonCall } from "./aiProvider";
-import { asArray, asString, asValueSource, groundWithSearch } from "./localAiJson";
+import { asArray, asString, asValueSource, groundWithPages } from "./localAiJson";
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 
 /**
@@ -410,6 +410,72 @@ export const VERIFIED_EXTRACT_SCHEMA = {
 } as const satisfies { name: string; schema: Record<string, unknown> };
 
 /**
+ * Schema for pass 1 — people only.
+ *
+ * The nine-field single call was the wrong unit of work. Measured on the user's
+ * box, the shipped field-by-field prompt exceeded 316s while identical snippets
+ * under a short prompt finished in 27.9s, and the model still ignored parts of
+ * the contract (`people` as a semicolon string in 2 of 3 probes). Two focused
+ * calls each fit comfortably inside the ceiling and each has a contract short
+ * enough to be followed.
+ */
+export const PEOPLE_PASS_SCHEMA = {
+  name: "people_pass",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["people"],
+    properties: {
+      people: VERIFIED_EXTRACT_SCHEMA.schema.properties.people,
+    },
+  },
+} as const satisfies { name: string; schema: Record<string, unknown> };
+
+/** Schema for pass 2 — company profile and company-level channels. */
+export const PROFILE_PASS_SCHEMA = {
+  name: "profile_pass",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "companyDomain",
+      "legalName",
+      "industry",
+      "location",
+      "companySize",
+      "companyEmails",
+      "companyPhones",
+      "summary",
+    ],
+    properties: {
+      companyDomain: { type: "string" },
+      legalName: { type: "string" },
+      industry: { type: "string" },
+      location: { type: "string" },
+      companySize: { type: "string" },
+      companyEmails: VERIFIED_EXTRACT_SCHEMA.schema.properties.companyEmails,
+      companyPhones: VERIFIED_EXTRACT_SCHEMA.schema.properties.companyPhones,
+      summary: { type: "string" },
+    },
+  },
+} as const satisfies { name: string; schema: Record<string, unknown> };
+
+/**
+ * Shared warning about numbers that sit beside director names on registry pages.
+ *
+ * Not hypothetical: reading Tofler's body text, a regex for phone numbers matched
+ * `00525200`, `00533173`, `00944105` — these are DINs (Director Identification
+ * Numbers), not phones. Without this line the model emits them as phone numbers
+ * with total confidence, and the verification layer cannot catch it because they
+ * are structurally plausible digit runs.
+ */
+const DIN_WARNING =
+  `Registry pages list an 8-digit DIN (Director Identification Number) next to each director, and a CIN like "U15400GJ1995PTC027555" for the company. These are identifiers, NEVER phone numbers or emails. Never emit a DIN or CIN as a phone number.`;
+
+/** Snippets kept for each focused pass. */
+export const VERIFIED_PAGE_LIMIT = 5;
+
+/**
  * Runs a focused research pass on leadership history, then verifies every
  * email/phone through the free verification layer. Existing enrichment
  * findings are used as input context so nothing already discovered is lost.
@@ -447,14 +513,24 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
 
   // Leadership-history research: who established the company, who runs it now.
   const researchStart = Date.now();
-  const grounding = await groundWithSearch(
+  // Page bodies, not just snippets. Snippet-only grounding was the actual cause of
+  // the thin output the user compared against the reference run: on the reference
+  // company the snippets contained no emails and no phone numbers at all, while
+  // the page bodies contained 3 emails, 12 phones and 9 director names.
+  const grounding = await groundWithPages(
     verifiedResearchQueries(lead),
     lead.companyName,
     VERIFIED_SNIPPET_LIMIT,
+    VERIFIED_PAGE_LIMIT,
   );
   mark("research", researchStart);
 
-  const notes = grounding.snippets ? [grounding.snippets] : [];
+  // Page text first: it is the higher-quality evidence, and if generation is cut
+  // short the model will have read the good material already.
+  const notes = [
+    grounding.pageText ? `PAGE CONTENT (read directly from the sources):\n\n${grounding.pageText}` : "",
+    grounding.snippets ? `SEARCH SNIPPETS:\n\n${grounding.snippets}` : "",
+  ].filter(Boolean);
 
   if (notes.length === 0 && !priorFindings) {
     // No web evidence and nothing carried over from enrichment. Running the model
@@ -462,37 +538,42 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
     throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
   }
 
-  const distillStart = Date.now();
-  const raw = await providerJsonCall<RawExtract>({
-    label: "verifiedExtraction",
-    maxTokens: 3000,
-    // Measured at 110-150s on the user's ~7 tok/s box. The default 120s ceiling
-    // was sized for the six short product fields and aborted this mid-generation,
-    // which is what surfaced as "Add & Extract failed".
-    timeoutMs: EXTRACTION_TIMEOUT_MS,
-    // Only the built-in path can enforce this. It costs nothing on the local path
-    // (which ignores it) and removes the single most common local failure —
-    // `people` arriving as a semicolon-joined string instead of an array.
-    schema: VERIFIED_EXTRACT_SCHEMA,
-    system: `You distill company research into a verified decision-maker record. Use exactly these keys: "companyDomain", "legalName", "industry", "location", "companySize", "people", "companyEmails", "companyPhones", "summary".
-
-- companyDomain: the company's real official domain (e.g. "acme.co.in"), lowercase, no protocol/www. Empty string if genuinely unknown.
-- legalName: registered legal name if the notes state it, else empty string.
-- industry: the company's primary line of business in 2-5 words as a human would say it (e.g. "Road freight & logistics"). Derive it from what the notes SAY the company does — a registry activity description, an objects clause, the products or services listed on its website, or how a directory categorises it. You are summarising evidence, not researching. Only return an empty string when the notes say nothing about what the company does; never infer from the company name alone.
-- location: head-office city, plus state/region and country when the notes state them (e.g. "Nagpur, Maharashtra, India"). This must be where the company is actually based, not a branch or a mailing address. Empty string if unknown.
-- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class if that is all the notes give (e.g. "Private limited company"). Empty string only when the notes give neither.
-- people: array of {"name","title","role","since","emails","phones","linkedinUrl","source"}. Only REAL named individuals who founded the company or currently run it. role must be exactly "founder" (established it but is no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). If the same person founded and still runs the company, emit ONE entry with role "both" — never duplicate the person. EXCLUDE resigned/former/inactive directors. since = 4-digit year string when known, else "". "emails" and "phones" are arrays of plain strings, and only values explicitly attributed to THAT person in the notes.
-- companyEmails / companyPhones: arrays of {"value","source"} for general company channels not tied to a specific person.
-- Copy every contact value EXACTLY as it appears. Omit anything masked, partial, placeholder, or guessed.
-- summary: 2-4 sentences covering who founded the company, who runs it now, and which sources confirmed it.
-- Only report details for the TARGET company. Search results routinely include other businesses with similar names — ignore those entirely.
-Return empty arrays rather than guesses.`,
-    user: `TARGET COMPANY:
+  const evidence = [...notes, priorFindings].filter(Boolean).join("\n\n---\n\n");
+  const userPrompt = `TARGET COMPANY:
 ${identity}
 
 RESEARCH NOTES:
 
-${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}`,
+${evidence}`;
+
+  const distillStart = Date.now();
+
+  /* ----------------------------------------------------------------- *
+   * Pass 1 — people.
+   *
+   * Split from the profile pass because a single nine-field call was both too
+   * slow (>316s measured, against a prompt that finished in 27.9s when short)
+   * and too unreliable (the contract was partly ignored). The two passes run
+   * SEQUENTIALLY: the user's box serves one request at a time, so parallelism
+   * here would only queue and push both toward their timeouts.
+   * ----------------------------------------------------------------- */
+  const peopleRaw = await providerJsonCall<{ people: RawPerson[] }>({
+    label: "verifiedExtraction.people",
+    maxTokens: 2000,
+    timeoutMs: EXTRACTION_TIMEOUT_MS,
+    schema: PEOPLE_PASS_SCHEMA,
+    system: `List the people who founded or currently run the TARGET company. Return one key: "people".
+
+"people" is an array of {"name","title","role","since","emails","phones","linkedinUrl","source"}.
+- Only REAL named individuals. No committees, departments, or company names.
+- role is exactly "founder" (established it, no longer in charge), "current" (currently in charge), or "both" (established it AND still in charge). One entry per person — if someone founded and still runs it, that is a single "both" entry, never two.
+- EXCLUDE anyone the notes describe as resigned, former, ex-, or inactive.
+- since = 4-digit year as a string when the notes state it, else "".
+- emails/phones: arrays of plain strings, only values the notes attribute to THAT named person. Copy them exactly. If none, use [].
+- source: the URL the person was found on.
+- ${DIN_WARNING}
+- Only the TARGET company. Notes often mention similarly-named businesses and group companies — ignore them.`,
+    user: userPrompt,
     validate: parsed => {
       if (!parsed || typeof parsed !== "object") return null;
       const rec = parsed as Record<string, unknown>;
@@ -516,6 +597,33 @@ ${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}`,
           };
         })
         .filter((x): x is RawPerson => !!x);
+      return { people };
+    },
+  });
+
+  /* ----------------------------------------------------------------- *
+   * Pass 2 — company profile and company-level channels.
+   * ----------------------------------------------------------------- */
+  const profileRawResult = await providerJsonCall<Omit<RawExtract, "people">>({
+    label: "verifiedExtraction.profile",
+    maxTokens: 1200,
+    timeoutMs: EXTRACTION_TIMEOUT_MS,
+    schema: PROFILE_PASS_SCHEMA,
+    system: `Summarise the TARGET company's profile and its general contact channels. Use exactly these keys: "companyDomain", "legalName", "industry", "location", "companySize", "companyEmails", "companyPhones", "summary".
+
+- companyDomain: the company's own official domain, lowercase, no protocol or www (e.g. "acme.co.in"). This is a DOMAIN NAME — never an industry, category, or description. If the notes show no domain, return "".
+- legalName: the registered legal name if the notes state it, else "".
+- industry: primary line of business in 2-5 words as a person would say it (e.g. "Snack foods manufacturing"). Base it on what the notes say the company DOES. "" only if the notes say nothing about that.
+- location: head-office city, plus state/region and country when stated (e.g. "Rajkot, Gujarat, India"). Not a branch or mailing address.
+- companySize: employee-count band if stated (e.g. "11-50 employees"), otherwise the registry company class (e.g. "Private limited company"). "" if neither appears.
+- companyEmails / companyPhones: arrays of {"value","source"} for GENERAL company channels only — not values belonging to a named individual. Copy each value exactly as written. Omit masked, partial, or placeholder values.
+- ${DIN_WARNING}
+- summary: 2-4 sentences on what the company does, who runs it, and which sources confirmed it.
+- Only the TARGET company — ignore similarly-named businesses in the notes.`,
+    user: userPrompt,
+    validate: parsed => {
+      if (!parsed || typeof parsed !== "object") return null;
+      const rec = parsed as Record<string, unknown>;
       const profileRec = (rec.profile && typeof rec.profile === "object" ? rec.profile : {}) as Record<string, unknown>;
       return {
         companyDomain: asString(rec.companyDomain ?? rec.domain, 253),
@@ -525,7 +633,6 @@ ${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}`,
         industry: asString(rec.industry ?? profileRec.industry, 200),
         location: asString(rec.location ?? profileRec.location, 200),
         companySize: asString(rec.companySize ?? profileRec.companySize, 150),
-        people,
         companyEmails: asArray(rec.companyEmails)
           .map(i => asValueSource(i, "web research"))
           .filter((x): x is { value: string; source: string } => !!x),
@@ -536,6 +643,8 @@ ${[...notes, priorFindings].filter(Boolean).join("\n\n---\n\n")}`,
       };
     },
   });
+
+  const raw: RawExtract = { ...profileRawResult, people: peopleRaw.people };
   mark("distill", distillStart);
 
   const companyDomain = domainOf(raw.companyDomain || lead.website || "");

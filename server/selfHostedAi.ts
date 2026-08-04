@@ -558,6 +558,303 @@ export function formatSearchResults(results: SearchResult[]): string {
     .join("\n\n");
 }
 
+/* ------------------------------------------------------------------ *
+ * Page-body fetching
+ *
+ * Search snippets are ~150 characters of whatever the engine chose to show.
+ * That is why extraction output was thin: the reference output the user is
+ * comparing against (12 people with titles and tenure, 9 emails, 13 phones)
+ * came from page BODIES, and no amount of prompt engineering recovers text
+ * that was never in the prompt.
+ *
+ * These pages are fetched directly rather than through the tunnel: they are
+ * ordinary public web pages, and routing them via the user's laptop would add
+ * a hop and consume the one request slot their box serves at a time.
+ * ------------------------------------------------------------------ */
+
+/** Per-page ceiling. A contact page that needs longer than this is not worth waiting for. */
+export const PAGE_FETCH_TIMEOUT_MS = 12_000;
+
+/**
+ * How much text to keep per page.
+ *
+ * Sized against the measured prompt-eval cost (~1/50s per token, so ~1s per
+ * 2000 characters). 4000 chars per page is roughly 2s of prompt-eval — payable
+ * for a contact or leadership page, which front-loads the useful content.
+ */
+export const PAGE_TEXT_LIMIT = 4000;
+
+/**
+ * Size of each window kept around a piece of evidence.
+ *
+ * Windows are the unit we keep instead of the head of the document, because
+ * measurement showed the head is navigation. 700 characters is enough to carry a
+ * name with its title and appointment year, or an address block with its phone
+ * and email, without dragging in the surrounding page furniture.
+ */
+export const PAGE_WINDOW_CHARS = 700;
+
+/** How many pages to fetch per extraction. Bounded to keep total prompt size sane. */
+export const MAX_PAGES_TO_FETCH = 5;
+
+/**
+ * Only fetch pages likely to carry contact or leadership detail.
+ *
+ * Fetching all 28 search results would cost more prompt-eval than it returns in
+ * signal. These path fragments are where companies actually put the information,
+ * and registry aggregators are included because they are the only sources that
+ * distinguish an active director from a resigned one.
+ */
+const HIGH_VALUE_PATH_HINTS = [
+  "contact", "about", "team", "leadership", "management", "board", "directors",
+  "who-we-are", "our-story", "people", "company", "profile", "reach-us",
+];
+
+const REGISTRY_HOST_HINTS = ["zaubacorp", "tofler", "indiafilings", "mca.gov", "companieshouse", "find-and-update"];
+
+/**
+ * Markers that indicate contact or leadership evidence nearby.
+ *
+ * Used to choose WHICH part of a long page to keep. Measured necessity: keeping
+ * the leading 4000 chars of five real pages yielded zero emails and zero phones
+ * even though every page contained them, because modern pages open with menus and
+ * cart text. The useful sentence on Tofler ("The company has 8 directors - Keyur
+ * Bhikhabhai Virani, ...") sits at char 1654 of 22,906.
+ */
+const EVIDENCE_MARKERS = [
+  "@",
+  "phone", "tel", "mobile", "e-mail", "email", "contact",
+  "director", "founder", "promoter", "chairman", "managing", "ceo", "proprietor",
+  "partner", "incorporat", "registered address", "cin", "employees", "headquarter",
+];
+
+/** Boilerplate lines that should never win a window. */
+const PAGE_NOISE_PATTERNS = [
+  /your cart is empty/i,
+  /add to cart/i,
+  /shipping calculated at checkout/i,
+  /accept (all )?cookies/i,
+  /subscribe to (our )?newsletter/i,
+  /^(shop|search|account|cart|menu|home|loading\.{0,3})$/i,
+];
+
+function isNoiseLine(line: string): boolean {
+  return PAGE_NOISE_PATTERNS.some(re => re.test(line.trim()));
+}
+
+/**
+ * Keep the parts of `text` that actually carry evidence, up to `limit` chars.
+ *
+ * Strategy: score each line by how many evidence markers it contains, take the
+ * best-scoring lines, and expand each into a window of surrounding context so a
+ * name keeps its title and a "Phone :" label keeps the number on the next line.
+ * Overlapping windows are merged, and the result stays in document order so the
+ * model reads it as prose rather than as shuffled fragments.
+ *
+ * When nothing scores (a page with no contact or leadership signal at all), fall
+ * back to the head of the document — some grounding beats none.
+ */
+export function selectRelevantText(text: string, limit: number = PAGE_TEXT_LIMIT): string {
+  const clean = (text || "").trim();
+  if (clean.length <= limit) return clean;
+
+  const lines = clean.split("\n");
+  // Character offset of each line so windows can be cut from the original text.
+  const offsets: number[] = [];
+  let cursor = 0;
+  for (const line of lines) {
+    offsets.push(cursor);
+    cursor += line.length + 1;
+  }
+
+  const scored = lines.map((line, i) => {
+    const lower = line.toLowerCase();
+    if (isNoiseLine(line)) return { i, score: 0 };
+    let score = 0;
+    for (const marker of EVIDENCE_MARKERS) {
+      if (lower.includes(marker)) score++;
+    }
+    // A bare digit run is very likely a phone number even with no label.
+    if (/\d[\d\s().-]{7,}\d/.test(line)) score += 2;
+    // An actual address token beats the word "contact" in a nav bar.
+    if (/@[\w-]+\.\w/.test(line)) score += 3;
+    return { i, score };
+  }).filter(s => s.score > 0);
+
+  if (scored.length === 0) return clean.slice(0, limit);
+
+  scored.sort((a, b) => b.score - a.score || a.i - b.i);
+
+  // Grow windows around the best lines until the budget is spent.
+  const ranges: { start: number; end: number }[] = [];
+  let budget = limit;
+  for (const { i } of scored) {
+    if (budget <= 0) break;
+    const centre = offsets[i];
+    const half = Math.floor(Math.min(PAGE_WINDOW_CHARS, budget) / 2);
+    const start = Math.max(0, centre - half);
+    const end = Math.min(clean.length, centre + lines[i].length + half);
+    // Skip lines already covered by an accepted window — otherwise a dense
+    // contact block would consume the whole budget on near-identical windows.
+    if (ranges.some(r => centre >= r.start && centre <= r.end)) continue;
+    ranges.push({ start, end });
+    budget -= end - start;
+  }
+
+  // Merge overlaps and restore document order.
+  ranges.sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.start <= last.end) {
+      last.end = Math.max(last.end, r.end);
+    } else {
+      merged.push({ ...r });
+    }
+  }
+
+  return merged
+    .map(r => clean.slice(r.start, r.end).trim())
+    .filter(Boolean)
+    .join("\n…\n")
+    .slice(0, limit);
+}
+
+/**
+ * Rank URLs by how likely the page body is to contain what extraction needs.
+ * Lower score sorts first. Pure ordering — no network access.
+ */
+export function pageFetchPriority(url: string): number {
+  const lower = (url || "").toLowerCase();
+  const host = hostOf(lower);
+  const path = lower.slice(lower.indexOf(host) + host.length);
+  if (REGISTRY_HOST_HINTS.some(h => host.includes(h))) return 0;
+  if (HIGH_VALUE_PATH_HINTS.some(h => path.includes(h))) return 1;
+  // A bare homepage is still worth reading — it often carries the phone in a header.
+  if (path === "" || path === "/") return 2;
+  return 3;
+}
+
+/**
+ * Strip HTML to readable text.
+ *
+ * Deliberately a targeted stripper rather than a dependency: script/style/nav
+ * removal plus entity decoding covers the pages we care about, and adding a
+ * readability library to the deploy image is not justified by the gain.
+ */
+export function htmlToText(html: string): string {
+  return html
+    // Remove whole elements whose text is never useful, content included.
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    // Keep block boundaries as newlines so "Name — Title" pairs do not run together.
+    .replace(/<\/(p|div|tr|li|h[1-6]|section|article|br)\s*>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    // Decode the entities that actually appear in contact details.
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_m, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n > 31 && n < 0x10ffff ? String.fromCodePoint(n) : " ";
+    })
+    .replace(/[ \t\u00a0]+/g, " ")
+    .replace(/\n\s*\n\s*\n+/g, "\n\n")
+    .split("\n")
+    .map(line => line.trim())
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+}
+
+export interface PageBody {
+  url: string;
+  title: string;
+  text: string;
+}
+
+/**
+ * Fetch one page and return its readable text, or null on any failure.
+ *
+ * Failure is never propagated: a 403 from one directory must not fail the whole
+ * extraction, because the remaining pages plus the snippets are still useful.
+ */
+export async function fetchPageText(url: string): Promise<PageBody | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PAGE_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      signal: controller.signal,
+      redirect: "follow",
+      headers: {
+        // Some sites serve a stub to unknown agents. A plain desktop UA gets the
+        // same HTML a human would see, which is the whole point of reading bodies.
+        "User-Agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "en",
+      },
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get("content-type") || "";
+    // A PDF or image body would be megabytes of noise after stripping.
+    if (contentType && !/text\/html|application\/xhtml|text\/plain/i.test(contentType)) return null;
+    const html = await res.text();
+    const text = htmlToText(html);
+    if (text.length < 200) return null; // effectively empty (JS-only shell, cookie wall)
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+    return {
+      url,
+      title: titleMatch ? htmlToText(titleMatch[1]).slice(0, 200) : "",
+      // NOT a head truncation: see selectRelevantText. Cutting the first 4000
+      // chars kept menus and dropped every phone number on real pages.
+      text: selectRelevantText(text, PAGE_TEXT_LIMIT),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch the most promising pages from a result set.
+ *
+ * Unlike the model calls, these run in PARALLEL: they hit unrelated public hosts
+ * rather than the user's single-slot GPU box, so concurrency is free here and the
+ * wall-clock difference across five pages is substantial.
+ */
+export async function fetchTopPages(
+  results: readonly SearchResult[],
+  limit: number = MAX_PAGES_TO_FETCH,
+): Promise<PageBody[]> {
+  const ranked = [...results]
+    .map((r, i) => ({ r, i, score: pageFetchPriority(r.url) }))
+    // Stable: equal-priority URLs keep SearXNG's relevance order.
+    .sort((a, b) => a.score - b.score || a.i - b.i)
+    .slice(0, Math.max(0, limit) * 2) // over-fetch candidates; some will fail
+    .map(x => x.r);
+
+  const settled = await Promise.all(ranked.map(r => fetchPageText(r.url)));
+  return settled.filter((p): p is PageBody => !!p).slice(0, Math.max(0, limit));
+}
+
+/** Renders fetched page bodies into a prompt block, clearly separated from snippets. */
+export function formatPageBodies(pages: readonly PageBody[]): string {
+  if (pages.length === 0) return "";
+  return pages
+    .map((p, i) => `[PAGE ${i + 1}] ${p.title || "(untitled)"}\nURL: ${p.url}\n${p.text}`)
+    .join("\n\n");
+}
+
 export interface LegStatus {
   leg: AiLeg;
   label: string;
