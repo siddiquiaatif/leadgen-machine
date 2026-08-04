@@ -538,6 +538,13 @@ and neither can be honestly ticked from this sandbox.
       duplicate-ping guard is unit-tested and mutation-tested, but the real race is cross-process
       (dev server vs cron worker) and cannot be reproduced in-process, because the `inFlight` lock
       makes a second same-process drain return "busy".
+- [ ] Now unblocked by the Groq rung: the two "BLOCKED, waiting on LLM credit" extraction
+      items above assumed the built-in proxy was the only way to reach a model. It is not
+      any more. Checked the wiring first rather than assuming: the Feature 30 note saying
+      `verifiedExtraction.ts` and `contactEnrichment.ts` stay on the built-in LLM is stale
+      — both now import `providerJsonCall` from `aiProvider`, so both already ride the
+      ladder and neither needs a code change to reach Groq. Re-run name-only Add Lead end
+      to end with `ai_provider = groq`.
 
 ## Feature 30: Self-hosted AI stack for "Generate with AI" (SearXNG + Ollama)
 
@@ -1138,9 +1145,14 @@ that tunnel is down — the ladder is real but unreachable.
       engine that served the results. `runSearchQueries` now records the serving engine
       and `citeSources` renders "via hosted web search" or "via self-hosted search"
       accordingly; 4 tests including staleness between calls.
-- [ ] Grounding quality: 4 of 6 snippets for "Zoho Corporation" were pricing pages,
-      which weakened `icpIndustry`/`icpGeography` relative to `description`. Consider
-      query shaping or snippet selection that prefers about/company pages
+- [x] Grounding quality: 4 of 6 snippets for "Zoho Corporation" were pricing pages,
+      which weakened `icpIndustry`/`icpGeography` relative to `description`. Fixed by
+      both routes — the middle research query now asks for a company overview instead of
+      pricing, and `selectSnippets` demotes (never drops) pricing pages within each
+      own-domain/third-party group. Re-verified live: zero pricing pages among the six
+      snippets that reached the model, and `icpIndustry` widened from three generic
+      sectors to six traceable to the case-study and use-case pages that entered the
+      prompt. See the "Grounding query shaping" section of `notes/groq-rung-probe.md`.
 - [x] Surface the answering provider/model, the search engine, and the daily
       per-provider counters in the UI so a degraded run is visible to the user instead
       of only in `llm_usage` (merged with the near-duplicate item below it).
@@ -1200,3 +1212,35 @@ latency — rather than paying the next provider's full round-trip overhead.
       pricing, third-party substance, third-party pricing — so pricing pages lose every
       tie but are never dropped, which keeps a thin-evidence run from becoming a
       no-evidence one. 17 tests in `server/groundingQueryShape.test.ts`.
+
+## Bug 31: a lead can sit on EXTRACTING forever (user report, 2026-08-05)
+
+User clicked Extract verified on Balaji Wafers and the row still read EXTRACTING 15+
+minutes later. Diagnosis from the logs, not guesswork:
+
+- The kickoff request succeeded: `extractVerifiedBulk` returned `{started: 1, failed: []}`
+  at 19:41:34, so the row was correctly flipped to `extracting`.
+- `startVerifiedExtraction` then runs `runVerifiedExtraction` as a floating promise
+  (`void ... .catch()`), i.e. work that outlives the request but lives only in process memory.
+- tsx restarted the dev server at 19:44:17 — inside that window, because I was editing
+  `server/leadgenRouter.ts` at the time. The process holding the promise died.
+- The row's `verified_extract_status` stayed `extracting` with `verified_extract_at` null,
+  and no code path exists that would ever revisit it. The UI polls forever.
+
+This is the same class of fault the runtime notes warn about: nothing that must finish may
+live only in a promise the process is free to forget. A dev restart exposed it here, but in
+production Autoscale spins instances down to zero and a 180s request timeout applies, so a
+long extraction is at least as exposed there.
+
+- [x] Recover the currently stuck row so the user's UI stops spinning (the row had already
+      reached `failed` by the time I queried it; the sweep now covers the general case)
+- [x] Make `extracting` a self-healing state rather than a terminal one: `sweepStaleJobs` in
+      `server/staleJobs.ts` fails rows stuck past `STALE_AFTER_MS` (~20 min), run at the head
+      of the `bulkActions` cron, which Heartbeat fires every minute
+- [x] Stamp a start time when the status flips — `researchStartedAt`, `enrichmentStartedAt`
+      and `verifiedExtractStartedAt` are written in the same update as the running status
+- [x] Surface it honestly in the UI: the lead detail spinner polls `bulkActions.stuckRuns` and,
+      past the threshold, becomes an "interrupted" message with a Clear-and-retry button
+- [x] Tests: `server/staleJobs.test.ts` (19 cases) — fresh and boundary rows spared, stale rows
+      failed into the right per-kind column, cross-user sweep, per-row and per-kind error isolation
+- [x] Same treatment for research and contact enrichment, which share the fire-and-forget shape

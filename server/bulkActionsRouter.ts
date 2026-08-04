@@ -12,6 +12,7 @@ import {
   type BulkKind,
 } from "./bulkQueue";
 import { needsProfileRefresh } from "@shared/verifiedSummary";
+import { STALE_AFTER_MS, SWEEPABLE_JOBS, isStale, sweepStaleJobs } from "./staleJobs";
 
 const kindEnum = z.enum(["research", "enrich", "extract", "sequence"]);
 
@@ -94,6 +95,49 @@ export const bulkActionsRouter = router({
     if (!job) throw new TRPCError({ code: "NOT_FOUND", message: "Bulk job not found" });
     return shape(job);
   }),
+
+  /**
+   * Leads of this user currently sitting in a running AI status, split by whether
+   * they are still plausibly alive or already past the give-up threshold.
+   *
+   * The lead detail page polls this so a spinner can name its own situation. A
+   * status alone cannot distinguish "working" from "the process that was doing
+   * this died", which is precisely the confusion that made a user stare at
+   * "Extracting…" for fifteen minutes.
+   */
+  stuckRuns: protectedProcedure.query(async ({ ctx }) => {
+    const now = Date.now();
+    const running: Array<{ leadId: number; companyName: string; kind: string; label: string; ageMs: number | null; stale: boolean }> = [];
+    for (const job of SWEEPABLE_JOBS) {
+      const rows = await db.listRunningLeadJobs(job.runningValue, job.statusColumn, job.startedColumn);
+      for (const r of rows) {
+        if (r.userId !== ctx.user.id) continue;
+        running.push({
+          leadId: r.leadId,
+          companyName: r.companyName,
+          kind: job.kind,
+          label: job.label,
+          ageMs: r.ageMs,
+          stale: isStale(r.startedAt, null, now),
+        });
+      }
+    }
+    return {
+      runs: running,
+      staleCount: running.filter(r => r.stale).length,
+      thresholdMs: STALE_AFTER_MS,
+    };
+  }),
+
+  /**
+   * Fail stranded runs now instead of waiting for the next cron tick.
+   *
+   * The cron already does this unattended, but a user looking at a stuck spinner
+   * should not have to wait up to fifteen minutes to be allowed to retry. The
+   * threshold is identical to the cron's, so this button cannot kill a live run
+   * that the cron would have spared.
+   */
+  sweepStuckRuns: protectedProcedure.mutation(() => sweepStaleJobs()),
 
   /**
    * How many leads would the stale sweep actually re-extract?

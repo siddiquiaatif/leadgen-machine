@@ -25,7 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, Search, Send, ShieldCheck, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, RotateCcw, Search, Send, ShieldCheck, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
 
@@ -415,6 +415,33 @@ export default function LeadDetailPage() {
   const { data: messages } = trpc.leadgen.outreach.list.useQuery({ leadId }, { enabled: !!leadId });
   const { data: steps } = trpc.leadgen.sequences.list.useQuery({ leadId }, { enabled: !!leadId });
 
+  // While something is running, ask the server whether the run is actually alive.
+  // A status of "extracting" only proves the run STARTED; if the process that was
+  // doing the work died, nothing will ever change that status, and the spinner
+  // below would otherwise keep promising a result that is not coming.
+  const runIsActive =
+    lead?.researchStatus === "researching" ||
+    lead?.enrichmentStatus === "enriching" ||
+    lead?.verifiedExtractStatus === "extracting";
+  const { data: stuck } = trpc.leadgen.bulkActions.stuckRuns.useQuery(undefined, {
+    enabled: !!leadId && runIsActive,
+    refetchInterval: runIsActive ? 8000 : false,
+  });
+  const staleRun = stuck?.runs.find(r => r.leadId === leadId && r.stale);
+
+  const sweepMutation = trpc.leadgen.bulkActions.sweepStuckRuns.useMutation({
+    onSuccess: r => {
+      utils.leadgen.bulkActions.stuckRuns.invalidate();
+      invalidateAll();
+      toast.success(
+        r.failed > 0
+          ? "Interrupted run cleared — you can start it again now"
+          : "Nothing to clear — the run still looks active",
+      );
+    },
+    onError: e => toast.error(e.message),
+  });
+
   const invalidateAll = () => {
     utils.leadgen.leads.get.invalidate({ id: leadId });
     utils.leadgen.leads.list.invalidate();
@@ -639,10 +666,32 @@ export default function LeadDetailPage() {
 
             {enriching && (
               <div className="mt-3 pt-3 flex items-start gap-2" style={{ borderTop: "1px solid var(--border-t)" }}>
-                <Dot state="warn" pulse className="mt-1" />
-                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
-                  Searching the web for emails, phone numbers and decision-makers. This can take up to a minute; results appear here on their own.
-                </p>
+                {staleRun ? (
+                  <>
+                    <Dot state="err" className="mt-1" />
+                    <div className="space-y-2">
+                      <p className="text-[11px] leading-relaxed" style={{ color: "var(--err)" }}>
+                        This contact research stopped responding{typeof staleRun.ageMs === "number" ? ` about ${Math.round(staleRun.ageMs / 60000)} minutes ago` : ""} — the
+                        server restarted or scaled down while it was running, so no result is coming. Clear it to try again.
+                      </p>
+                      <Button
+                        size="sm" variant="outline" className="h-6 px-2 text-[9px] uppercase tracking-[0.16em]"
+                        disabled={sweepMutation.isPending}
+                        onClick={() => sweepMutation.mutate()}
+                      >
+                        <RotateCcw className="h-3 w-3 mr-1" />
+                        {sweepMutation.isPending ? "Clearing…" : "Clear interrupted run"}
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Dot state="warn" pulse className="mt-1" />
+                    <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
+                      Searching the web for emails, phone numbers and decision-makers. This can take up to a minute; results appear here on their own.
+                    </p>
+                  </>
+                )}
               </div>
             )}
             {!enriching && lead.enrichmentStatus === "failed" && !enrichment && (
@@ -687,12 +736,35 @@ export default function LeadDetailPage() {
                   </div>
                 </div>
                 {extracting && (
-                  <div className="flex items-start gap-2">
-                    <Dot state="warn" pulse className="mt-1" />
-                    <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
-                      Resolving founding versus current directors from registry records, and checking every email and phone. Up to a minute.
-                    </p>
-                  </div>
+                  staleRun ? (
+                    // The run is past the point where it could still be working.
+                    // Say so plainly and offer the one action that helps, rather
+                    // than leaving a spinner that resolves to nothing.
+                    <div className="flex items-start gap-2">
+                      <Dot state="err" className="mt-1" />
+                      <div className="space-y-2">
+                        <p className="text-[11px] leading-relaxed" style={{ color: "var(--err)" }}>
+                          This extraction stopped responding{typeof staleRun.ageMs === "number" ? ` about ${Math.round(staleRun.ageMs / 60000)} minutes ago` : ""} — the
+                          server restarted or scaled down while it was running, so no result is coming. Clear it to try again.
+                        </p>
+                        <Button
+                          size="sm" variant="outline" className="h-6 px-2 text-[9px] uppercase tracking-[0.16em]"
+                          disabled={sweepMutation.isPending}
+                          onClick={() => sweepMutation.mutate()}
+                        >
+                          <RotateCcw className="h-3 w-3 mr-1" />
+                          {sweepMutation.isPending ? "Clearing…" : "Clear interrupted run"}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <Dot state="warn" pulse className="mt-1" />
+                      <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
+                        Resolving founding versus current directors from registry records, and checking every email and phone. Up to a minute.
+                      </p>
+                    </div>
+                  )
                 )}
                 {!extracting && lead.verifiedExtractStatus === "failed" && !verified && (
                   <div className="flex items-center gap-2">

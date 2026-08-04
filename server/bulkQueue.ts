@@ -8,6 +8,7 @@ import {
   runVerifiedExtraction,
   startSequenceForLead,
 } from "./leadgenRouter";
+import { sweepStaleJobs, type SweepResult } from "./staleJobs";
 
 /**
  * Background queue for bulk lead actions of any size.
@@ -401,6 +402,20 @@ export async function handleScheduledBulkActions(req: Request, res: Response) {
   }
 
   try {
+    // Sweep before draining, not after. A lead stranded in "extracting" by a dead
+    // process is invisible to the drain loop — no bulk job is queued for it — so
+    // without this it would sit through every cron tick untouched. Going first
+    // also means the rescue is already committed if a drain below throws.
+    let staleSweep: SweepResult | { error: string };
+    try {
+      staleSweep = await sweepStaleJobs();
+    } catch (err) {
+      // The sweep is a repair, not this endpoint's job. Its failure must never
+      // stop real queued work from draining.
+      staleSweep = { error: err instanceof Error ? err.message : String(err) };
+      console.warn("[bulkQueue] stale-job sweep failed:", staleSweep.error);
+    }
+
     const jobs = await db.listActiveBulkJobs();
     const results: BulkDrainResult[] = [];
     for (const job of jobs) {
@@ -415,6 +430,7 @@ export async function handleScheduledBulkActions(req: Request, res: Response) {
       jobs: results.length,
       processed: results.reduce((n, r) => n + r.processed, 0),
       failed: results.reduce((n, r) => n + r.failed, 0),
+      staleSweep,
     });
   } catch (err) {
     res.status(500).json({

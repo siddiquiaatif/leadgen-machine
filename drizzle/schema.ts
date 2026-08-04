@@ -98,15 +98,29 @@ export const leads = mysqlTable("leads", {
   stage: mysqlEnum("stage", ["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]).default("new").notNull(),
   // AI research
   researchStatus: mysqlEnum("researchStatus", ["pending", "researching", "done", "failed"]).default("pending").notNull(),
+  /**
+   * When the row most recently entered `researching`. Written on the status flip
+   * rather than on completion, so a sweep can tell a run that started ten
+   * seconds ago from one whose process died days ago. See `staleJobs.ts`.
+   */
+  researchStartedAt: timestamp("researchStartedAt"),
   companyBackground: text("companyBackground"),
   painPoints: text("painPoints"),
   icpRelevance: text("icpRelevance"),
   // Contact enrichment (Find Contact Info) — JSON payload with emails/phones/management/sources
   contactEnrichment: text("contactEnrichment"),
   enrichmentStatus: mysqlEnum("enrichmentStatus", ["none", "enriching", "done", "failed"]).default("none").notNull(),
+  /** When the row most recently entered `enriching`. See `researchStartedAt`. */
+  enrichmentStartedAt: timestamp("enrichmentStartedAt"),
   // Extract verified info — distilled JSON: founding/current directors + API-verified emails/phones
   verifiedExtract: text("verifiedExtract"),
   verifiedExtractStatus: mysqlEnum("verifiedExtractStatus", ["none", "extracting", "done", "failed"]).default("none").notNull(),
+  /**
+   * When the row most recently entered `extracting`. Distinct from
+   * `verifiedExtractAt`, which is only written on success and therefore cannot
+   * date an in-flight or abandoned run.
+   */
+  verifiedExtractStartedAt: timestamp("verifiedExtractStartedAt"),
   verifiedExtractAt: timestamp("verifiedExtractAt"),
   // AI scoring — labels exactly: Hot, Warm, Cold
   scoreLabel: mysqlEnum("scoreLabel", ["hot", "warm", "cold"]),

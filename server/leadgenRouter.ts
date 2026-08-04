@@ -224,7 +224,11 @@ async function requireProduct(productId: number, userId: number) {
 export async function runResearchAndScore(userId: number, leadId: number) {
   const lead = await requireLead(leadId, userId);
   const product = await requireProduct(lead.productId, userId);
-  await db.updateLead(leadId, userId, { researchStatus: "researching" });
+  // The start time is written with the status flip, not on completion, so a run
+  // whose process dies still leaves behind when it began. That timestamp is the
+  // only evidence the stale sweep has to work from — recorded after the fact it
+  // would never be recorded at all for exactly the runs that need rescuing.
+  await db.updateLead(leadId, userId, { researchStatus: "researching", researchStartedAt: new Date() });
   try {
     const r = await ai.researchAndScoreLead(product, lead);
     await db.updateLead(leadId, userId, {
@@ -258,7 +262,7 @@ export async function runResearchAndScore(userId: number, leadId: number) {
 /** Deep contact enrichment for one lead. Fills only empty contact fields; never overwrites existing data. */
 export async function runContactEnrichment(userId: number, leadId: number) {
   const lead = await requireLead(leadId, userId);
-  await db.updateLead(leadId, userId, { enrichmentStatus: "enriching" });
+  await db.updateLead(leadId, userId, { enrichmentStatus: "enriching", enrichmentStartedAt: new Date() });
   try {
     const result: EnrichedContact = await enrichLeadContacts(lead);
     const updates: Record<string, unknown> = {
@@ -290,7 +294,7 @@ export async function runContactEnrichment(userId: number, leadId: number) {
  */
 async function startContactEnrichment(userId: number, leadId: number) {
   await requireLead(leadId, userId);
-  await db.updateLead(leadId, userId, { enrichmentStatus: "enriching" });
+  await db.updateLead(leadId, userId, { enrichmentStatus: "enriching", enrichmentStartedAt: new Date() });
   void runContactEnrichment(userId, leadId).catch(() => {
     /* enrichmentStatus is set to "failed" inside runContactEnrichment */
   });
@@ -353,7 +357,7 @@ export async function runVerifiedExtraction(userId: number, leadId: number) {
 /** Fast-return wrapper for verified extraction (same async pattern as enrichment). */
 export async function startVerifiedExtraction(userId: number, leadId: number) {
   await requireLead(leadId, userId);
-  await db.updateLead(leadId, userId, { verifiedExtractStatus: "extracting" });
+  await db.updateLead(leadId, userId, { verifiedExtractStatus: "extracting", verifiedExtractStartedAt: new Date() });
   void runVerifiedExtraction(userId, leadId).catch(() => {
     /* verifiedExtractStatus is set to "failed" inside runVerifiedExtraction */
   });

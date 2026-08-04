@@ -170,6 +170,55 @@ export async function getLead(id: number, userId: number) {
   return rows[0];
 }
 
+/**
+ * Every lead across all users currently sitting in one running AI status.
+ *
+ * Deliberately not user-scoped: this backs the stale-job sweep, and the process
+ * death that strands these rows is shared by all accounts, so scoping the query
+ * would leave other users' rows spinning until they next signed in.
+ *
+ * `statusColumn` and `startedColumn` are passed in rather than hardcoded because
+ * three separate jobs share this shape. They are typed as literal column keys, so
+ * a caller cannot smuggle in an arbitrary string.
+ */
+export async function listRunningLeadJobs(
+  runningValue: string,
+  statusColumn: "researchStatus" | "enrichmentStatus" | "verifiedExtractStatus",
+  startedColumn: "researchStartedAt" | "enrichmentStartedAt" | "verifiedExtractStartedAt",
+  limit = 200,
+) {
+  const db = await requireDb();
+  const rows = await db
+    .select({
+      leadId: leads.id,
+      userId: leads.userId,
+      companyName: leads.companyName,
+      startedAt: leads[startedColumn],
+      updatedAt: leads.updatedAt,
+    })
+    .from(leads)
+    .where(eq(leads[statusColumn], runningValue as never))
+    .orderBy(leads.updatedAt)
+    .limit(limit);
+  const now = Date.now();
+  return rows.map(r => {
+    // Rows written before start-time stamping existed have no startedAt. Fall back
+    // to updatedAt, which is a lower bound on the true start: the run cannot have
+    // begun after the row was last written. That makes the age an underestimate,
+    // which is the safe direction — it delays a sweep rather than causing a
+    // premature one.
+    const startedAt = r.startedAt ?? r.updatedAt ?? null;
+    const startedMs = startedAt ? startedAt.getTime() : null;
+    return {
+      leadId: r.leadId,
+      userId: r.userId,
+      companyName: r.companyName,
+      startedAt: startedMs,
+      ageMs: startedMs === null ? null : now - startedMs,
+    };
+  });
+}
+
 export async function deleteLead(id: number, userId: number) {
   const db = await requireDb();
   await db.delete(leads).where(and(eq(leads.id, id), eq(leads.userId, userId)));
