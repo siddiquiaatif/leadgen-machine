@@ -882,9 +882,15 @@ Day 1 as sent and schedules the rest — so the burst risk lives in the cron onl
       header path yet, so the rendered footer and Gmail's native unsubscribe button
       are unproven in a real inbox. The daily cap has also never fired on real
       volume — only in tests. Send one real email to yourself and inspect it.
-- [ ] Public base URL default is `https://leadg.manus.space`, correct only while
-      that stays the published domain. If the domain is rebound, this setting must
-      be updated or every opt-out link 404s silently.
+- [x] Public base URL drift is now detectable instead of silent. `describeBaseUrlDrift`
+      compares the configured opt-out host against the host the request actually arrived
+      on (`x-forwarded-host`, else `Host`), and Settings shows a "Host mismatch" warning
+      naming both. Deliberately advisory, never blocking: a preview host or a proxy is a
+      legitimate mismatch, so throwing would break sending for a non-problem. 7 tests pin
+      the judgement calls that matter — port stripped, case-insensitive, silent on an
+      unknown host or an unparseable setting, and a subdomain is NOT treated as a match
+      (suffix-matching would have hidden a genuine break). Verified in the UI: the dev
+      preview correctly reports `leadg.manus.space` vs `127.0.0.1`.
 
 ## Terminal Brutalism re-skin (spec: THE-SINGLE-PROMPT.txt)
 

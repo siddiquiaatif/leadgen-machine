@@ -33,7 +33,7 @@ vi.mock("./outreachSettings", async importOriginal => {
 });
 
 import { makeUnsubscribeToken, verifyUnsubscribeToken, normalizeEmail } from "./unsubscribeToken";
-import { buildOptOutBlock, unsubscribeUrl } from "./outreachSettings";
+import { buildOptOutBlock, describeBaseUrlDrift, unsubscribeUrl } from "./outreachSettings";
 import { handleUnsubscribeGet, handleUnsubscribePost } from "./unsubscribeRoute";
 import { sendEmail } from "./emailSender";
 
@@ -217,5 +217,62 @@ describe("public opt-out route", () => {
     await handleUnsubscribePost({ query: {}, body: { t: token } } as never, res);
     expect(captured.status).toBe(200);
     expect(recordUnsubscribe).toHaveBeenCalledWith("body@acme.com");
+  });
+});
+
+/**
+ * Base-URL drift.
+ *
+ * The configured opt-out domain is the one setting whose wrongness is invisible
+ * from inside the app: mail sends, links render, and only the recipient meets the
+ * 404. These tests pin the detector's judgement — and, just as importantly, the
+ * cases where it must stay quiet, because a warning that cries wolf in every
+ * preview would train the owner to ignore the real one.
+ */
+describe("public base URL drift detection", () => {
+  it("reports no drift when the request host matches the configured host", () => {
+    const d = describeBaseUrlDrift("https://leadg.manus.space", "leadg.manus.space");
+    expect(d.matches).toBe(true);
+    expect(d.configuredHost).toBe("leadg.manus.space");
+  });
+
+  it("reports drift when the app is served from a different host", () => {
+    const d = describeBaseUrlDrift("https://leadg.manus.space", "renamed.manus.space");
+    expect(d.matches).toBe(false);
+    expect(d.configuredHost).toBe("leadg.manus.space");
+    expect(d.requestHost).toBe("renamed.manus.space");
+  });
+
+  it("ignores a port on the request host", () => {
+    // A dev server presents "localhost:3000"; the configured URL never carries a port
+    // after parsing, so a naive string compare would flag every local session.
+    const d = describeBaseUrlDrift("http://localhost", "localhost:3000");
+    expect(d.matches).toBe(true);
+  });
+
+  it("compares case-insensitively", () => {
+    const d = describeBaseUrlDrift("https://LeadG.Manus.Space", "leadg.manus.space");
+    expect(d.matches).toBe(true);
+  });
+
+  it("stays silent when the request host is unknown", () => {
+    // An absent Host header is not evidence of drift. Warning here would fire on
+    // internal calls that have no HTTP request at all.
+    expect(describeBaseUrlDrift("https://leadg.manus.space", undefined).matches).toBe(true);
+    expect(describeBaseUrlDrift("https://leadg.manus.space", "").matches).toBe(true);
+  });
+
+  it("stays silent when the configured base URL is unparseable", () => {
+    // A malformed setting is a different fault with its own validation on save;
+    // reporting it as a host mismatch would misdescribe the problem.
+    const d = describeBaseUrlDrift("not-a-url", "leadg.manus.space");
+    expect(d.matches).toBe(true);
+    expect(d.configuredHost).toBe("");
+  });
+
+  it("does not treat a subdomain as a match", () => {
+    // Opt-out links on the apex do not resolve from a subdomain deployment, so
+    // suffix-matching here would hide a genuine break.
+    expect(describeBaseUrlDrift("https://manus.space", "leadg.manus.space").matches).toBe(false);
   });
 });

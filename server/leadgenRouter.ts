@@ -30,6 +30,7 @@ import {
 import {
   DEFAULT_FOLLOWUP_DAILY_CAP,
   DEFAULT_PUBLIC_BASE_URL,
+  describeBaseUrlDrift,
   getFollowupDailyCap,
   getPublicBaseUrl,
   setFollowupDailyCap,
@@ -1219,14 +1220,22 @@ export const leadgenRouter = router({
      * — a failure invisible from inside the app and visible only to the recipient
      * who then cannot opt out.
      */
-    getOutreachConfig: protectedProcedure.query(async () => {
+    getOutreachConfig: protectedProcedure.query(async ({ ctx }) => {
       const [publicBaseUrl, followupDailyCap] = await Promise.all([
         getPublicBaseUrl(),
         getFollowupDailyCap(),
       ]);
+      // `x-forwarded-host` is what a proxied deployment presents; fall back to Host.
+      const forwarded = ctx.req?.headers?.["x-forwarded-host"];
+      const seenHost = Array.isArray(forwarded)
+        ? forwarded[0]
+        : forwarded || ctx.req?.headers?.host;
       return {
         publicBaseUrl,
         followupDailyCap,
+        // Advisory only. The UI warns; nothing here blocks a send, because a
+        // sandbox/preview host legitimately differs from the public one.
+        hostCheck: describeBaseUrlDrift(publicBaseUrl, seenHost),
         defaults: {
           publicBaseUrl: DEFAULT_PUBLIC_BASE_URL,
           followupDailyCap: DEFAULT_FOLLOWUP_DAILY_CAP,

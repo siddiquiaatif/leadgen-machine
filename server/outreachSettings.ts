@@ -54,6 +54,44 @@ export async function setPublicBaseUrl(url: string | null): Promise<void> {
   await setSetting(PUBLIC_BASE_URL_SETTING, value ? trimTrailingSlash(value) : null);
 }
 
+/** Hostname of a URL, lowercased and without a port, or "" if unparseable. */
+export function hostnameOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Compare the configured opt-out host against the host the app is actually being
+ * served from.
+ *
+ * This exists because the base URL is the one setting whose wrongness is invisible
+ * from inside the app: links render fine, mail sends fine, and only the recipient
+ * discovers the 404 when they try to opt out. If the published domain is rebound
+ * and this setting is not updated, nothing else complains.
+ *
+ * Deliberately advisory, not enforcing. It must never block a send, because the
+ * request host is not always the public host — a preview/sandbox host, a proxy, or
+ * a custom domain fronting the app are all legitimate mismatches. So this returns
+ * a flag for the UI to surface rather than throwing.
+ */
+export function describeBaseUrlDrift(
+  configuredBaseUrl: string,
+  requestHost: string | null | undefined
+): { matches: boolean; configuredHost: string; requestHost: string } {
+  const configuredHost = hostnameOf(configuredBaseUrl);
+  // The Host header may carry a port; the configured value never should after parsing.
+  const seen = (requestHost ?? "").trim().toLowerCase().split(":")[0] ?? "";
+  return {
+    // An unknown request host is not evidence of drift, so treat it as a match.
+    matches: seen === "" || configuredHost === "" || seen === configuredHost,
+    configuredHost,
+    requestHost: seen,
+  };
+}
+
 /** Automated sends allowed per user per UTC day. 0 means no ceiling. */
 export async function getFollowupDailyCap(): Promise<number> {
   try {

@@ -434,6 +434,26 @@ export default function SettingsPage() {
               silently and only the recipient finds out. Leave empty to use{" "}
               <code className="code-t">{outreach?.defaults.publicBaseUrl}</code>.
             </p>
+            {outreach && !outreach.hostCheck.matches ? (
+              <div
+                className="px-3 py-2 text-xs leading-relaxed"
+                style={{
+                  borderLeft: "3px solid var(--warn)",
+                  background: "var(--surface-2)",
+                  color: "var(--text-2)",
+                }}
+              >
+                <Badge role="warn" glyph="!">Host mismatch</Badge>
+                <span className="ml-2">
+                  Opt-out links are being built for{" "}
+                  <code className="code-t">{outreach.hostCheck.configuredHost}</code> but you are
+                  reaching this app on{" "}
+                  <code className="code-t">{outreach.hostCheck.requestHost}</code>. That is normal
+                  in a preview or behind a proxy. It is a real problem if the published domain was
+                  rebound — every unsubscribe link would 404 without any error on this side.
+                </span>
+              </div>
+            ) : null}
           </div>
           <div className="space-y-2">
             <Label htmlFor="followup-cap" className="kv-key">
