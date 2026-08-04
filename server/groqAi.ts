@@ -363,3 +363,60 @@ export async function groqJsonCall<T>(opts: GroqJsonOptions<T>): Promise<T> {
     ? lastError
     : new GroqUnavailableError(`${opts.label}: no Groq model could serve this call`);
 }
+
+/**
+ * Plain-text (non-JSON) call against Groq.
+ * Used for free-text generation like meeting request messages.
+ */
+export async function groqTextCall(
+  system: string,
+  user: string,
+  label: string,
+  maxTokens = 1200,
+  timeoutMs = 60_000,
+): Promise<string> {
+  const key = (process.env.GROQ_API_KEY ?? "").trim();
+  if (!key) throw new GroqUnavailableError(`${label}: GROQ_API_KEY is not set`);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${GROQ_BASE_URL}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "llama-3.3-70b-versatile",
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        max_tokens: maxTokens,
+        temperature: 0.7,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new GroqUnavailableError(`${label}: Groq text request failed — ${detail}`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await res.text();
+  if (res.status !== 200) {
+    if (isGroqQuotaResponse(res.status, text)) {
+      throw new GroqQuotaExhaustedError(`${label}: Groq refused (${res.status})`);
+    }
+    throw new GroqUnavailableError(`${label}: Groq returned ${res.status} — ${text.slice(0, 300)}`);
+  }
+
+  try {
+    const parsed = JSON.parse(text) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    return parsed.choices?.[0]?.message?.content ?? "";
+  } catch {
+    throw new GroqUnavailableError(`${label}: Groq returned unparseable envelope`);
+  }
+}

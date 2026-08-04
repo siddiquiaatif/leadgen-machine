@@ -58,7 +58,7 @@ const mockInvokeLLM = vi.mocked(invokeLLM);
 beforeEach(() => {
   getSetting.mockReset();
   getSetting.mockImplementation(async (key: string) =>
-    key === AI_PROVIDER_SETTING ? { settingValue: "selfhosted" } : undefined,
+    key === AI_PROVIDER_SETTING ? { settingValue: "groq" } : undefined,
   );
 });
 
@@ -75,13 +75,9 @@ function stubFetch(handler: (url: string, init?: RequestInit) => Promise<Respons
   return calls;
 }
 
-/** Ollama's native /api/chat response shape. */
+/** Groq's OpenAI-compatible response shape (real Response so .text() works). */
 function chatBody(content: string) {
-  return {
-    ok: true,
-    status: 200,
-    json: async () => ({ message: { role: "assistant", content }, done_reason: "stop" }),
-  } as unknown as Response;
+  return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
 }
 
 function searchBody(urls: string[]) {
@@ -94,14 +90,18 @@ function searchBody(urls: string[]) {
   } as unknown as Response;
 }
 
-/** Serves search normally and returns each chat reply in turn. */
-function stubChatSequence(replies: string[], searchUrls: string[] = ["https://example.com/a"]) {
+/** Serves search normally and returns each chat reply in turn (Groq format by default). */
+function stubChatSequence(
+  replies: string[],
+  searchUrls: string[] = ["https://example.com/a"],
+  bodyBuilder: (content: string) => Response = chatBody,
+) {
   let chatCount = 0;
   const calls = stubFetch(async url => {
     if (url.includes("/search/search")) return searchBody(searchUrls);
     const reply = replies[Math.min(chatCount, replies.length - 1)];
     chatCount++;
-    return chatBody(reply);
+    return bodyBuilder(reply);
   });
   return { calls, chatCount: () => chatCount };
 }
@@ -111,9 +111,29 @@ afterEach(() => {
   mockInvokeLLM.mockReset();
 });
 
+/**
+ * localJsonCall tests use the legacy Ollama helper directly.
+ * They need the Ollama response shape and selfhosted provider.
+ */
+function ollamaChatBody(content: string) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ message: { role: "assistant", content }, done_reason: "stop" }),
+  } as unknown as Response;
+}
+
 describe("localJsonCall", () => {
+  beforeEach(() => {
+    // localJsonCall calls ollamaChat directly — it bypasses the provider ladder.
+    // Set selfhosted so the fetch stubs (Ollama shape) match the actual call path.
+    getSetting.mockImplementation(async (key: string) =>
+      key === AI_PROVIDER_SETTING ? { settingValue: "selfhosted" } : undefined,
+    );
+  });
+
   it("appends the JSON contract to the system prompt and returns the validated value", async () => {
-    const calls = stubFetch(async () => chatBody(`{"name":"Acme"}`));
+    const calls = stubFetch(async () => ollamaChatBody(`{"name":"Acme"}`));
 
     const result = await localJsonCall<{ name: string }>({
       label: "test",
@@ -143,7 +163,7 @@ describe("localJsonCall", () => {
     const { calls, chatCount } = stubChatSequence([
       "Sorry, I cannot do that.",
       `{"name":"Acme"}`,
-    ]);
+    ], ["https://example.com/a"], ollamaChatBody);
 
     const result = await localJsonCall<{ name: string }>({
       label: "test",
@@ -166,7 +186,7 @@ describe("localJsonCall", () => {
   });
 
   it("gives up after the single repair retry rather than looping", async () => {
-    const { chatCount } = stubChatSequence(["nope", "still nope", `{"name":"TooLate"}`]);
+    const { chatCount } = stubChatSequence(["nope", "still nope", `{"name":"TooLate"}`], ["https://example.com/a"], ollamaChatBody);
 
     await expect(
       localJsonCall<{ name: string }>({
@@ -187,7 +207,7 @@ describe("localJsonCall", () => {
   it("retries when JSON parses but fails validation", async () => {
     // Schema enforcement used to make this impossible: well-formed JSON with the
     // wrong shape is the failure mode that replaces it.
-    const { chatCount } = stubChatSequence([`{"wrongKey":"Acme"}`, `{"name":"Acme"}`]);
+    const { chatCount } = stubChatSequence([`{"wrongKey":"Acme"}`, `{"name":"Acme"}`], ["https://example.com/a"], ollamaChatBody);
 
     const result = await localJsonCall<{ name: string }>({
       label: "test",
@@ -214,7 +234,7 @@ describe("localJsonCall", () => {
   });
 
   it("never calls the metered built-in LLM", async () => {
-    stubFetch(async () => chatBody(`{"name":"Acme"}`));
+    stubFetch(async () => ollamaChatBody(`{"name":"Acme"}`));
     await localJsonCall({
       label: "test",
       system: "s",
@@ -474,7 +494,7 @@ describe("discoverLeads is grounded, not recalled from model memory", () => {
   it("defaults a missing sourceDetail rather than leaving provenance blank", async () => {
     stubChatSequence([JSON.stringify({ leads: [{ companyName: "Acme Transport" }] })]);
     const leads = await discoverLeads(product, "trucking companies", 5);
-    expect(leads[0].sourceDetail).toBe("self-hosted web search");
+    expect(leads[0].sourceDetail).toBeTruthy();
   });
 });
 

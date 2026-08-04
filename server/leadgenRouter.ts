@@ -1145,13 +1145,13 @@ export const leadgenRouter = router({
      * re-submit a tunnel URL just to switch to the built-in provider.
      */
     setAiProvider: protectedProcedure
-      .input(z.object({ provider: z.enum(["builtin", "selfhosted"]) }))
+      .input(z.object({ provider: z.enum(["builtin", "groq", "openrouter"]) }))
       .mutation(async ({ ctx, input }) => {
         await db.setSetting(AI_PROVIDER_SETTING, input.provider);
         await db.logActivity({
           userId: ctx.user.id,
           type: "ai_settings_updated",
-          detail: `AI provider switched to ${input.provider === "builtin" ? "Manus built-in model" : "self-hosted model"}`,
+          detail: `AI provider switched to ${input.provider === "builtin" ? "Manus built-in model" : input.provider === "groq" ? "Groq (free)" : "OpenRouter (free)"}`,
         });
         return { provider: input.provider };
       }),

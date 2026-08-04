@@ -1244,3 +1244,17 @@ long extraction is at least as exposed there.
 - [x] Tests: `server/staleJobs.test.ts` (19 cases) — fresh and boundary rows spared, stale rows
       failed into the right per-kind column, cross-user sweep, per-row and per-kind error isolation
 - [x] Same treatment for research and contact enrichment, which share the fire-and-forget shape
+
+## Bug fix: Remove Ollama/self-hosted dependency + fix extraction reliability
+- [x] Remove all dependency on local Ollama model — production never had a local AI stack running
+- [x] Add OpenRouter as the fallback provider after Groq (Groq → OpenRouter, no Ollama)
+- [x] Create server/openRouterAi.ts with openRouterJsonCall and openRouterTextCall
+- [x] Rewrite aiProvider.ts: replace selfhosted rung with openrouter rung
+- [x] Fix generateMeetingRequest in aiEngine.ts to use Groq/OpenRouter instead of ollamaChat
+- [x] Add groqTextCall to groqAi.ts for plain-text generation
+- [x] Update SettingsPage: remove self-hosted tunnel config section, replace with Groq/OpenRouter options
+- [x] Fix setAiProvider router enum: accept groq/openrouter instead of selfhosted
+- [x] Fix BuiltinEmptyAnswerError to extend LocalAiEmptyAnswerError for instanceof compatibility
+- [x] Update all tests to use Groq/OpenRouter format instead of Ollama format (1117 tests passing)
+- [x] Parallelise 6 search queries (was sequential 43s → now parallel ~8s)
+- [x] Raise extraction maxTokens from 2000 → 4000 to prevent json_validate_failed on large companies

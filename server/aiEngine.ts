@@ -8,12 +8,13 @@ import {
   groundWithSearch,
 } from "./localAiJson";
 import {
-  EXTRACTION_TIMEOUT_MS,
   LocalAiEmptyAnswerError,
-  getAiConfig,
-  ollamaChat,
-  stripThinkBlock,
 } from "./selfHostedAi";
+import { groqTextCall, GroqUnavailableError, GroqQuotaExhaustedError } from "./groqAi";
+import { openRouterTextCall, isOpenRouterConfigured } from "./openRouterAi";
+
+/** Maximum time allowed for a full extraction run (search + AI passes). */
+const EXTRACTION_TIMEOUT_MS = 300_000;
 
 function icpSummary(product: Product): string {
   return [
@@ -442,28 +443,25 @@ Return exactly two steps with dayLabel "Day 3" and "Day 7". Subjects under 60 ch
 
 /* ---------- Meeting request generation ---------- */
 export async function generateMeetingRequest(product: Product, lead: Lead): Promise<string> {
-  // The only free-text endpoint, so it calls the chat helper directly instead of
-  // wrapping prose in JSON just to unwrap it. `stripThinkBlock` is still required:
-  // the local model emits a reasoning monologue that must not reach the user.
-  const { baseUrl, model } = await getAiConfig();
-  const raw = await ollamaChat(
-    baseUrl,
-    model,
-    [
-      {
-        role: "system",
-        content: `Write a short, warm meeting request message (60-100 words) for a qualified B2B lead. Propose a brief 20-minute call, offer flexibility on timing, and reference their specific situation. Plain text only — no JSON, no markdown, and no preamble such as "Here is the message". Output only the message itself.`,
-      },
-      {
-        role: "user",
-        content: `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${lead.painPoints ?? ""}`,
-      },
-    ],
-    1200,
-  );
-  const text = stripThinkBlock(raw).trim();
-  if (!text) throw new LocalAiEmptyAnswerError("local model returned no meeting request text");
-  return text;
+  const systemPrompt = `Write a short, warm meeting request message (60-100 words) for a qualified B2B lead. Propose a brief 20-minute call, offer flexibility on timing, and reference their specific situation. Plain text only — no JSON, no markdown, and no preamble such as "Here is the message". Output only the message itself.`;
+  const userPrompt = `${icpSummary(product)}\n\nLEAD:\n${leadSummary(lead)}\n\nRESEARCH:\n${lead.painPoints ?? ""}`;
+  const label = "generateMeetingRequest";
+
+  // Try Groq first (fast, free), fall back to OpenRouter
+  try {
+    const text = await groqTextCall(systemPrompt, userPrompt, label, 1200);
+    if (text.trim()) return text.trim();
+  } catch (err) {
+    if (!(err instanceof GroqUnavailableError) && !(err instanceof GroqQuotaExhaustedError)) throw err;
+    console.warn(`[${label}] Groq unavailable for text call — falling back to OpenRouter`);
+  }
+
+  if (isOpenRouterConfigured()) {
+    const text = await openRouterTextCall(systemPrompt, userPrompt, label, 1200);
+    if (text.trim()) return text.trim();
+  }
+
+  throw new LocalAiEmptyAnswerError("AI providers could not generate a meeting request. Please try again.");
 }
 
 /* ---------- Reply inbox: suggested response ---------- */

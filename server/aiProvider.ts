@@ -3,37 +3,29 @@
  * one decision in one place rather than an import in every feature module.
  *
  * Why this exists at all: the app was built on the metered built-in LLM, moved
- * wholesale onto the user's self-hosted Ollama box when the built-in quota was
- * exhausted, and has now been asked to support both. The naive way to satisfy
- * "support both" is an `if` at each of the ten-odd call sites; that spreads a
- * policy decision across ten files and guarantees they drift. Instead every
- * feature calls `providerJsonCall()` and stays ignorant of which backend answered.
+ * to Groq when the built-in quota was exhausted, and now falls back to OpenRouter
+ * when Groq is unavailable. The naive way to satisfy "support all three" is an `if`
+ * at each of the ten-odd call sites; that spreads a policy decision across ten files
+ * and guarantees they drift. Instead every feature calls `providerJsonCall()` and
+ * stays ignorant of which backend answered.
  *
  * The two backends are genuinely not interchangeable, and the differences are the
  * reason this file is more than a switch statement:
  *
  * - The built-in models enforce `response_format: json_schema`, so a caller that
- *   supplies a schema gets a shape guarantee. Ollama's native `/api/chat` has no
- *   such enforcement, so the local path puts the contract in the prompt and
- *   validates afterwards. Both paths therefore still run `validate()` — the schema
- *   is an optimisation, never a substitute.
+ *   supplies a schema gets a shape guarantee. Groq and OpenRouter use `json_object`
+ *   when a model does not support strict schema enforcement, so `validate()` is
+ *   always the real gate regardless of provider.
  * - The built-in models can search the web themselves via the `web_search` tool.
- *   The local model cannot, which is why grounding is passed in as text. Callers
- *   already do their own SearXNG grounding, so this module keeps that behaviour
- *   for BOTH backends: identical evidence in, comparable answers out. Letting the
- *   built-in path search independently would make the two providers' output
- *   incomparable and would quietly reintroduce per-search billing.
- * - Cost is asymmetric in the extreme: built-in is metered per token on every
- *   call (dev preview included — the dev server is not a free tier), local is free
- *   but runs at ~6-7 tok/s on a laptop GPU. So "which is better" has no fixed
- *   answer and belongs to the user, not to us.
+ *   Groq and OpenRouter do not, so grounding is always passed as text. This keeps
+ *   provider output comparable and avoids per-search billing surprises.
  */
 
 import { getSetting } from "./db";
 import { recordLlmUsage } from "./db";
 import { invokeLLM } from "./_core/llm";
 import { JSON_CONTRACT, localJsonCall, type LocalJsonOptions } from "./localAiJson";
-import { LocalAiEmptyAnswerError, parseLocalAiJson } from "./selfHostedAi";
+import { parseLocalAiJson, LocalAiEmptyAnswerError } from "./selfHostedAi";
 import {
   DEFAULT_GROQ_MODEL,
   GroqQuotaExhaustedError,
@@ -41,27 +33,27 @@ import {
   groqJsonCall,
   isGroqConfigured,
 } from "./groqAi";
+import {
+  OpenRouterEmptyAnswerError,
+  OpenRouterUnavailableError,
+  isOpenRouterConfigured,
+  openRouterJsonCall,
+} from "./openRouterAi";
 
 export const AI_PROVIDER_SETTING = "ai_provider";
 
 /**
- * `groq` was added as a third rung after both original rungs were observed down at
- * the same moment: the built-in proxy refusing every completion with 412, and the
- * self-hosted tunnel refusing connections because the user's machine was off. With
- * only two rungs that state left every AI feature in the app dead on first click.
+ * Provider ladder: builtin → groq → openrouter.
+ * Self-hosted (Ollama) has been removed — the app no longer requires any
+ * user-side infrastructure to function.
  */
-export type AiProvider = "builtin" | "groq" | "selfhosted";
+export type AiProvider = "builtin" | "groq" | "openrouter";
 
 /**
  * Default provider.
  *
- * `groq` rather than `selfhosted`, and as before this is measurement-driven. The
- * built-in proxy answers `POST /v1/chat/completions` with 412 `usage exhausted`,
- * and the self-hosted stack is reachable only while the user's laptop and ngrok
- * tunnel are both up — a probe returns connection-refused. Groq's free tier
- * answers today with a key already present in the environment, so it is the only
- * default under which the app's AI features work on a first click. Changing this
- * is a settings flip, not a code change.
+ * `groq` — Groq's free tier answers reliably with the key already in the
+ * environment, and falls back to OpenRouter automatically when unavailable.
  */
 export const DEFAULT_AI_PROVIDER: AiProvider = "groq";
 
@@ -76,11 +68,11 @@ export const DEFAULT_BUILTIN_MODEL = "gpt-5-mini";
 
 /** User-facing copy for an exhausted built-in allowance. */
 export const BUILTIN_QUOTA_EXHAUSTED =
-  "The Manus built-in model has no credits left on this account. Switch the AI provider to your self-hosted model in Settings, or top up credits.";
+  "The Manus built-in model has no credits left on this account. Leadline will automatically use Groq or OpenRouter for this call.";
 
 /** User-facing copy when the built-in model answers but the answer is unusable. */
 export const BUILTIN_NO_ANSWER =
-  "The Manus built-in model replied but produced no usable answer. Try again, or switch the AI provider in Settings.";
+  "The Manus built-in model replied but produced no usable answer. Try again.";
 
 /**
  * Raised when the built-in model returns a reply we cannot use.
@@ -88,9 +80,8 @@ export const BUILTIN_NO_ANSWER =
  * Extends `LocalAiEmptyAnswerError` so existing `catch` blocks and `instanceof`
  * checks written for the local path keep working unchanged. It exists because that
  * parent class hard-codes its user-facing `message` to the local-stack copy
- * ("Your local model … use a shorter product name"), which would tell the user to
- * go restart a tunnel that was never involved in the failure. The `detail` field
- * carries the diagnostic text; `message` is what the user reads.
+ * which would tell the user to restart a tunnel that was never involved. The
+ * `detail` field carries the diagnostic text; `message` is what the user reads.
  */
 export class BuiltinEmptyAnswerError extends LocalAiEmptyAnswerError {
   constructor(detail: string) {
@@ -142,7 +133,9 @@ export async function getAiProvider(): Promise<AiProvider> {
   try {
     const row = await getSetting(AI_PROVIDER_SETTING);
     const value = row?.settingValue?.trim();
-    if (value === "builtin" || value === "groq" || value === "selfhosted") return value;
+    if (value === "builtin" || value === "groq" || value === "openrouter") return value;
+    // Legacy "selfhosted" value: treat as groq (the new default)
+    if (value === "selfhosted") return "groq";
   } catch {
     // A settings read failure must not decide provider policy; fall through.
   }
@@ -153,8 +146,8 @@ export interface ProviderJsonOptions<T> extends LocalJsonOptions<T> {
   /**
    * JSON schema for the hosted paths. When supplied, both the built-in call and
    * the Groq call use `response_format: json_schema` and get a shape guarantee the
-   * self-hosted path cannot offer. Omit it and they fall back to prompt-enforced
-   * JSON, exactly like the self-hosted path.
+   * OpenRouter path cannot guarantee. Omit it and they fall back to prompt-enforced
+   * JSON with `validate()` as the gate.
    */
   schema?: { name: string; schema: Record<string, unknown> };
   /** Overrides the provider preference for this call. Used by tests and probes. */
@@ -237,9 +230,8 @@ export interface ProviderCallResult<T> {
  */
 function usageOutcome(err: unknown): "quota" | "unreachable" | "empty" | "error" {
   if (err instanceof BuiltinQuotaExhaustedError || err instanceof GroqQuotaExhaustedError) return "quota";
-  if (err instanceof GroqUnavailableError) return "unreachable";
-  if (err instanceof LocalAiEmptyAnswerError) return "empty";
-  // The self-hosted rung surfaces an unreachable tunnel as a plain fetch failure.
+  if (err instanceof GroqUnavailableError || err instanceof OpenRouterUnavailableError) return "unreachable";
+  if (err instanceof OpenRouterEmptyAnswerError) return "empty";
   const msg = err instanceof Error ? err.message : String(err);
   if (/ECONNREFUSED|fetch failed|ENOTFOUND|abort|timeout/i.test(msg)) return "unreachable";
   return "error";
@@ -322,6 +314,20 @@ function runGroqRung<T>(requested: string | undefined, opts: ProviderJsonOptions
 }
 
 /**
+ * Runs the OpenRouter rung.
+ */
+function runOpenRouterRung<T>(opts: ProviderJsonOptions<T>): Promise<T> {
+  return runRung(
+    "openrouter",
+    OPENROUTER_FREE_MODEL,
+    opts.label,
+    () => openRouterJsonCall<T>(opts, opts.timeoutMs),
+  );
+}
+
+const OPENROUTER_FREE_MODEL = "openrouter/free";
+
+/**
  * Audit write that cannot become a failure mode of its own.
  *
  * `recordLlmUsage` already swallows database errors, but the guarantee that matters
@@ -345,16 +351,15 @@ async function audit(row: Parameters<typeof recordLlmUsage>[0]): Promise<void> {
  *
  * Resolves the provider preference, runs the call, and descends the ladder rather
  * than failing the user's click when a rung cannot serve. Rung order is
- * builtin -> groq -> selfhosted.
+ * builtin -> groq -> openrouter.
  *
  * Descent is strictly one-directional, and that is a spending guarantee, not a
  * stylistic choice: a lower rung is always free-or-cheaper than the one above, so
  * the ladder can never escalate a click into metered spend the user did not choose.
  *
- * Groq sits above self-hosted because it is a hosted free tier that answers whether
- * or not the user's laptop is on, making it the rung most likely to actually serve
- * the request; the self-hosted stack remains the floor because it is free and works
- * offline when it happens to be running.
+ * Groq sits above OpenRouter because it supports `json_schema` enforcement on its
+ * gpt-oss models, giving stronger shape guarantees. OpenRouter is the floor: it is
+ * always reachable and always free.
  *
  * The Groq rung additionally walks its own model list internally (see
  * `GROQ_MODEL_LADDER`), so a model that rejects `json_schema` costs a few
@@ -381,18 +386,17 @@ export async function providerJsonCallWithMeta<T>(
             const data = await runGroqRung(opts.groqModel, opts);
             return { data, provider: "groq", fellBack: true };
           } catch (groqErr) {
-            // Only quota/unreachable justify descending further. A validation
-            // failure means Groq answered and the answer was unusable — something
-            // a 7B self-hosted model is very unlikely to improve on, so descending
-            // would only add tens of seconds before the same error reaches the user.
             if (!(groqErr instanceof GroqQuotaExhaustedError) && !(groqErr instanceof GroqUnavailableError)) {
               throw groqErr;
             }
-            console.warn(`[${opts.label}] Groq could not serve — falling back to self-hosted model`);
+            console.warn(`[${opts.label}] Groq could not serve — falling back to OpenRouter`);
           }
         }
-        const data = await runRung("selfhosted", null, opts.label, () => localJsonCall<T>(opts));
-        return { data, provider: "selfhosted", fellBack: true };
+        if (isOpenRouterConfigured()) {
+          const data = await runOpenRouterRung(opts);
+          return { data, provider: "openrouter", fellBack: true };
+        }
+        throw new Error(`[${opts.label}] All AI providers exhausted or unavailable`);
       }
       throw err;
     }
@@ -404,16 +408,20 @@ export async function providerJsonCallWithMeta<T>(
       return { data, provider: "groq", fellBack: false };
     } catch (err) {
       if (err instanceof GroqQuotaExhaustedError || err instanceof GroqUnavailableError) {
-        console.warn(`[${opts.label}] Groq could not serve — falling back to self-hosted model`);
-        const data = await runRung("selfhosted", null, opts.label, () => localJsonCall<T>(opts));
-        return { data, provider: "selfhosted", fellBack: true };
+        console.warn(`[${opts.label}] Groq could not serve — falling back to OpenRouter`);
+        if (isOpenRouterConfigured()) {
+          const data = await runOpenRouterRung(opts);
+          return { data, provider: "openrouter", fellBack: true };
+        }
+        throw err;
       }
       throw err;
     }
   }
 
-  const data = await runRung("selfhosted", null, opts.label, () => localJsonCall<T>(opts));
-  return { data, provider: "selfhosted", fellBack: false };
+  // provider === "openrouter" (or legacy "selfhosted" mapped to "groq" above)
+  const data = await runOpenRouterRung(opts);
+  return { data, provider: "openrouter", fellBack: false };
 }
 
 /** Convenience wrapper for callers that do not care which backend answered. */

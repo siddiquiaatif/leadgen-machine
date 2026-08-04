@@ -5,7 +5,7 @@
  * they regress, rather than the plumbing:
  *
  *  - a 412 must be classified as "out of credits", not as a transient outage
- *  - descent must run builtin -> groq -> selfhosted and NEVER upward, because
+ *  - descent must run builtin -> groq -> openrouter and NEVER upward, because
  *    every step up spends money the user did not choose to spend
  *  - `validate()` must run on both paths, so a schema is never treated as a
  *    substitute for validation
@@ -16,9 +16,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // `vi.hoisted` because the `vi.mock` factories below are lifted above the imports,
 // so plain `const`s would not exist yet when the factories run.
-const { invokeLLM, localJsonCall, getSetting, recordLlmUsage, groqJsonCall } = vi.hoisted(() => ({
+const { invokeLLM, openRouterJsonCall, getSetting, recordLlmUsage, groqJsonCall } = vi.hoisted(() => ({
   invokeLLM: vi.fn(),
-  localJsonCall: vi.fn(),
+  openRouterJsonCall: vi.fn(),
   getSetting: vi.fn(),
   recordLlmUsage: vi.fn(),
   groqJsonCall: vi.fn(),
@@ -33,9 +33,9 @@ vi.mock("./groqAi", async () => {
   const actual = await vi.importActual<typeof import("./groqAi")>("./groqAi");
   return { ...actual, groqJsonCall };
 });
-vi.mock("./localAiJson", async () => {
-  const actual = await vi.importActual<typeof import("./localAiJson")>("./localAiJson");
-  return { ...actual, localJsonCall };
+vi.mock("./openRouterAi", async () => {
+  const actual = await vi.importActual<typeof import("./openRouterAi")>("./openRouterAi");
+  return { ...actual, openRouterJsonCall };
 });
 
 import {
@@ -54,6 +54,7 @@ import {
   GroqUnavailableError,
   isGroqQuotaResponse,
 } from "./groqAi";
+import { OpenRouterUnavailableError } from "./openRouterAi";
 import { LocalAiEmptyAnswerError } from "./selfHostedAi";
 
 /** Minimal well-formed built-in response. */
@@ -79,6 +80,7 @@ beforeEach(() => {
   // present. Set it explicitly rather than depending on the ambient secret, so the
   // suite behaves the same on a machine that has never had a Groq key.
   process.env.GROQ_API_KEY = "test-key";
+  process.env.OPENROUTER_API_KEY = "test-openrouter-key";
 });
 
 describe("isQuotaExhausted", () => {
@@ -117,6 +119,13 @@ describe("getAiProvider", () => {
   it("survives a settings read failure", async () => {
     getSetting.mockRejectedValue(new Error("db down"));
     await expect(getAiProvider()).resolves.toBe(DEFAULT_AI_PROVIDER);
+  });
+
+  // Legacy "selfhosted" value must be silently migrated to "groq" so old stored
+  // preferences do not break the ladder.
+  it("maps legacy selfhosted preference to groq", async () => {
+    getSetting.mockResolvedValue({ settingValue: "selfhosted" });
+    await expect(getAiProvider()).resolves.toBe("groq");
   });
 });
 
@@ -188,69 +197,69 @@ describe("builtinJsonCall", () => {
 });
 
 describe("providerJsonCallWithMeta", () => {
-  it("uses the local stack when self-hosted is selected, without touching the built-in model", async () => {
-    localJsonCall.mockResolvedValue({ ok: true });
-    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "selfhosted" });
-    expect(result).toMatchObject({ provider: "selfhosted", fellBack: false });
+  it("uses OpenRouter when openrouter is selected, without touching the built-in model", async () => {
+    openRouterJsonCall.mockResolvedValue({ ok: true });
+    const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "openrouter" });
+    expect(result).toMatchObject({ provider: "openrouter", fellBack: false });
     expect(invokeLLM).not.toHaveBeenCalled();
   });
 
-  it("uses the built-in model when selected, without touching the local stack", async () => {
+  it("uses the built-in model when selected, without touching OpenRouter", async () => {
     invokeLLM.mockResolvedValue(reply('{"ok":true}'));
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
     expect(result).toMatchObject({ provider: "builtin", fellBack: false });
-    expect(localJsonCall).not.toHaveBeenCalled();
+    expect(openRouterJsonCall).not.toHaveBeenCalled();
   });
 
-  // Groq now sits between built-in and self-hosted, so an exhausted built-in quota
-  // must land on Groq — not skip past it to the user's laptop, which is usually off.
+  // Groq now sits between built-in and openrouter, so an exhausted built-in quota
+  // must land on Groq — not skip past it to OpenRouter.
   it("falls back to Groq when built-in credits are exhausted", async () => {
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
     groqJsonCall.mockResolvedValue({ ok: true });
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
     expect(result).toMatchObject({ provider: "groq", fellBack: true });
     expect(groqJsonCall).toHaveBeenCalledTimes(1);
-    expect(localJsonCall).not.toHaveBeenCalled();
+    expect(openRouterJsonCall).not.toHaveBeenCalled();
   });
 
   // The state that motivated this whole rung: built-in out of credits AND Groq
   // refusing. The click must still be served rather than failing.
-  it("descends past Groq to self-hosted when Groq is also out of quota", async () => {
+  it("descends past Groq to OpenRouter when Groq is also out of quota", async () => {
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
     groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429 rate limit"));
-    localJsonCall.mockResolvedValue({ ok: true });
+    openRouterJsonCall.mockResolvedValue({ ok: true });
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
-    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+    expect(result).toMatchObject({ provider: "openrouter", fellBack: true });
   });
 
-  it("descends past Groq to self-hosted when Groq is unreachable", async () => {
+  it("descends past Groq to OpenRouter when Groq is unreachable", async () => {
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
     groqJsonCall.mockRejectedValue(new GroqUnavailableError("fetch failed"));
-    localJsonCall.mockResolvedValue({ ok: true });
+    openRouterJsonCall.mockResolvedValue({ ok: true });
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
-    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+    expect(result).toMatchObject({ provider: "openrouter", fellBack: true });
   });
 
-  // A Groq answer that fails validation is NOT a reason to descend: the 7B local
-  // model is very unlikely to do better, so descending would only add tens of
-  // seconds of latency before the user sees the same error.
+  // A Groq answer that fails validation is NOT a reason to descend: OpenRouter is
+  // very unlikely to do better, so descending would only add latency before the
+  // user sees the same error.
   it("does not descend when Groq answers but the answer is unusable", async () => {
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
     groqJsonCall.mockRejectedValue(new GroqEmptyAnswerError("no usable JSON"));
     await expect(
       providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" }),
     ).rejects.toBeInstanceOf(GroqEmptyAnswerError);
-    expect(localJsonCall).not.toHaveBeenCalled();
+    expect(openRouterJsonCall).not.toHaveBeenCalled();
   });
 
-  // With no key the rung does not exist; the ladder must step over it silently
+  // With no Groq key the rung does not exist; the ladder must step over it silently
   // instead of throwing a configuration error at the user.
   it("skips the Groq rung entirely when no key is configured", async () => {
     delete process.env.GROQ_API_KEY;
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
-    localJsonCall.mockResolvedValue({ ok: true });
+    openRouterJsonCall.mockResolvedValue({ ok: true });
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
-    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+    expect(result).toMatchObject({ provider: "openrouter", fellBack: true });
     expect(groqJsonCall).not.toHaveBeenCalled();
   });
 
@@ -259,14 +268,14 @@ describe("providerJsonCallWithMeta", () => {
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
     expect(result).toMatchObject({ provider: "groq", fellBack: false });
     expect(invokeLLM).not.toHaveBeenCalled();
-    expect(localJsonCall).not.toHaveBeenCalled();
+    expect(openRouterJsonCall).not.toHaveBeenCalled();
   });
 
-  it("falls back from Groq down to self-hosted, never up to the metered provider", async () => {
+  it("falls back from Groq down to OpenRouter, never up to the metered provider", async () => {
     groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429"));
-    localJsonCall.mockResolvedValue({ ok: true });
+    openRouterJsonCall.mockResolvedValue({ ok: true });
     const result = await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
-    expect(result).toMatchObject({ provider: "selfhosted", fellBack: true });
+    expect(result).toMatchObject({ provider: "openrouter", fellBack: true });
     // The money-losing regression, in its new form.
     expect(invokeLLM).not.toHaveBeenCalled();
   });
@@ -276,17 +285,17 @@ describe("providerJsonCallWithMeta", () => {
     await expect(
       providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" }),
     ).rejects.toThrow("ECONNRESET");
-    expect(localJsonCall).not.toHaveBeenCalled();
+    expect(openRouterJsonCall).not.toHaveBeenCalled();
     expect(groqJsonCall).not.toHaveBeenCalled();
   });
 
-  // The money-losing regression: if a local failure ever fell through to the metered
-  // provider, an offline laptop would start spending credits silently.
-  it("never falls back from local to the metered built-in model", async () => {
-    localJsonCall.mockRejectedValue(new Error("Local AI stack unreachable"));
+  // The money-losing regression: if OpenRouter failure ever fell through to the metered
+  // provider, an unavailable OpenRouter would start spending credits silently.
+  it("never falls back from OpenRouter to the metered built-in model", async () => {
+    openRouterJsonCall.mockRejectedValue(new OpenRouterUnavailableError("fetch failed"));
     await expect(
-      providerJsonCallWithMeta({ ...baseOpts, provider: "selfhosted" }),
-    ).rejects.toThrow(/unreachable/);
+      providerJsonCallWithMeta({ ...baseOpts, provider: "openrouter" }),
+    ).rejects.toBeInstanceOf(OpenRouterUnavailableError);
     expect(invokeLLM).not.toHaveBeenCalled();
   });
 
@@ -340,24 +349,24 @@ describe("ladder usage auditing", () => {
   it("records every attempted rung when the ladder descends twice", async () => {
     invokeLLM.mockRejectedValue(new Error("412 usage exhausted"));
     groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429"));
-    localJsonCall.mockResolvedValue({ ok: true });
+    openRouterJsonCall.mockResolvedValue({ ok: true });
     await providerJsonCallWithMeta({ ...baseOpts, provider: "builtin" });
     const rows = recordLlmUsage.mock.calls.map(c => c[0]);
     expect(rows).toHaveLength(3);
-    expect(rows.map(r => r.provider)).toEqual(["builtin", "groq", "selfhosted"]);
+    expect(rows.map(r => r.provider)).toEqual(["builtin", "groq", "openrouter"]);
     expect(rows.map(r => r.ok)).toEqual([false, false, true]);
   });
 
   it("classifies a quota refusal distinctly from an outage", async () => {
     groqJsonCall.mockRejectedValue(new GroqQuotaExhaustedError("429"));
-    localJsonCall.mockResolvedValue({ ok: true });
+    openRouterJsonCall.mockResolvedValue({ ok: true });
     await providerJsonCallWithMeta({ ...baseOpts, provider: "groq" });
     expect(recordLlmUsage.mock.calls[0][0].outcome).toBe("quota");
   });
 
-  it("classifies an unreachable self-hosted tunnel as unreachable", async () => {
-    localJsonCall.mockRejectedValue(new Error("fetch failed: ECONNREFUSED"));
-    await providerJsonCallWithMeta({ ...baseOpts, provider: "selfhosted" }).catch(() => {});
+  it("classifies an unreachable OpenRouter as unreachable", async () => {
+    openRouterJsonCall.mockRejectedValue(new OpenRouterUnavailableError("fetch failed: ECONNREFUSED"));
+    await providerJsonCallWithMeta({ ...baseOpts, provider: "openrouter" }).catch(() => {});
     expect(recordLlmUsage.mock.calls[0][0].outcome).toBe("unreachable");
   });
 
