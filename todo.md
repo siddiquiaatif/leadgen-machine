@@ -1261,15 +1261,15 @@ long extraction is at least as exposed there.
 - [x] All 21 design system tests pass, TypeScript clean
 
 ## Revenue Brain Machine Map
-- [ ] Install d3-force and @types/d3-force
-- [ ] Build client/src/lib/viz/knowledgeGraph.ts: 5-ring graph (Operator→Stages→Procedures→Providers→Tools)
-- [ ] Build client/src/lib/viz/graphLens.ts: lens groups, 2-hop expansion, empty-set honesty
-- [ ] Build client/src/lib/viz/radialLayout.ts: ring radii, rest angles, camera, viewBox, label trimming
-- [ ] Build client/src/components/leadline/brain/RevenueGraph.tsx: radial SVG + d3-force physics
-- [ ] Build client/src/components/leadline/brain/NeuralGraph.tsx: column geometry, bézier edges, path tracing
-- [ ] Add brain-graph.css: kg-grid drift animation, kg-panel-in, prefers-reduced-motion
-- [ ] Wire Machine Map tab into BrainPage with lens rail, health strip, detail card
-- [ ] Write vitest assertions for geometry, graph parity, label overflow, lens honesty
+- [x] Install d3-force and @types/d3-force
+- [x] Build client/src/lib/viz/knowledgeGraph.ts: 5-ring graph (Operator→Stages→Procedures→Providers→Tools)
+- [x] Build client/src/lib/viz/graphLens.ts: lens groups, 2-hop expansion, empty-set honesty
+- [x] Build client/src/lib/viz/radialLayout.ts: ring radii, rest angles, camera, viewBox, label trimming
+- [x] Build client/src/components/leadline/brain/RevenueGraph.tsx: radial SVG + d3-force physics
+- [x] Build client/src/components/leadline/brain/NeuralGraph.tsx: column geometry, bézier edges, path tracing
+- [x] Add brain-graph.css: kg-grid drift animation, kg-panel-in, prefers-reduced-motion
+- [x] Wire Machine Map tab into BrainPage with lens rail, health strip, detail card
+- [x] Write vitest assertions for geometry, graph parity, label overflow, lens honesty
 - [x] Install d3-force for physics simulation
 - [x] Build knowledgeGraph.ts: 5-ring static graph (Operator → Pillars → Playbooks → Workers → Tools)
 - [x] Build radialLayout.ts: geometry, rest positions, CATEGORY config
@@ -1279,3 +1279,9 @@ long extraction is at least as exposed there.
 - [x] Build NeuralGraph.tsx: column geometry, bézier edges, label gating, path tracing
 - [x] Wire Machine Map tab into BrainPage: tab toggle, lens rail, health strip, detail card, projection toggle
 - [x] Write vitest assertions for knowledgeGraph and graphLens (14 tests, all passing)
+
+- [x] Fix GateLadder progress bar overflow (clamp widthPct to 100%)
+- [x] Fix PipelineGraph glyph fill: use --accent-ink instead of --bg (invisible on light themes)
+- [x] Fix PipelineGraph edge opacity: increase from 0.32 to 0.55 for light theme visibility
+- [x] Fix brainGraph.ts product/hot-lead node token: --accent → --accent-t (was resolving to surface colour)
+- [x] Fix Clay theme viz-2/viz-3 tokens: replace pale tan shades with saturated purple/blue for contrast

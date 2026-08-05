@@ -155,7 +155,7 @@ export function glyphFor(node: GraphNodeInput): string {
 export function tokenFor(node: GraphNodeInput): string {
   switch (node.kind) {
     case "product":
-      return "var(--accent)";
+      return "var(--accent-t)";
     case "source":
       return "var(--viz-1)";
     case "stage":
@@ -163,7 +163,7 @@ export function tokenFor(node: GraphNodeInput): string {
     case "grade":
       return GRADE_TOKENS[node.gradeKey ?? ""] ?? "var(--viz-2)";
     case "lead":
-      if (node.scoreLabel === "hot") return "var(--accent)";
+      if (node.scoreLabel === "hot") return "var(--accent-t)";
       if (node.scoreLabel === "warm") return "var(--viz-2)";
       if (node.scoreLabel === "cold") return "var(--viz-3)";
       return "transparent";

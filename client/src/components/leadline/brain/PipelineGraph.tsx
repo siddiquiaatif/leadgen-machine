@@ -243,7 +243,7 @@ export function PipelineGraph({
                         strokeWidth={e.kind === "suppression" ? 1.4 : 0.8}
                         strokeDasharray={e.kind === "suppression" ? "4 3" : undefined}
                         className={e.active ? "edge-active" : undefined}
-                        opacity={dim ? 0.06 : 0.32}
+                        opacity={dim ? 0.06 : 0.55}
                         style={{ transition: "opacity 180ms var(--ease)" }}
                       />
                     );
@@ -300,7 +300,7 @@ export function PipelineGraph({
                             dominantBaseline="middle"
                             style={{
                               fontSize: node.radius * 0.95,
-                              fill: "var(--bg)",
+                              fill: "var(--accent-ink)",
                               fontWeight: 800,
                               pointerEvents: "none",
                             }}

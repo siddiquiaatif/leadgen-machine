@@ -100,7 +100,7 @@ function Rung({ rung, terminalKey }: { rung: LadderRung; terminalKey: string | n
         <div className="h-2 w-full" style={{ background: "var(--surface-3)" }}>
           {/* Outer width = share of the ladder cohort. Inner split = this rung's
               own pass/refuse ratio. */}
-          <div className="h-full flex" style={{ width: `${rung.widthPct ?? 0}%` }}>
+          <div className="h-full flex overflow-hidden" style={{ width: `${Math.min(rung.widthPct ?? 0, 100)}%` }}>
             <div
               className="h-full"
               style={{
