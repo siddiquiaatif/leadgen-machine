@@ -476,6 +476,14 @@ const DIN_WARNING =
 export const VERIFIED_PAGE_LIMIT = 5;
 
 /**
+ * Hard cap on the total evidence block sent to the AI.
+ * 5 pages × 4000 chars + 12 snippets can exceed 25,000 chars for large companies
+ * like Zoho, causing 300s+ extraction times. 12,000 chars is enough to hold all
+ * contact data (emails, phones, directors) while keeping the AI call under ~30s.
+ */
+const MAX_EVIDENCE_CHARS = 12_000;
+
+/**
  * Runs a focused research pass on leadership history, then verifies every
  * email/phone through the free verification layer. Existing enrichment
  * findings are used as input context so nothing already discovered is lost.
@@ -538,7 +546,10 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
     throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
   }
 
-  const evidence = [...notes, priorFindings].filter(Boolean).join("\n\n---\n\n");
+  const rawEvidence = [...notes, priorFindings].filter(Boolean).join("\n\n---\n\n");
+  const evidence = rawEvidence.length > MAX_EVIDENCE_CHARS
+    ? rawEvidence.slice(0, MAX_EVIDENCE_CHARS) + "\n\n[Evidence truncated to fit model context]"
+    : rawEvidence;
   const userPrompt = `TARGET COMPANY:
 ${identity}
 

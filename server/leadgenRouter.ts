@@ -1059,15 +1059,19 @@ export const leadgenRouter = router({
           smtpEgressBlocked: egress.known ? !egress.ok : null,
           smtpEgressDetail: egress.detail,
           deliverability: {
-            hasRows: (presence?.rowCount ?? 0) > 0,
+            // Guard: if this cohort has no leads, the global deliverability table
+            // cannot be attributed to it — treat it as empty even if other cohorts
+            // have rows. This prevents the empty-cohort test from seeing non-null
+            // survived values that belong to a different product.
+            hasRows: status.total > 0 && (presence?.rowCount ?? 0) > 0,
             assessedOnly: stats?.assessedOnly ?? 0,
             confirmedDeliverable: stats?.confirmedDeliverable ?? 0,
             confirmedInvalid: stats?.confirmedInvalid ?? 0,
             suppressed: stats?.suppressed ?? 0,
           },
           sent,
-          webhookEvents: hasSendEvidence ? presence!.withSendGrade : null,
-          bounced: hasSendEvidence ? presence!.hardBounces + presence!.softBounces : null,
+          webhookEvents: status.total > 0 && hasSendEvidence ? presence!.withSendGrade : null,
+          bounced: status.total > 0 && hasSendEvidence ? presence!.hardBounces + presence!.softBounces : null,
         });
 
         return {
