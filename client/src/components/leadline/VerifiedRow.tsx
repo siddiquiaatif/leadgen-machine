@@ -126,7 +126,7 @@ function ColHeader({ title, shown, total }: { title: string; shown: number; tota
   return (
     <div
       className="mb-3 flex items-baseline gap-2 text-[9px] uppercase tracking-[0.18em] font-medium"
-      style={{ color: "var(--text-3)" }}
+      style={{ color: "var(--text-2)" }}
     >
       <span>{title}</span>
       {total > 0 && (
@@ -144,7 +144,7 @@ function SourceLabel({ text }: { text: string }) {
   return (
     <p
       className="mt-0.5 text-[9px] uppercase tracking-[0.12em] leading-tight"
-      style={{ color: "var(--hairline)" }}
+      style={{ color: "var(--text-3)" }}
     >
       {text}
     </p>
@@ -155,7 +155,7 @@ function SourceLabel({ text }: { text: string }) {
 function NoneLine({ children }: { children: React.ReactNode }) {
   return (
     <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-      <span style={{ color: "var(--hairline)" }}>{NO_VALUE} </span>
+      <span style={{ color: "var(--text-3)" }}>{NO_VALUE} </span>
       {children}
     </p>
   );
@@ -234,12 +234,12 @@ export function VerifiedDetail({ summary }: { summary: VerifiedSummary }) {
               <div className="space-y-3">
                 {people.map(p => (
                   <div key={p.name} className="flex items-start gap-2">
-                    <User className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-3)" }} />
+                    <User className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-2)" }} />
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] font-medium break-words" style={{ color: "var(--text)" }}>
                         {p.name}
                       </p>
-                      <p className="text-[10px] break-words leading-snug" style={{ color: "var(--text-3)" }}>
+                      <p className="text-[10px] break-words leading-snug" style={{ color: "var(--text-2)" }}>
                         {p.title || "Role not stated"}
                         {" · "}
                         {ROLE_LABELS[p.role]}
