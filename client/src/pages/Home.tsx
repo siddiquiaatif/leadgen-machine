@@ -263,7 +263,7 @@ export default function Home() {
       </div>
 
       {/* ── Main grid ─────────────────────────────────────────────────── */}
-      <div className="grid gap-6 mt-6 lg:grid-cols-12">
+      <div className="grid gap-6 mt-6 grid-cols-1 lg:grid-cols-12">
         <section className="lg:col-span-7 xl:col-span-8">
           {/* Pipeline — stage-to-stage conversion is the story, so use the spine */}
           <SectionLabel

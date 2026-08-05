@@ -129,7 +129,7 @@ export default function PipelinePage() {
             Stages · left to right
           </SectionLabel>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 min-w-0">
             {PIPELINE_STAGES.map(stage => {
               const items = all.filter(l => l.stage === stage.key);
               const isOver = overStage === stage.key;

@@ -1235,3 +1235,17 @@ long extraction is at least as exposed there.
 - [x] Update all tests to use Groq/OpenRouter format instead of Ollama format (1117 tests passing)
 - [x] Parallelise 6 search queries (was sequential 43s → now parallel ~8s)
 - [x] Raise extraction maxTokens from 2000 → 4000 to prevent json_validate_failed on large companies
+
+## Responsiveness Fixes (all screens)
+- [x] DashboardLayout: fix initial SSR-like flash where sidebar shows as desktop before isMobile hydrates
+- [x] LeadsPage: bulk action bar buttons overflow on mobile — add icon-only mode + scroll on xs
+- [x] LeadsPage: header actions row (Export/Import/Add/Discover) too many buttons on mobile — stack/scroll
+- [x] LeadDetailPage: header actions row (Stage selector + delete) overflows on mobile — wrap properly
+- [x] LeadDetailPage: 3-column grid needs to stack to 1 column on mobile
+- [x] CompanyLookupPage: unavailable registers list text overflows — add break-words
+- [x] CompanyLookupPage: 3-column search grid needs to stack on mobile
+- [x] TemplatesPage: preview panel needs to stack below editor on mobile
+- [x] BrainPage: two-column layout needs to stack on mobile
+- [x] InboxPage: sentiment filter row overflows on very small screens — already has overflow-x-auto
+- [x] PipelinePage: kanban columns need horizontal scroll on mobile — grid stacks to 1 col on mobile
+- [x] All dialogs: ensure max-h and overflow-y-auto on mobile — discover dialog fixed

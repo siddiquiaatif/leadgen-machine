@@ -609,7 +609,7 @@ export default function LeadDetailPage() {
               value={lead.stage}
               onValueChange={v => stageMutation.mutate({ id: lead.id, stage: v as StageKey })}
             >
-              <SelectTrigger className="w-[170px] h-9 text-xs uppercase tracking-[0.12em]"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full sm:w-[170px] h-9 text-xs uppercase tracking-[0.12em]"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {PIPELINE_STAGES.map(s => (
                   <SelectItem key={s.key} value={s.key} className="text-xs uppercase tracking-[0.12em]">{s.label}</SelectItem>
@@ -626,7 +626,7 @@ export default function LeadDetailPage() {
         }
       />
 
-      <div className="grid lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left column — contact + research */}
         <div className="space-y-6">
           <SectionLabel

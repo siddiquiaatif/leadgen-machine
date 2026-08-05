@@ -283,7 +283,7 @@ export default function BrainPage() {
           </Panel>
 
           {/* 2 — The graph, with the page-owned detail panel beside it. */}
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="grid gap-4 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px]">
             <Panel className="p-4 sm:p-5">
               <PipelineGraph geometry={graphGeometry} selectedId={selectedId} onSelect={setSelectedId} />
               {graph?.capped ? (

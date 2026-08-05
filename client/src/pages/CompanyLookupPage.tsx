@@ -690,7 +690,7 @@ export default function CompanyLookupPage() {
 
       {/* Search */}
       <Panel className="p-4 md:p-5 mb-6">
-        <div className="grid gap-4 md:grid-cols-[1.5fr_1fr_1fr]">
+        <div className="grid gap-4 grid-cols-1 md:grid-cols-[1.5fr_1fr_1fr]">
           <div>
             <Label className="kv-key">Company name</Label>
             <Input
@@ -753,7 +753,7 @@ export default function CompanyLookupPage() {
               {availability.data
                 .filter(a => !a.available)
                 .map(a => (
-                  <li key={a.jurisdiction} className="text-xs" style={{ color: "var(--text-3)" }}>
+                  <li key={a.jurisdiction} className="text-xs break-words" style={{ color: "var(--text-3)" }}>
                     <span aria-hidden>▪</span> {a.label} ({a.sourceRegister}): {a.reason}
                   </li>
                 ))}

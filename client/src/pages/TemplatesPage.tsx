@@ -207,7 +207,7 @@ function TemplateEditor({
         </div>
       </div>
 
-      <div className={`grid ${showPreview ? "md:grid-cols-2" : "grid-cols-1"}`}>
+      <div className={`grid ${showPreview ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"}`}>
         <div className="p-4 space-y-3.5">
           <div className="space-y-1.5">
             <Label className="kv-key">Subject</Label>

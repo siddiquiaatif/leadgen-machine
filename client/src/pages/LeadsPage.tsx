@@ -464,29 +464,35 @@ export default function LeadsPage() {
             : `${(leads ?? []).length} lead${(leads ?? []).length === 1 ? "" : "s"} in this product`
         }
         actions={
-          <>
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
             <div className="w-full sm:w-auto">
               <ProductSelector />
             </div>
-            <Button
-              variant="outline"
-              className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]"
-              onClick={handleExport}
-              disabled={exporting || (leads ?? []).length === 0}
-              title="Download the rows currently matching your filters as an Excel file"
-            >
-              <Download className="h-3.5 w-3.5" /> Export
-            </Button>
-            <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setImportOpen(true)}>
-              <Upload className="h-3.5 w-3.5" /> Import
-            </Button>
-            <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setAddOpen(true)}>
-              <Plus className="h-3.5 w-3.5" /> Add
-            </Button>
-            <Button className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em]" onClick={() => setDiscoverOpen(true)}>
-              <Sparkles className="h-3.5 w-3.5" /> Discover
-            </Button>
-          </>
+            <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto sm:overflow-visible">
+              <Button
+                variant="outline"
+                className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em] shrink-0"
+                onClick={handleExport}
+                disabled={exporting || (leads ?? []).length === 0}
+                title="Download the rows currently matching your filters as an Excel file"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Export</span>
+              </Button>
+              <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em] shrink-0" onClick={() => setImportOpen(true)}>
+                <Upload className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Import</span>
+              </Button>
+              <Button variant="outline" className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em] shrink-0" onClick={() => setAddOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Add</span>
+              </Button>
+              <Button className="h-9 gap-1.5 text-[10px] uppercase tracking-[0.18em] shrink-0" onClick={() => setDiscoverOpen(true)}>
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Discover</span>
+              </Button>
+            </div>
+          </div>
         }
       />
 
@@ -654,16 +660,18 @@ export default function LeadsPage() {
 
       {selCount > 0 && (
         <div
-          className="flex flex-wrap items-center gap-2 mb-4 px-3 py-2"
+          className="mb-4 px-3 py-2"
           style={{ border: "1px solid var(--accent-t)", background: "var(--surface-2)" }}
         >
-          <span className="flex items-center gap-1.5 text-[10px] tabular-nums uppercase tracking-[0.18em]" style={{ color: "var(--accent-t)" }}>
-            <ListChecks className="h-3.5 w-3.5" /> {selCount} selected
-          </span>
-          <div className="h-4 w-px" style={{ background: "var(--border-t)" }} />
+          <div className="flex items-center gap-2 mb-2">
+            <span className="flex items-center gap-1.5 text-[10px] tabular-nums uppercase tracking-[0.18em]" style={{ color: "var(--accent-t)" }}>
+              <ListChecks className="h-3.5 w-3.5" /> {selCount} selected
+            </span>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <Button
             size="sm"
-            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("extract", "Run verified extraction one lead at a time: management/director, verified phones, emails and website — results fill the Verified column")}
             onClick={() => runBulkAction("extract")}
@@ -674,7 +682,7 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("research", "Research and score every selected lead")}
             onClick={() => runBulkAction("research")}
@@ -685,7 +693,7 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("sequence", "Sends outreach email: starts the Day 1/3/7 follow-up sequence for every selected lead. This does NOT extract contact data — use Extract verified for that.")}
             onClick={() => runBulkAction("sequence")}
@@ -696,7 +704,7 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0"
             disabled={bulkBusy || queueBulkMutation.isPending}
             title={actionHint("enrich", "Deep web research for emails, phones and management")}
             onClick={() => runBulkAction("enrich")}
@@ -707,7 +715,7 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0"
             disabled={bulkBusy}
             onClick={handleExportSelected}
           >
@@ -736,7 +744,7 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0"
             style={{ borderColor: "var(--err)", color: "var(--err)" }}
             disabled={bulkBusy}
             onClick={() => setDeleteConfirmOpen(true)}
@@ -746,11 +754,12 @@ export default function LeadsPage() {
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 ml-auto gap-1 text-[9px] uppercase tracking-[0.16em]"
+            className="h-7 gap-1 text-[9px] uppercase tracking-[0.16em] shrink-0 ml-2"
             onClick={() => setSelectedIds(new Set())}
           >
             <X className="h-3 w-3" /> Clear
           </Button>
+          </div>
         </div>
       )}
 
@@ -925,7 +934,7 @@ export default function LeadsPage() {
 
       {/* AI Discover dialog */}
       <Dialog open={discoverOpen} onOpenChange={setDiscoverOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-xl font-extrabold uppercase tracking-[-0.01em] flex items-center gap-2">
               <span aria-hidden style={{ color: "var(--accent-t)" }}>▪</span> Lead discovery
