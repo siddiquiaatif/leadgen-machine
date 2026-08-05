@@ -9,14 +9,6 @@ import {
 
 export type ExtractStatus = "none" | "extracting" | "done" | "failed";
 
-/**
- * Confidence chips.
- *
- * The glyph carries the meaning and the role token only reinforces it, so the
- * distinction survives greyscale, projection and colour-blindness — the table is
- * scanned far faster than it is read, and hue alone is the one channel that
- * cannot be trusted at that speed.
- */
 const CONFIDENCE_BADGE: Record<
   SummaryEmailConfidence,
   { label: string; role: BadgeRole; glyph: string; ghost?: boolean }
@@ -29,11 +21,7 @@ const CONFIDENCE_BADGE: Record<
 };
 
 /**
- * Compact verified read-out shown under the company name.
- *
- * A stale `status` must never hide real data: some leads carry a full extract
- * while the status column still reads "none" (extracted before that column was
- * maintained). Presence of parsed data wins over the status flag.
+ * Compact verified read-out shown under the company name in the table row.
  */
 export function VerifiedCell({
   status,
@@ -50,7 +38,6 @@ export function VerifiedCell({
       </span>
     );
   }
-
   if (status === "failed" && !summary.hasExtract) {
     return (
       <span
@@ -63,19 +50,14 @@ export function VerifiedCell({
       </span>
     );
   }
-
-  if (!summary.hasExtract) {
-    // Render nothing: a dash here would add an empty line to every un-extracted
-    // row and make the table look broken.
-    return null;
-  }
+  if (!summary.hasExtract) return null;
 
   const { people, phones, emails } = summary.totals;
   return (
     <span
       className="inline-flex items-center gap-2 text-[9px] tabular-nums whitespace-nowrap px-1.5 py-px"
       style={{ border: "1px solid var(--border-t)", color: "var(--text-2)" }}
-      title={`${people} decision-maker(s) · ${phones} phone(s) · ${emails} email(s) recorded by extraction`}
+      title={`${people} decision-maker(s) · ${phones} phone(s) · ${emails} email(s)`}
     >
       {status === "extracting" ? <Dot state="ok" pulse /> : null}
       <span>{people}<span style={{ color: "var(--text-3)" }}>P</span></span>
@@ -88,8 +70,7 @@ export function VerifiedCell({
 }
 
 /**
- * Narrow always-visible row-expansion control. Lives in its own leading column
- * so it never scrolls out of view on small screens.
+ * Narrow expand/collapse toggle in the leading column.
  */
 export function ExpandToggle({
   status,
@@ -108,16 +89,17 @@ export function ExpandToggle({
     return (
       <span
         className="inline-block h-4 w-4"
-        title={status === "extracting"
-          ? "Extraction running…"
-          : status === "failed"
-            ? "Extraction failed — run Extract verified again"
-            : "No verified extract yet — select this lead and press Extract verified"}
+        title={
+          status === "extracting"
+            ? "Extraction running…"
+            : status === "failed"
+              ? "Extraction failed — run Extract verified again"
+              : "No verified extract yet — select this lead and press Extract verified"
+        }
         aria-hidden
       />
     );
   }
-
   return (
     <button
       type="button"
@@ -135,42 +117,37 @@ export function ExpandToggle({
   );
 }
 
-function Row({ icon: Icon, children }: { icon: typeof User; children: React.ReactNode }) {
+/* ------------------------------------------------------------------ *
+ * Internal layout primitives
+ * ------------------------------------------------------------------ */
+
+/** Column header: "MANAGEMENT — 2 OF 12" */
+function ColHeader({ title, shown, total }: { title: string; shown: number; total: number }) {
   return (
-    <div className="flex items-start gap-2">
-      <Icon className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-3)" }} />
-      <div className="min-w-0 flex-1">{children}</div>
+    <div
+      className="mb-3 flex items-baseline gap-2 text-[9px] uppercase tracking-[0.18em] font-medium"
+      style={{ color: "var(--text-3)" }}
+    >
+      <span>{title}</span>
+      {total > 0 && (
+        <span style={{ color: "var(--hairline)" }}>
+          — {shown} of {total}
+        </span>
+      )}
     </div>
   );
 }
 
-/**
- * Block header states its own truncation. "2 of 7" is the difference between a
- * shortlist and a claim that only two exist.
- */
-function Block({
-  title,
-  count,
-  shown,
-  children,
-}: {
-  title: string;
-  count: number;
-  shown: number;
-  children: React.ReactNode;
-}) {
+/** Source label shown under each item in small-caps. */
+function SourceLabel({ text }: { text: string }) {
+  if (!text) return null;
   return (
-    <div className="min-w-0">
-      <p className="kv-key mb-2 flex items-baseline gap-1.5">
-        <span>{title}</span>
-        {count > shown ? (
-          <span style={{ color: "var(--text-3)", letterSpacing: "0.08em" }}>
-            {shown}/{count}
-          </span>
-        ) : null}
-      </p>
-      <div className="space-y-2">{children}</div>
-    </div>
+    <p
+      className="mt-0.5 text-[9px] uppercase tracking-[0.12em] leading-tight"
+      style={{ color: "var(--hairline)" }}
+    >
+      {text}
+    </p>
   );
 }
 
@@ -184,10 +161,23 @@ function NoneLine({ children }: { children: React.ReactNode }) {
   );
 }
 
+/* ------------------------------------------------------------------ *
+ * Main expanded panel
+ * ------------------------------------------------------------------ */
+
 /**
- * Expanded detail panel: top decision-makers, verified phones, best-confidence
- * emails and the website. Rendered inside a full-width table cell so it works at
- * every breakpoint.
+ * Full-width inline expansion panel shown below a lead row when the user
+ * clicks the expand toggle. Matches the reference layout:
+ *
+ *   ⊙ VERIFIED EXTRACT  Balaji Wafers Private Limited  02/08/2026
+ *   ┌──────────────────┬──────────────────┬──────────────────┬──────────┐
+ *   │ MANAGEMENT       │ VERIFIED PHONES  │ EMAILS           │ WEBSITE  │
+ *   │ — 2 of 12        │ — 2 of 13        │ — 2 of 9         │          │
+ *   │ Chandubhai …     │ +919879001716    │ mihir@…          │ balaji…  │
+ *   │ Founder · …      │ MOBILE · …       │ DOMAIN OK        │          │
+ *   │ Bhikhubhai …     │ +912812783755    │ mahavir@…        │          │
+ *   │ Founder · …      │ LANDLINE · …     │ DOMAIN OK        │          │
+ *   └──────────────────┴──────────────────┴──────────────────┴──────────┘
  */
 export function VerifiedDetail({ summary }: { summary: VerifiedSummary }) {
   const { people, phones, emails, totals } = summary;
@@ -195,126 +185,189 @@ export function VerifiedDetail({ summary }: { summary: VerifiedSummary }) {
 
   return (
     <div
-      className="px-3 py-3 sm:px-4 panel-in"
+      className="px-4 py-3 panel-in"
       style={{
         borderLeft: "2px solid var(--accent-t)",
         background: "var(--surface-3)",
+        borderTop: "1px solid var(--hairline)",
       }}
     >
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3">
-        <span className="inline-flex items-center gap-1.5 text-[9px] uppercase tracking-[0.2em]" style={{ color: "var(--accent-t)" }}>
+      {/* ── Header bar ── */}
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-4">
+        <span
+          className="inline-flex items-center gap-1.5 text-[9px] uppercase tracking-[0.2em]"
+          style={{ color: "var(--accent-t)" }}
+        >
           <Dot state="ok" />
-          Verified extract
+          Verified Extract
         </span>
         {summary.legalName ? (
-          <span className="text-[11px] break-words" style={{ color: "var(--text)" }}>
+          <span className="text-[11px] font-medium break-words" style={{ color: "var(--text)" }}>
             {summary.legalName}
           </span>
         ) : null}
         {summary.extractedAt ? (
           <span className="text-[9px] tabular-nums" style={{ color: "var(--text-3)" }}>
-            {new Date(summary.extractedAt).toLocaleDateString()}
+            {new Date(summary.extractedAt).toLocaleDateString("en-GB", {
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+            })}
           </span>
         ) : null}
       </div>
 
       {empty ? (
         <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-          Extraction ran and returned nothing that passed verification for this company.
-          Run Find contacts first, then extract again.
+          Extraction ran but found nothing that passed verification for this company.
+          Run <strong>Find contacts</strong> first, then extract again.
         </p>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <Block title="Decision-makers" count={totals.people} shown={people.length}>
-            {people.length === 0 ? <NoneLine>No named person found</NoneLine> : null}
-            {people.map(p => (
-              <Row key={p.name} icon={User}>
-                <p className="text-[11px] break-words" style={{ color: "var(--text)" }}>{p.name}</p>
-                <p className="text-[10px] break-words" style={{ color: "var(--text-3)" }}>
-                  {p.title || "Role not stated"} · {ROLE_LABELS[p.role]}
-                  {p.since ? ` · since ${p.since}` : ""}
-                </p>
-                {p.source ? (
-                  <p className="text-[9px] mt-0.5 break-words" style={{ color: "var(--hairline)" }}>{p.source}</p>
-                ) : null}
-              </Row>
-            ))}
-          </Block>
+        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-4">
 
-          <Block title="Phones" count={totals.phones} shown={phones.length}>
-            {phones.length === 0 ? <NoneLine>No phone passed validation</NoneLine> : null}
-            {phones.map(p => (
-              <Row key={p.value} icon={Phone}>
-                <a
-                  href={`tel:${p.value.replace(/[^+\d]/g, "")}`}
-                  className="link-t text-[11px] tabular-nums break-all"
-                  onClick={e => e.stopPropagation()}
-                >
-                  {p.value}
-                </a>
-                <p className="text-[9px] mt-0.5 uppercase tracking-[0.14em]" style={{ color: "var(--hairline)" }}>
-                  {p.kind === "unknown" ? "Line type unknown" : p.kind}
-                  {p.source ? ` · ${p.source}` : ""}
-                </p>
-              </Row>
-            ))}
-          </Block>
-
-          <Block title="Emails" count={totals.emails} shown={emails.length}>
-            {emails.length === 0 ? <NoneLine>No address found</NoneLine> : null}
-            {emails.map(e => {
-              const badge = CONFIDENCE_BADGE[e.confidence];
-              return (
-                <Row key={e.value} icon={Mail}>
-                  <a
-                    href={`mailto:${e.value}`}
-                    className="link-t text-[11px] break-all"
-                    onClick={ev => ev.stopPropagation()}
-                  >
-                    {e.value}
-                  </a>
-                  <div className="flex flex-wrap items-center gap-1 mt-1">
-                    <Badge
-                      role={badge.role}
-                      ghost={badge.ghost}
-                      glyph={badge.glyph}
-                      title={CONFIDENCE_WORDING[e.confidence]}
-                    >
-                      {badge.label}
-                    </Badge>
-                    {e.isRoleAddress ? (
-                      <Badge role="muted" ghost title="Shared inbox such as info@ or sales@, not a person">
-                        Shared
-                      </Badge>
-                    ) : null}
-                    {e.suppressed ? (
-                      <Badge role="err" glyph={"\u2715"} title="Suppressed — this address will not be emailed again">
-                        Suppressed
-                      </Badge>
-                    ) : null}
+          {/* ── Column 1: Management ── */}
+          <div className="min-w-0">
+            <ColHeader title="Management" shown={people.length} total={totals.people} />
+            {people.length === 0 ? (
+              <NoneLine>No named person found</NoneLine>
+            ) : (
+              <div className="space-y-3">
+                {people.map(p => (
+                  <div key={p.name} className="flex items-start gap-2">
+                    <User className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-3)" }} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-medium break-words" style={{ color: "var(--text)" }}>
+                        {p.name}
+                      </p>
+                      <p className="text-[10px] break-words leading-snug" style={{ color: "var(--text-3)" }}>
+                        {p.title || "Role not stated"}
+                        {" · "}
+                        {ROLE_LABELS[p.role]}
+                        {p.since ? ` · since ${p.since}` : ""}
+                      </p>
+                      {p.linkedinUrl ? (
+                        <a
+                          href={p.linkedinUrl}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="link-t text-[9px] uppercase tracking-[0.12em] mt-0.5 inline-block"
+                          style={{ color: "var(--accent-t)" }}
+                          onClick={e => e.stopPropagation()}
+                        >
+                          LinkedIn
+                        </a>
+                      ) : null}
+                      <SourceLabel text={p.source} />
+                    </div>
                   </div>
-                </Row>
-              );
-            })}
-          </Block>
+                ))}
+              </div>
+            )}
+          </div>
 
-          <Block title="Website" count={summary.website ? 1 : 0} shown={summary.website ? 1 : 0}>
+          {/* ── Column 2: Verified Phones ── */}
+          <div className="min-w-0">
+            <ColHeader title="Verified Phones" shown={phones.length} total={totals.phones} />
+            {phones.length === 0 ? (
+              <NoneLine>No phone passed validation</NoneLine>
+            ) : (
+              <div className="space-y-3">
+                {phones.map(p => (
+                  <div key={p.value} className="flex items-start gap-2">
+                    <Phone className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-3)" }} />
+                    <div className="min-w-0 flex-1">
+                      <a
+                        href={`tel:${p.value.replace(/[^+\d]/g, "")}`}
+                        className="link-t text-[11px] tabular-nums break-all font-medium"
+                        onClick={e => e.stopPropagation()}
+                      >
+                        {p.value}
+                      </a>
+                      <SourceLabel
+                        text={[
+                          p.kind === "unknown" ? "Line type unknown" : p.kind.toUpperCase(),
+                          p.source,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* ── Column 3: Emails ── */}
+          <div className="min-w-0">
+            <ColHeader title="Emails" shown={emails.length} total={totals.emails} />
+            {emails.length === 0 ? (
+              <NoneLine>No address found</NoneLine>
+            ) : (
+              <div className="space-y-3">
+                {emails.map(e => {
+                  const badge = CONFIDENCE_BADGE[e.confidence];
+                  return (
+                    <div key={e.value} className="flex items-start gap-2">
+                      <Mail className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-3)" }} />
+                      <div className="min-w-0 flex-1">
+                        <a
+                          href={`mailto:${e.value}`}
+                          className="link-t text-[11px] break-all font-medium"
+                          onClick={ev => ev.stopPropagation()}
+                        >
+                          {e.value}
+                        </a>
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          <Badge
+                            role={badge.role}
+                            ghost={badge.ghost}
+                            glyph={badge.glyph}
+                            title={CONFIDENCE_WORDING[e.confidence]}
+                          >
+                            {badge.label}
+                          </Badge>
+                          {e.isRoleAddress ? (
+                            <Badge role="muted" ghost title="Shared inbox such as info@ or sales@">
+                              Shared
+                            </Badge>
+                          ) : null}
+                          {e.suppressed ? (
+                            <Badge role="err" glyph={"\u2715"} title="Suppressed — will not be emailed again">
+                              Suppressed
+                            </Badge>
+                          ) : null}
+                        </div>
+                        {e.source ? <SourceLabel text={e.source} /> : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* ── Column 4: Website ── */}
+          <div className="min-w-0">
+            <ColHeader title="Website" shown={summary.website ? 1 : 0} total={summary.website ? 1 : 0} />
             {summary.website ? (
-              <Row icon={Globe}>
+              <div className="flex items-start gap-2">
+                <Globe className="h-3 w-3 shrink-0 mt-[3px]" style={{ color: "var(--text-3)" }} />
                 <a
                   href={`https://${summary.website}`}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="link-t text-[11px] break-all"
+                  className="link-t text-[11px] break-all font-medium"
                   onClick={e => e.stopPropagation()}
                 >
                   {summary.website}
                 </a>
-              </Row>
+              </div>
             ) : (
               <NoneLine>No website on record</NoneLine>
             )}
-          </Block>
+          </div>
+
         </div>
       )}
     </div>
