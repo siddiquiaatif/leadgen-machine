@@ -50,6 +50,13 @@ import {
   type BrainGraphLead,
 } from "@/lib/viz/brainInputs";
 import { STAGE_LABELS } from "../../../shared/leadgen";
+import { buildKnowledgeGraph, distinctToolCount } from "@/lib/viz/knowledgeGraph";
+import { LENS_GROUPS, computeLitSet, type ArmedLens } from "@/lib/viz/graphLens";
+import { RevenueGraph } from "@/components/leadline/brain/RevenueGraph";
+import { NeuralGraph } from "@/components/leadline/brain/NeuralGraph";
+
+// Build the static machine graph once at module level (no DB, no network)
+const MACHINE_GRAPH = buildKnowledgeGraph();
 
 /**
  * Source labels are quoted from `SourceTag` so one key never reads two ways
@@ -101,6 +108,38 @@ export default function BrainPage() {
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   // Stable "now" so gravity and freshness do not shift on every re-render.
   const [now] = React.useState(() => Date.now());
+
+  // Machine Map state
+  const [activeTab, setActiveTab] = React.useState<"pipeline" | "machine">("pipeline");
+  const [projection, setProjection] = React.useState<"radial" | "neural">("radial");
+  const [armedLenses, setArmedLenses] = React.useState<ArmedLens[]>([]);
+  const [machineSelectedId, setMachineSelectedId] = React.useState<string | null>(null);
+  const [machineHoveredId, setMachineHoveredId] = React.useState<string | null>(null);
+
+  const litSet = React.useMemo(
+    () => computeLitSet(armedLenses, MACHINE_GRAPH.nodes, MACHINE_GRAPH.edges),
+    [armedLenses],
+  );
+
+  const machineSelectedNode = React.useMemo(
+    () => MACHINE_GRAPH.nodes.find(n => n.id === machineSelectedId) ?? null,
+    [machineSelectedId],
+  );
+
+  function toggleLens(groupId: string, optionId: string) {
+    setArmedLenses(prev => {
+      const existing = prev.find(l => l.groupId === groupId);
+      if (existing?.optionId === optionId || optionId === "all") {
+        return prev.filter(l => l.groupId !== groupId);
+      }
+      const next = prev.filter(l => l.groupId !== groupId);
+      return [...next, { groupId, optionId }];
+    });
+  }
+
+  const notConfiguredCount = MACHINE_GRAPH.nodes.filter(n => n.status === "not_configured").length;
+  const toolCount = distinctToolCount(MACHINE_GRAPH.nodes);
+  const workerCount = new Set(MACHINE_GRAPH.nodes.filter(n => n.kind === "employee" || n.kind === "person").map(n => n.id.split("@")[0])).size;
 
   const graphQuery = trpc.leadgen.brain.graph.useQuery(
     { productId: activeProductId },
@@ -269,13 +308,172 @@ export default function BrainPage() {
         </div>
       ) : null}
 
-      {loading ? (
+      {/* Tab toggle */}
+      <div className="flex items-center gap-1 mb-6 p-1 w-fit" style={{ background: "var(--surface-1)", border: "1px solid var(--border)" }}>
+        {(["pipeline", "machine"] as const).map(tab => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className="px-4 py-1.5 text-[11px] uppercase tracking-[0.12em] font-medium transition-colors"
+            style={{
+              background: activeTab === tab ? "var(--accent)" : "transparent",
+              color: activeTab === tab ? "var(--bg)" : "var(--text-2)",
+              cursor: "pointer",
+              border: "none",
+            }}
+          >
+            {tab === "pipeline" ? "Pipeline" : "Machine Map"}
+          </button>
+        ))}
+      </div>
+
+      {/* ── Machine Map tab ─────────────────────────────────────────────── */}
+      {activeTab === "machine" && (
+        <div className="space-y-4">
+          {/* Health strip */}
+          <div className="kg-health-strip">
+            <span className="kg-health-item">
+              {MACHINE_GRAPH.nodes.length} nodes · {MACHINE_GRAPH.edges.length} edges
+            </span>
+            <span className="kg-health-item ok">
+              ● {toolCount} tools
+            </span>
+            <span className="kg-health-item ok">
+              ● {workerCount} workers
+            </span>
+            {notConfiguredCount > 0 && (
+              <span className="kg-health-item warn">
+                ⚠ {notConfiguredCount} not configured
+              </span>
+            )}
+          </div>
+
+          {/* Lens rail */}
+          <div className="flex flex-wrap gap-x-6 gap-y-2">
+            {LENS_GROUPS.map(group => (
+              <div key={group.id} className="flex items-center gap-1.5">
+                <span className="text-[9px] uppercase tracking-[0.14em]" style={{ color: "var(--text-3)" }}>
+                  {group.label}
+                </span>
+                {group.options.map(opt => {
+                  const armed = armedLenses.find(l => l.groupId === group.id);
+                  const isActive = armed?.optionId === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      className={`kg-lens-pill${isActive ? " active" : ""}`}
+                      onClick={() => toggleLens(group.id, opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+
+          {/* Projection toggle + graph */}
+          <Panel className="p-0 overflow-hidden relative" style={{ minHeight: 520 }}>
+            {/* Drifting lattice background */}
+            <div className="absolute inset-0 kg-grid pointer-events-none" />
+
+            {/* Projection toggle */}
+            <div className="absolute top-3 left-3 z-10 flex items-center gap-1 p-0.5" style={{ background: "var(--surface-1)", border: "1px solid var(--border)" }}>
+              {(["radial", "neural"] as const).map(p => (
+                <button
+                  key={p}
+                  onClick={() => setProjection(p)}
+                  className="px-3 py-1 text-[9px] uppercase tracking-[0.12em] transition-colors"
+                  style={{
+                    background: projection === p ? "var(--accent)" : "transparent",
+                    color: projection === p ? "var(--bg)" : "var(--text-2)",
+                    cursor: "pointer",
+                    border: "none",
+                  }}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+
+            {/* Detail card */}
+            {machineSelectedNode && (
+              <div className="kg-detail-card kg-panel">
+                <div className="kg-detail-title">{machineSelectedNode.title ?? machineSelectedNode.label}</div>
+                <p style={{ fontSize: 11, color: "var(--text-2)", marginTop: 4 }}>
+                  {machineSelectedNode.detail ?? "—"}
+                </p>
+                {machineSelectedNode.status && (
+                  <div className="kg-detail-meta">
+                    Status: <span style={{
+                      color: machineSelectedNode.status === "ok" ? "var(--ok)"
+                        : machineSelectedNode.status === "warn" ? "var(--warn)"
+                        : machineSelectedNode.status === "err" ? "var(--err)"
+                        : "var(--text-3)"
+                    }}>{machineSelectedNode.status.replace("_", " ")}</span>
+                  </div>
+                )}
+                {machineSelectedNode.teamId && (
+                  <div className="kg-detail-meta">Pillar: {machineSelectedNode.teamId}</div>
+                )}
+              </div>
+            )}
+
+            {/* Graph */}
+            <div style={{ width: "100%", height: 520 }}>
+              {projection === "radial" ? (
+                <RevenueGraph
+                  nodes={MACHINE_GRAPH.nodes}
+                  edges={MACHINE_GRAPH.edges}
+                  selectedId={machineSelectedId}
+                  hoveredId={machineHoveredId}
+                  litSet={litSet}
+                  onSelect={setMachineSelectedId}
+                  onHover={setMachineHoveredId}
+                />
+              ) : (
+                <NeuralGraph
+                  nodes={MACHINE_GRAPH.nodes}
+                  edges={MACHINE_GRAPH.edges}
+                  selectedId={machineSelectedId}
+                  hoveredId={machineHoveredId}
+                  litSet={litSet}
+                  onSelect={setMachineSelectedId}
+                  onHover={setMachineHoveredId}
+                />
+              )}
+            </div>
+          </Panel>
+
+          {/* Legend */}
+          <div className="flex flex-wrap gap-x-5 gap-y-1.5 px-1">
+            {([
+              { label: "Operator", color: "var(--text)", shape: "○" },
+              { label: "Pillar", color: "var(--accent)", shape: "○" },
+              { label: "Playbook", color: "var(--text-2)", shape: "○" },
+              { label: "AI Agent", color: "var(--accent)", shape: "●" },
+              { label: "Human", color: "var(--warn)", shape: "●" },
+              { label: "Tool", color: "var(--kg-tool, var(--brain-2))", shape: "◆" },
+            ] as const).map(item => (
+              <div key={item.label} className="flex items-center gap-1.5">
+                <span style={{ color: item.color, fontSize: 10 }}>{item.shape}</span>
+                <span className="text-[10px] uppercase tracking-[0.1em]" style={{ color: "var(--text-3)" }}>
+                  {item.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── Pipeline tab ─────────────────────────────────────────────────── */}
+      {activeTab === "pipeline" && loading ? (
         <div className="space-y-4">
           <Skeleton className="h-24" />
           <Skeleton className="h-64" />
           <Skeleton className="h-64" />
         </div>
-      ) : (
+      ) : activeTab === "pipeline" ? (
         <div className="space-y-8">
           {/* 1 — Gate ladder. The refusal story, first. */}
           <Panel className="p-4 sm:p-5">
@@ -465,7 +663,7 @@ export default function BrainPage() {
             )}
           </Panel>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
