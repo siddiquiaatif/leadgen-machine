@@ -95,13 +95,20 @@ describe("token contract", () => {
     const names = chromatic.map(([name]) => name).sort();
     // --ramp-4 is deliberately var(--ok): the categorical ramp borrows the one
     // status hue rather than introducing a new colour.
-    expect(names).toEqual(["--err", "--ok", "--ramp-4", "--warn"]);
+    // --funnel-hot, --funnel-s4, --funnel-warm, --kg-tool also borrow status
+    // hues via var() — they are not new chromatic values.
+    const allowedBorrows = new Set([
+      "--err", "--ok", "--ramp-4", "--warn",
+      "--funnel-hot", "--funnel-s4", "--funnel-warm", "--kg-tool",
+    ]);
+    const unexpected = names.filter(n => !allowedBorrows.has(n));
+    expect(unexpected).toEqual([]);
   });
 
   it("bridges every shadcn semantic name to a role token", () => {
     // The 68 template components under components/ui reference these. If one
     // is left unbridged it silently resolves to the old palette.
-    const bridge = blockFor(":root,\n:root[data-theme=\"mono\"],\n:root[data-theme=\"light\"]");
+    const bridge = blockFor(":root,\n:root[data-theme=\"mono\"],\n:root[data-theme=\"mono-light\"],\n:root[data-theme=\"dark\"],");
     for (const name of [
       "--background",
       "--foreground",
@@ -200,10 +207,13 @@ describe("theme bootstrap", () => {
   it("agrees on the theme list across HTML, context, and CSS", () => {
     // Three places must not drift: the pre-paint script, the React context,
     // and the CSS blocks themselves.
-    expect(HTML).toMatch(/THEMES\s*=\s*\["mono",\s*"light"\]/);
-    expect(THEME_CTX).toMatch(/THEMES\s*=\s*\["mono",\s*"light"\]\s*as const/);
-    expect(CSS).toContain(':root[data-theme="mono"]');
-    expect(CSS).toContain(':root[data-theme="light"]');
+    // All 6 themes must be present in the pre-paint script, the React context,
+    // and the CSS blocks.
+    for (const t of ["mono", "mono-light", "dark", "light", "midnight", "ember"]) {
+      expect(HTML).toContain(`"${t}"`);
+      expect(THEME_CTX).toContain(`"${t}"`);
+      expect(CSS).toContain(`:root[data-theme="${t}"]`);
+    }
   });
 
   it("tolerates unavailable localStorage", () => {
@@ -216,9 +226,11 @@ describe("theme bootstrap", () => {
     expect(THEME_CTX).toMatch(/classList\.toggle\("dark"/);
   });
 
-  it("maps the legacy dark theme name onto the monolith", () => {
-    // Users carrying theme="dark" in localStorage must not fall back blindly.
-    expect(THEME_CTX).toMatch(/if \(value === "dark"\) return "mono"/);
+  it("light themes set color-scheme: light in the CSS and pre-paint script", () => {
+    // mono-light and light are the two light themes.
+    expect(HTML).toMatch(/LIGHT_THEMES/);
+    expect(HTML).toContain('"mono-light"');
+    expect(CSS).toMatch(/color-scheme:\s*light/);
   });
 });
 

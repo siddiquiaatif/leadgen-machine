@@ -1249,3 +1249,13 @@ long extraction is at least as exposed there.
 - [x] InboxPage: sentiment filter row overflows on very small screens — already has overflow-x-auto
 - [x] PipelinePage: kanban columns need horizontal scroll on mobile — grid stacks to 1 col on mobile
 - [x] All dialogs: ensure max-h and overflow-y-auto on mobile — discover dialog fixed
+
+## Theme System (6-skin implementation)
+- [x] Add 6 themes to index.css: Monolith (mono), Daylight (mono-light), Terminal (dark), Clay (light), Midnight (midnight), Ember (ember)
+- [x] Add pillar hues (:root level), brain/funnel/kg-tool viz tokens to all 6 themes
+- [x] Update ThemeContext.tsx: THEMES list, THEME_LABELS, THEME_IS_LIGHT, applyTheme
+- [x] Update index.html pre-paint script: THEMES, LIGHT_THEMES, dark class logic
+- [x] Add ThemeSwitcher swatch row to DashboardLayout sidebar footer
+- [x] Update shadcn bridge selector to cover all 6 themes
+- [x] Update designSystem.test.ts: 6-theme list, achromatic allowlist, bridge selector, light-theme color-scheme test
+- [x] All 21 design system tests pass, TypeScript clean

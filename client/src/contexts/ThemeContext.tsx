@@ -11,23 +11,35 @@ import React, { createContext, useContext, useEffect, useState } from "react";
  * `dark` and `light` are accepted as aliases so any pre-existing caller (and
  * any value already sitting in a user's localStorage) keeps working.
  */
-export const THEMES = ["mono", "light"] as const;
+export const THEMES = ["mono", "mono-light", "dark", "light", "midnight", "ember"] as const;
 export type Theme = (typeof THEMES)[number];
 
 export const DEFAULT_THEME: Theme = "mono";
 
-/** Human labels for the theme switcher. */
+/** Human-readable labels for the theme switcher UI. */
 export const THEME_LABELS: Record<Theme, string> = {
-  mono: "Monolith",
-  light: "Light",
+  mono:         "Monolith",
+  "mono-light": "Daylight",
+  dark:         "Terminal",
+  light:        "Clay",
+  midnight:     "Midnight",
+  ember:        "Ember",
 };
 
-type ThemeInput = Theme | "dark";
+/** Whether a theme uses a light colour-scheme (affects .dark class on <html>). */
+export const THEME_IS_LIGHT: Record<Theme, boolean> = {
+  mono:         false,
+  "mono-light": true,
+  dark:         false,
+  light:        true,
+  midnight:     false,
+  ember:        false,
+};
+
+type ThemeInput = Theme | string;
 
 function normalizeTheme(value: string | null | undefined): Theme | null {
   if (!value) return null;
-  // "dark" was the previous name for what is now the monolith theme.
-  if (value === "dark") return "mono";
   return (THEMES as readonly string[]).includes(value) ? (value as Theme) : null;
 }
 
@@ -73,7 +85,7 @@ interface ThemeProviderProps {
 function applyTheme(theme: Theme) {
   const root = document.documentElement;
   root.setAttribute("data-theme", theme);
-  root.classList.toggle("dark", theme !== "light");
+  root.classList.toggle("dark", !THEME_IS_LIGHT[theme]);
 }
 
 export function ThemeProvider({

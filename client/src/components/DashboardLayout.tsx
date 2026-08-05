@@ -1,4 +1,5 @@
 import { useAuth } from "@/_core/hooks/useAuth";
+import { useTheme, THEMES, THEME_LABELS, THEME_IS_LIGHT } from "@/contexts/ThemeContext";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -43,6 +44,53 @@ import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
 import { Button } from "./ui/button";
 import { trpc } from "@/lib/trpc";
 import { Dot } from "./leadline/Terminal";
+
+const SWATCH_ACCENT: Record<string, string> = {
+  mono:         "#f2f2f2",
+  "mono-light": "#1b1e23",
+  dark:         "#3df08c",
+  light:        "#c96442",
+  midnight:     "#5ec9f8",
+  ember:        "#e35c35",
+};
+const SWATCH_BG: Record<string, string> = {
+  mono:         "#0a0a0a",
+  "mono-light": "#f5f6f8",
+  dark:         "#050807",
+  light:        "#ece3d2",
+  midnight:     "#070d1f",
+  ember:        "#0c0806",
+};
+
+function ThemeSwitcher() {
+  const { theme, setTheme } = useTheme();
+  return (
+    <div className="flex items-center gap-1 flex-wrap group-data-[collapsible=icon]:justify-center">
+      {THEMES.map(t => (
+        <button
+          key={t}
+          title={THEME_LABELS[t]}
+          onClick={() => setTheme(t)}
+          className="relative w-5 h-5 shrink-0 transition-transform hover:scale-110 active:scale-95"
+          style={{
+            background: SWATCH_BG[t],
+            border: `1.5px solid ${t === theme ? SWATCH_ACCENT[t] : "rgba(128,128,128,0.25)"}`,
+            outline: t === theme ? `2px solid ${SWATCH_ACCENT[t]}` : "none",
+            outlineOffset: "1px",
+          }}
+        >
+          <span
+            className="absolute inset-0"
+            style={{
+              background: SWATCH_ACCENT[t],
+              clipPath: "polygon(0 100%, 100% 0, 100% 100%)",
+            }}
+          />
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const menuItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
@@ -325,6 +373,10 @@ function DashboardLayoutContent({
             </SidebarMenu>
           </SidebarContent>
 
+          <div className="px-3 pt-2 pb-1 group-data-[collapsible=icon]:hidden" style={{ borderTop: "1px solid var(--hairline)" }}>
+            <p className="text-[9px] font-bold uppercase tracking-[0.2em] mb-2" style={{ color: "var(--text-3)" }}>Skin</p>
+            <ThemeSwitcher />
+          </div>
           <SidebarFooter className="p-3" style={{ borderTop: "1px solid var(--border-t)" }}>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

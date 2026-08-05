@@ -15,7 +15,8 @@
          defined in client/src/index.css — the design-system test asserts it. -->
     <script>
       (function () {
-        var THEMES = ["mono", "light"];
+        var THEMES = ["mono", "mono-light", "dark", "light", "midnight", "ember"];
+        var LIGHT_THEMES = ["mono-light", "light"];
         var DEFAULT_THEME = "mono";
         var t = DEFAULT_THEME;
         try {
@@ -38,7 +39,7 @@
         root.setAttribute("data-theme", t);
         /* Keep the legacy class in sync: shadcn's `dark:` variant and the
            template's 68 ui components key off it. */
-        if (t !== "light") root.classList.add("dark");
+        if (LIGHT_THEMES.indexOf(t) === -1) root.classList.add("dark");
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
