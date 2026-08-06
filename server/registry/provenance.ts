@@ -22,7 +22,9 @@
 /** Every jurisdiction in the 19-registry programme, live or not yet built. */
 export type ProvJurisdiction =
   | "BR" | "FR" | "AU" | "CZ" | "JP" | "GB" | "ES" | "IN" | "NL"
-  | "DK" | "CA" | "SG" | "SE" | "NO" | "BE" | "NZ" | "FI" | "LV" | "EE";
+  | "DK" | "CA" | "SG" | "SE" | "NO" | "BE" | "NZ" | "FI" | "LV" | "EE"
+  | "WD"
+  | "US";
 
 /**
  * Whether the licence permits using these records for outbound marketing.
@@ -505,6 +507,46 @@ export const REGISTRY_PROVENANCE: Record<ProvJurisdiction, RegistryProvenance> =
     entityCount: 350_000,
     refreshCadence: "daily",
   },
+  US: {
+    jurisdiction: "US",
+    country: "United States",
+    register: "SEC EDGAR — U.S. Securities and Exchange Commission",
+    licence: "Public Domain (U.S. Government Work)",
+    licenceUrl: "https://www.sec.gov/privacy.htm#data",
+    attribution: "Source: SEC EDGAR, U.S. Securities and Exchange Commission. Public domain.",
+    marketingStatus: "ok",
+    marketingBasis:
+      "SEC EDGAR data is a U.S. government work and is in the public domain. No marketing restriction applies.",
+    countBasis: "cumulative",
+    dataUtility: "full",
+    publishesOfficers: false,
+    supportsSuppression: false,
+    accessMode: "live_name_search",
+    entityCount: 800_000,
+    refreshCadence: "daily",
+  },
+  WD: {
+    jurisdiction: "WD",
+    country: "Global",
+    register: "Wikidata (Wikimedia Foundation)",
+    licence: "CC0 1.0 Universal",
+    licenceUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+    attribution: "Source: Wikidata (wikidata.org), CC0 1.0. Community-maintained global knowledge base.",
+    marketingStatus: "ok",
+    marketingBasis:
+      "Wikidata data is released under CC0 (public domain dedication). No marketing restriction applies from the licence itself. " +
+      "Marketing legality for individual companies depends on applicable national law.",
+    countBasis: "active",
+    dataUtility: "low_utility",
+    publishesOfficers: false,
+    supportsSuppression: false,
+    accessMode: "live_name_search",
+    accessNote:
+      "Free, keyless access via the Wikidata MediaWiki API (wbsearchentities + wbgetentities). " +
+      "Best for well-known public companies and large enterprises. Coverage is community-maintained.",
+    entityCount: 100_000,
+    refreshCadence: "daily",
+  },
 };
 
 /* ------------------------------------------------------------------ *
@@ -752,4 +794,5 @@ const EXTRA_COUNTRY_NAMES: Record<string, string> = {
   PL: "Poland", PT: "Portugal", RO: "Romania", RS: "Serbia", SA: "Saudi Arabia",
   SI: "Slovenia", SK: "Slovakia", TH: "Thailand", TR: "Türkiye", TW: "Taiwan",
   UA: "Ukraine", US: "United States", VN: "Vietnam", ZA: "South Africa",
+
 };

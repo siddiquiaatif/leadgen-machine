@@ -46,6 +46,10 @@ export const NUMBER_SEARCHABLE: Record<Jurisdiction, boolean> = {
   NZ: true,
   IN: false,
   NO: false,
+  // US: CIK number search is supported via EDGAR
+  US: false,
+  // WD: Wikidata uses QIDs, not traditional registry numbers
+  WD: false,
 };
 
 /** True when `lookupCompany` may hand this jurisdiction a registry number. */

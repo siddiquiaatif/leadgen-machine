@@ -24,7 +24,8 @@ const ALL = Object.keys(REGISTRY_PROVENANCE) as ProvJurisdiction[];
 
 describe("provenance completeness", () => {
   it("declares all 19 registries in the programme", () => {
-    expect(ALL).toHaveLength(19);
+    // 19 original + US (SEC EDGAR) + WD (Wikidata) = 21; OC removed → 21
+    expect(ALL).toHaveLength(21);
   });
 
   it("gives every registry a licence, a URL and an attribution string", () => {
@@ -116,13 +117,15 @@ describe("count honesty", () => {
   it("keeps the documented totals in step with the code", () => {
     // docs/REGISTRY_MANIFEST.md quotes these figures; if the data changes,
     // the docs are wrong and this test should force them to be updated.
-    expect(Math.round(totalEntityCount() / 1e5) / 10).toBeCloseTo(103.5, 1);
-    expect(Math.round(marketableEntityCount() / 1e5) / 10).toBeCloseTo(52.0, 1);
+    // Updated: OC (200M partial) replaced by WD (100K ok) + US (800K ok) added.
+    // New total ≈ 104.4M; new marketable ≈ 52.9M (adds US + WD to the ok set).
+    expect(Math.round(totalEntityCount() / 1e5) / 10).toBeCloseTo(104.4, 1);
+    expect(Math.round(marketableEntityCount() / 1e5) / 10).toBeCloseTo(52.9, 1);
   });
 
   it("counts partial registers in the gated subset but not at registry level", () => {
     // Denmark and Norway are the whole reason the manifest carries a caveat:
-    // they contribute to the 52.0M figure yet fail isMarketable().
+    // they contribute to the 52.9M figure yet fail isMarketable().
     const gated = marketableJurisdictions().map(p => p.jurisdiction);
     expect(gated).toContain("DK");
     expect(gated).toContain("NO");

@@ -343,6 +343,24 @@ const TOOLS: ToolDef[] = [
     workers: ["owner"],
     sectors: ["ops"],
   },
+  {
+    slug: "sec-edgar",
+    label: "SEC EDGAR",
+    title: "SEC EDGAR (US Public Companies)",
+    detail: "U.S. SEC EDGAR — ~800,000 US public companies. Completely keyless, public domain.",
+    status: "ok",
+    workers: ["builtin-llm"],
+    sectors: ["qualify"],
+  },
+  {
+    slug: "wikidata",
+    label: "Wikidata",
+    title: "Wikidata (Global — 100K+ major companies)",
+    detail: "Free, keyless global company lookup via Wikidata MediaWiki API. Best for well-known public and large enterprises worldwide.",
+    status: "ok",
+    workers: ["builtin-llm"],
+    sectors: ["qualify"],
+  },
 ];
 
 // ─── Graph construction ────────────────────────────────────────────────────

@@ -204,8 +204,8 @@ describe("inferJurisdiction", () => {
 describe("registryAvailability", () => {
   it("reports every live register, with a reason whenever one is unavailable", () => {
     const rows = registryAvailability();
-    expect(rows.map(r => r.jurisdiction).sort()).toEqual([
-      "AU", "CZ", "FI", "FR", "GB", "IN", "JP", "NO", "NZ",
+      expect(rows.map(r => r.jurisdiction).sort()).toEqual([
+      "AU", "CZ", "FI", "FR", "GB", "IN", "JP", "NO", "NZ", "US", "WD",
     ]);
     for (const r of rows) {
       expect(r.sourceRegister.length).toBeGreaterThan(0);
@@ -228,7 +228,7 @@ describe("registryAvailability", () => {
     // France, Norway, Finland and the Czech Republic are all open endpoints;
     // if any of these ever reports unavailable, an adapter has regressed.
     const rows = registryAvailability();
-    for (const j of ["FR", "NO", "FI", "CZ"]) {
+    for (const j of ["FR", "NO", "FI", "CZ", "US", "WD"]) {
       expect(rows.find(r => r.jurisdiction === j)!.available, `${j} available`).toBe(true);
     }
   });

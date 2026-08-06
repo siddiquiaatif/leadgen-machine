@@ -8,6 +8,8 @@ import { czechAdapter } from "./czechAdapter";
 import { australiaAdapter } from "./australiaAdapter";
 import { japanAdapter } from "./japanAdapter";
 import { newZealandAdapter } from "./newZealandAdapter";
+import { secEdgarAdapter } from "./secEdgarAdapter";
+import { wikidataAdapter } from "./wikidataAdapter";
 
 export const ADAPTERS: Record<Jurisdiction, RegistryAdapter> = {
   IN: indiaAdapter,
@@ -19,6 +21,8 @@ export const ADAPTERS: Record<Jurisdiction, RegistryAdapter> = {
   AU: australiaAdapter,
   JP: japanAdapter,
   NZ: newZealandAdapter,
+  US: secEdgarAdapter,
+  WD: wikidataAdapter,
 };
 
 export const JURISDICTION_LABEL: Record<Jurisdiction, string> = {
@@ -31,6 +35,8 @@ export const JURISDICTION_LABEL: Record<Jurisdiction, string> = {
   AU: "Australia",
   JP: "Japan",
   NZ: "New Zealand",
+  US: "United States (SEC EDGAR)",
+  WD: "Global (Wikidata)",
 };
 
 /** Which registers we can actually query right now, with the reason if not. */
@@ -124,6 +130,26 @@ export function inferJurisdiction(hint?: string): Jurisdiction | undefined {
     "hawke's bay", "hawkes bay", "bay of plenty",
   ];
 
+  const US_HINTS = [
+    "united states", "usa", "u.s.a.", "u.s.", "america", "american",
+    "new york", "los angeles", "chicago", "houston", "phoenix", "philadelphia",
+    "san antonio", "san diego", "dallas", "san jose", "austin", "jacksonville",
+    "fort worth", "columbus", "charlotte", "indianapolis", "san francisco",
+    "seattle", "denver", "nashville", "oklahoma city", "el paso", "washington dc",
+    "washington d.c.", "boston", "las vegas", "memphis", "louisville", "portland",
+    "baltimore", "milwaukee", "albuquerque", "tucson", "fresno", "sacramento",
+    "mesa", "kansas city", "atlanta", "omaha", "colorado springs", "raleigh",
+    "miami", "virginia beach", "minneapolis", "tampa", "new orleans", "arlington",
+    "california", "texas", "florida", "new york state", "illinois", "pennsylvania",
+    "ohio", "georgia", "michigan", "north carolina", "new jersey", "virginia",
+    "washington state", "arizona", "massachusetts", "tennessee", "indiana",
+    "missouri", "maryland", "wisconsin", "colorado", "minnesota", "south carolina",
+    "alabama", "louisiana", "kentucky", "oregon", "oklahoma", "connecticut",
+    "utah", "iowa", "nevada", "arkansas", "mississippi", "kansas", "new mexico",
+    "nebraska", "west virginia", "idaho", "hawaii", "new hampshire", "maine",
+    "montana", "rhode island", "delaware", "south dakota", "north dakota",
+    "alaska", "vermont", "wyoming",
+  ];
   const hit = (list: string[]) =>
     list.some(k => h === k || new RegExp(`(^|[^a-z])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`).test(h));
 
@@ -140,6 +166,7 @@ export function inferJurisdiction(hint?: string): Jurisdiction | undefined {
   if (hit(NZ_HINTS)) return "NZ";
   if (hit(AU_HINTS)) return "AU";
   if (hit(JP_HINTS)) return "JP";
+  if (hit(US_HINTS)) return "US";
   return undefined;
 }
 
@@ -153,4 +180,6 @@ export {
   australiaAdapter,
   japanAdapter,
   newZealandAdapter,
+  secEdgarAdapter,
+  wikidataAdapter,
 };

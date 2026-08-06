@@ -16,7 +16,7 @@
  * cannot be queried from a web request. Keeping the two types separate stops
  * us from advertising a register we cannot actually search.
  */
-export type Jurisdiction = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ" | "AU" | "JP" | "NZ";
+export type Jurisdiction = "IN" | "GB" | "FR" | "NO" | "FI" | "CZ" | "AU" | "JP" | "NZ" | "US" | "WD";
 
 export type EntityStatus =
   | "active"
@@ -33,7 +33,13 @@ export type OfficerCurrency =
   /** Register publishes present officers only; departed officers are removed. */
   | "current_only"
   /** Dated snapshot; officers may have changed since sourceAsOf. */
-  | "snapshot";
+  | "snapshot"
+  /** Officer data is available via a proxy filing URL but not parsed. */
+  | "stale"
+  /** No officer data available from this register. */
+  | "none"
+  /** Officer currency is not known or not applicable for this register. */
+  | "unknown";
 
 export interface RegistryOfficer {
   name: string;

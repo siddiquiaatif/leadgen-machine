@@ -1285,3 +1285,11 @@ long extraction is at least as exposed there.
 - [x] Fix PipelineGraph edge opacity: increase from 0.32 to 0.55 for light theme visibility
 - [x] Fix brainGraph.ts product/hot-lead node token: --accent → --accent-t (was resolving to surface colour)
 - [x] Fix Clay theme viz-2/viz-3 tokens: replace pale tan shades with saturated purple/blue for contrast
+- [x] Build SEC EDGAR registry adapter (US public companies, keyless)
+- [x] Build Wikidata registry adapter (global 100K+ major companies, free, keyless — replaces OpenCorporates)
+- [x] Add US and WD to Jurisdiction type, provenance.ts, registry/index.ts (OC removed)
+- [x] Delete openCorporatesAdapter.ts (no longer needed)
+- [x] Update Machine Map tool nodes: OpenCorporates → Wikidata (status: ok, keyless)
+- [x] Update registryAvailability test to include US and WD
+- [x] Update provenance count tests (21 registries, 104.4M total, 52.9M marketable)
+- [x] All 1131 tests pass, TypeScript clean compile
