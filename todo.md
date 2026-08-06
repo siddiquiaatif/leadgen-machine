@@ -1325,3 +1325,10 @@ long extraction is at least as exposed there.
 - [x] Funnel canvas: hover tooltips on nodes (name, company, status) and hubs (count, label)
 - [x] FunnelPage: interactive source + stage filter chips above canvas
 - [x] Both canvases: wire onNodeClick to open FunnelLeadPanel
+- [x] Both canvases: wire onNodeClick to open FunnelLeadPanel
+
+## Bug Fix: Canvas animation and node rendering
+- [x] FunnelFlowCanvas: fix performance.now() vs Date.now() mismatch causing elapsed = huge negative, nodes invisible
+- [x] FunnelRadialCanvas: same fix - use performance.now() for startMs and lastFrameMs refs
+- [x] Both canvases: seed posRef/polarRef immediately on journeys change so nodes appear on first render
+- [x] Both canvases: tooltip Y-flip guard for nodes near top edge of SVG viewport
