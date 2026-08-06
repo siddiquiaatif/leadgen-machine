@@ -14,6 +14,7 @@ import PipelinePage from "./pages/PipelinePage";
 import AnalyticsPage from "./pages/AnalyticsPage";
 import BrainPage from "./pages/BrainPage";
 import ActivityPage from "./pages/ActivityPage";
+import FunnelPage from "./pages/FunnelPage";
 import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
 import ImportHistoryPage from "./pages/ImportHistoryPage";
@@ -56,6 +57,7 @@ function AppRoutes() {
           <Route path={"/registry"} component={CompanyLookupPage} />
           <Route path={"/imports"} component={ImportHistoryPage} />
           <Route path={"/pipeline"} component={PipelinePage} />
+          <Route path={"/funnel"} component={FunnelPage} />
           <Route path={"/inbox"} component={InboxPage} />
           <Route path={"/templates"} component={TemplatesPage} />
           <Route path={"/analytics"} component={AnalyticsPage} />

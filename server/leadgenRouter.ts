@@ -1180,6 +1180,69 @@ export const leadgenRouter = router({
   /* ---------- Feature 30: Queued bulk lead actions (no selection cap) ---------- */
   bulkActions: bulkActionsRouter,
 
+  /* ---------- Funnel: extraction pipeline visualisation ---------- */
+  funnel: router({
+    /**
+     * Returns all leads for the product as journey-compatible rows, plus the
+     * currently active bulk extraction job (if any) and the timestamp of the
+     * most recent verified extraction.
+     */
+    journeys: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => {
+        const productId = input.productId;
+        const [allLeads, activeJobs] = await Promise.all([
+          db.listLeads(ctx.user.id, productId),
+          db.listUnfinishedBulkJobs(ctx.user.id, productId),
+        ]);
+
+        // Find the most recent active extraction job (kind=extract)
+        const extractJob = activeJobs.find(j => j.kind === "extract") ?? null;
+        const activeJob = extractJob
+          ? {
+              id: extractJob.id,
+              kind: extractJob.kind as string,
+              status: extractJob.status,
+              processed: Math.min(extractJob.cursor, extractJob.totalCount || 0),
+              total: extractJob.totalCount || 0,
+              label: "Extract Verified Info",
+            }
+          : null;
+
+        // Find the most recent verifiedExtractAt across all leads
+        const lastRunAt = allLeads.reduce<Date | null>((best, l) => {
+          if (!l.verifiedExtractAt) return best;
+          if (!best || l.verifiedExtractAt > best) return l.verifiedExtractAt;
+          return best;
+        }, null);
+
+        // Map to JourneyLead shape (only the fields funnelModel needs)
+        const journeyLeads = allLeads.map(l => ({
+          id: l.id,
+          companyName: l.companyName,
+          source: l.source,
+          sourceDetail: l.sourceDetail ?? null,
+          researchStatus: l.researchStatus,
+          enrichmentStatus: l.enrichmentStatus,
+          verifiedExtractStatus: l.verifiedExtractStatus,
+          scoreLabel: l.scoreLabel ?? null,
+          scoreValue: l.scoreValue ?? null,
+          createdAt: l.createdAt,
+          researchStartedAt: l.researchStartedAt ?? null,
+          enrichmentStartedAt: l.enrichmentStartedAt ?? null,
+          verifiedExtractAt: l.verifiedExtractAt ?? null,
+          updatedAt: l.updatedAt,
+        }));
+
+        return {
+          journeyLeads,
+          activeJob,
+          lastRunAt,
+          total: allLeads.length,
+        };
+      }),
+  }),
+
   /* ---------- Self-hosted AI stack settings ---------- */
   settings: router({
     getAiConfig: protectedProcedure.query(async () => {
