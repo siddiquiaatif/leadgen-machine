@@ -56,6 +56,9 @@ export interface FunnelJourney {
   /** Raw pipeline step statuses — used by the canvas to draw per-node progress arcs. */
   enrichmentStatus: "none" | "enriching" | "done" | "failed";
   verifiedExtractStatus: "none" | "extracting" | "done" | "failed";
+  /** Score fields — used by hover tooltips. */
+  scoreLabel: "hot" | "warm" | "cold" | null;
+  scoreValue: number | null;
 }
 
 export interface TouchRecord {
@@ -254,6 +257,8 @@ export function buildJourney(lead: JourneyLead, nowMs: number): FunnelJourney {
     touches,
     enrichmentStatus: lead.enrichmentStatus,
     verifiedExtractStatus: lead.verifiedExtractStatus,
+    scoreLabel: lead.scoreLabel ?? null,
+    scoreValue: lead.scoreValue ?? null,
   };
 }
 

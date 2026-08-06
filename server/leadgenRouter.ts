@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as db from "./db";
-import { listAllLeadIds, listDailyHotCounts } from "./db";
+import { listAllLeadIds, listDailyHotCounts, listLeadActivities } from "./db";
 import * as ai from "./aiEngine";
 import { notifyOwner } from "./_core/notification";
 import { protectedProcedure, router } from "./_core/trpc";
@@ -1263,6 +1263,17 @@ export const leadgenRouter = router({
       .query(async ({ ctx, input }) => {
         const points = await listDailyHotCounts(ctx.user.id, input.productId, 7);
         return { points };
+      }),
+    /**
+     * Returns full lead data + per-lead activity history for the Funnel side panel.
+     */
+    leadDetail: protectedProcedure
+      .input(z.object({ leadId: z.number().int().positive() }))
+      .query(async ({ ctx, input }) => {
+        const lead = await db.getLead(input.leadId, ctx.user.id);
+        if (!lead) throw new TRPCError({ code: "NOT_FOUND", message: "Lead not found" });
+        const acts = await listLeadActivities(input.leadId, ctx.user.id, 20);
+        return { lead, activities: acts };
       }),
   }),
 

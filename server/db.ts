@@ -646,6 +646,16 @@ export async function listActivities(userId: number, limit = 30) {
   const db = await requireDb();
   return db.select().from(activities).where(eq(activities.userId, userId)).orderBy(desc(activities.createdAt)).limit(limit);
 }
+/** Returns activities for a specific lead, newest first. */
+export async function listLeadActivities(leadId: number, userId: number, limit = 20) {
+  const db = await requireDb();
+  return db
+    .select()
+    .from(activities)
+    .where(and(eq(activities.leadId, leadId), eq(activities.userId, userId)))
+    .orderBy(desc(activities.createdAt))
+    .limit(limit);
+}
 
 /* ---------- App settings ---------- */
 /**

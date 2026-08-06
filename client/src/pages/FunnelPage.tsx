@@ -27,6 +27,11 @@ import {
   HUB_LABELS,
   type FunnelJourney,
 } from "@/lib/viz/funnelModel";
+import {
+  SEGMENT_LABELS, SEGMENT_COLORS,
+  type AcquisitionSegment,
+} from "@/lib/viz/funnelModel";
+import { FunnelLeadPanel } from "@/components/leadline/funnel/FunnelLeadPanel";
 import { Activity, Archive, Flame, Loader2, Play, RefreshCw, Zap } from "lucide-react";
 import { Sparkline } from "@/components/leadline/Charts";
 
@@ -195,6 +200,7 @@ export default function FunnelPage() {
   const [projection, setProjection] = React.useState<"flow" | "radial">("flow");
   const [hubFilter, setHubFilter] = React.useState<number | null>(null);
   const [selectedJourney, setSelectedJourney] = React.useState<FunnelJourney | null>(null);
+  const [segmentFilter, setSegmentFilter] = React.useState<AcquisitionSegment | null>(null);
 
   // ── Data fetching ──────────────────────────────────────────────────────────
   const { data: leadIdsData } = trpc.leadgen.funnel.listLeadIds.useQuery(
@@ -266,8 +272,12 @@ export default function FunnelPage() {
   const save = React.useMemo(() => saveNow(active), [active]);
 
   const displayed = React.useMemo(
-    () => hubFilter != null ? active.filter(j => j.hub === hubFilter) : active,
-    [active, hubFilter],
+    () => active.filter(j => {
+      if (hubFilter != null && j.hub !== hubFilter) return false;
+      if (segmentFilter != null && j.segment !== segmentFilter) return false;
+      return true;
+    }),
+    [active, hubFilter, segmentFilter],
   );
 
   const isLive = Boolean(data?.activeJob && ["queued", "running"].includes(data.activeJob.status));
@@ -377,6 +387,45 @@ export default function FunnelPage() {
         {summary.hubs.map(h => (
           <HubChip key={h.hub} hub={h.hub} label={h.label} current={h.current} reached={h.reached} />
         ))}
+      </div>
+
+      {/* ── Segment filter chips ── */}
+      <div className="flex flex-wrap gap-2 items-center">
+        <span className="text-[9px] uppercase tracking-[0.14em]" style={{ color: "var(--text-3)" }}>Source:</span>
+        <button
+          className="text-[9px] uppercase tracking-[0.14em] px-2 py-1 rounded"
+          style={{
+            background: segmentFilter == null ? "var(--surface-3)" : "transparent",
+            border: "1px solid var(--border-t)",
+            color: "var(--text-2)",
+          }}
+          onClick={() => setSegmentFilter(null)}
+        >
+          All
+        </button>
+        {SEGMENT_LABELS.map((label, s) => {
+          const count = active.filter(j => j.segment === s).length;
+          if (count === 0) return null;
+          const seg = s as AcquisitionSegment;
+          return (
+            <button
+              key={s}
+              className="flex items-center gap-1 text-[9px] uppercase tracking-[0.14em] px-2 py-1 rounded"
+              style={{
+                background: segmentFilter === seg ? "var(--surface-3)" : "transparent",
+                border: `1px solid ${segmentFilter === seg ? "var(--accent-t)" : "var(--border-t)"}`,
+                color: "var(--text-2)",
+              }}
+              onClick={() => setSegmentFilter(segmentFilter === seg ? null : seg)}
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ background: SEGMENT_COLORS[s] ?? "var(--text-3)" }}
+              />
+              {label} <span className="tabular-nums ml-1">{count}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* ── Canvas tabs ── */}
@@ -575,69 +624,7 @@ export default function FunnelPage() {
       </Tabs>
 
       {/* ── Node detail panel ── */}
-      {selectedJourney && (
-        <div
-          className="fixed bottom-4 right-4 w-72 rounded p-4 shadow-lg z-50"
-          style={{
-            background: "var(--surface-2)",
-            border: "1px solid var(--border-strong)",
-          }}
-        >
-          <div className="flex items-start justify-between mb-2">
-            <span className="text-[11px] font-bold" style={{ color: "var(--accent-t)" }}>
-              {selectedJourney.label}
-            </span>
-            <button
-              className="text-[10px]"
-              style={{ color: "var(--text-3)" }}
-              onClick={() => setSelectedJourney(null)}
-            >
-              ✕
-            </button>
-          </div>
-          <div className="space-y-1">
-            <div className="flex justify-between">
-              <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>Stage</span>
-              <span className="text-[10px]" style={{ color: "var(--text-2)" }}>{HUB_LABELS[selectedJourney.hub]}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>Score</span>
-              <span className="text-[10px]" style={{ color: "var(--text-2)" }}>{selectedJourney.likelihood}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>Relationship</span>
-              <span
-                className="text-[10px]"
-                style={{
-                  color: selectedJourney.relationship === "hot"
-                    ? "var(--funnel-hot)"
-                    : selectedJourney.relationship === "warm"
-                      ? "var(--funnel-warm)"
-                      : "var(--text-3)",
-                }}
-              >
-                {selectedJourney.relationship}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>Last touch</span>
-              <span className="text-[10px]" style={{ color: "var(--text-2)" }}>
-                {formatRelative(new Date(selectedJourney.lastTouchMs))}
-              </span>
-            </div>
-            {selectedJourney.stalled && (
-              <p className="text-[10px] mt-1" style={{ color: "var(--err)" }}>
-                Stalled — no activity for 7+ days
-              </p>
-            )}
-          </div>
-          <Link href={`/leads/${selectedJourney.id}`}>
-            <Button size="sm" className="w-full mt-3 h-7 text-[10px] uppercase tracking-[0.12em]">
-              Open Lead
-            </Button>
-          </Link>
-        </div>
-      )}
+      <FunnelLeadPanel journey={selectedJourney} onClose={() => setSelectedJourney(null)} />
     </div>
   );
 }

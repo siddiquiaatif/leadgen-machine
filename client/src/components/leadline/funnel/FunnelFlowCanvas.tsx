@@ -10,6 +10,7 @@
  *  - Node halos (funnel-halo CSS, converted + hot-fresh only)
  *  - Fullscreen button + requestFullscreen() with Escape toast
  *  - Per-node extraction step progress arcs
+ *  - Rich 4-line hover tooltips on nodes + hub hover tooltips
  */
 import * as React from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
@@ -115,6 +116,17 @@ function replayPos(
   return null; // finished — hand over to orbit
 }
 
+/** Format a timestamp as a relative "time ago" string. */
+function relativeTime(lastTouchMs: number): string {
+  const diff = Date.now() - lastTouchMs;
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Props {
   journeys: FunnelJourney[];
@@ -131,6 +143,7 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
   const [nowMs, setNowMs] = React.useState(() => Date.now());
   const [startMs] = React.useState(() => Date.now());
   const [hovered, setHovered] = React.useState<number | null>(null);
+  const [hoveredHub, setHoveredHub] = React.useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [showEscHint, setShowEscHint] = React.useState(false);
   const rafRef = React.useRef<number | null>(null);
@@ -315,6 +328,35 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
               >
                 {total}{pct != null ? ` · ${pct}%` : ""}
               </text>
+              {/* Invisible hit area for hub hover */}
+              <circle
+                cx={cx} cy={FLOW_CY}
+                r={r + 14}
+                fill="transparent"
+                style={{ cursor: "default" }}
+                onMouseEnter={() => setHoveredHub(hub)}
+                onMouseLeave={() => setHoveredHub(null)}
+              />
+              {/* Hub hover tooltip */}
+              {hoveredHub === hub && (
+                <g>
+                  <rect
+                    x={cx - 64} y={FLOW_CY + r + 14}
+                    width={128} height={42}
+                    rx={4}
+                    fill="var(--surface-3)"
+                    stroke="var(--border-t)"
+                    strokeWidth={0.6}
+                    filter="drop-shadow(0 2px 4px rgba(0,0,0,0.3))"
+                  />
+                  <text x={cx} y={FLOW_CY + r + 29} textAnchor="middle" fontSize={10} fontWeight="600" fill="var(--text)" style={{ userSelect: "none" }}>
+                    {HUB_LABELS[hub]}
+                  </text>
+                  <text x={cx} y={FLOW_CY + r + 45} textAnchor="middle" fontSize={9} fill="var(--text-3)" style={{ userSelect: "none" }}>
+                    {total} leads{pct != null ? ` · ${pct}% conv.` : ""}
+                  </text>
+                </g>
+              )}
             </g>
           );
         })}
@@ -442,29 +484,51 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
                 opacity={isHov ? 1 : opacity}
                 style={{ transition: reducedMotion ? undefined : "r 120ms ease-out" }}
               />
-              {/* Hover label (spec §8c — y = -radius - 9) */}
+              {/* Rich 4-line hover tooltip */}
               {isHov && (
                 <g>
                   <rect
-                    x={x + 8} y={y - 10}
-                    width={Math.min(j.label.length * 5.5 + 12, 180)}
-                    height={18}
-                    rx={2}
+                    x={x + 10} y={y - 58}
+                    width={164} height={62}
+                    rx={4}
                     fill="var(--surface-3)"
                     stroke="var(--border-t)"
-                    strokeWidth={0.5}
+                    strokeWidth={0.6}
+                    filter="drop-shadow(0 2px 6px rgba(0,0,0,0.35))"
                   />
-                  <text
-                    x={x + 14} y={y + 3}
-                    fontSize={9}
-                    fontFamily="var(--font-mono)"
-                    fill="var(--text)"
-                    style={{ userSelect: "none" }}
-                  >
-                    {j.label.slice(0, 28)}
+                  {/* Company name */}
+                  <text x={x + 18} y={y - 42} fontSize={9.5} fontWeight="600" fill="var(--text)" style={{ userSelect: "none" }}>
+                    {j.label.slice(0, 22)}
+                  </text>
+                  {/* Stage */}
+                  <text x={x + 18} y={y - 29} fontSize={8.5} fill="var(--text-2)" style={{ userSelect: "none" }}>
+                    {`Stage: ${HUB_LABELS[j.hub]}`}
+                  </text>
+                  {/* Score / relationship */}
+                  <text x={x + 18} y={y - 17} fontSize={8.5} fill="var(--text-2)" style={{ userSelect: "none" }}>
+                    {j.scoreLabel
+                      ? `${j.scoreLabel.charAt(0).toUpperCase()}${j.scoreLabel.slice(1)}${j.scoreValue != null ? ` · ${j.scoreValue}` : ""}`
+                      : j.relationship}
+                  </text>
+                  {/* Last touch */}
+                  <text x={x + 18} y={y - 5} fontSize={8} fill="var(--text-3)" style={{ userSelect: "none" }}>
+                    {relativeTime(j.lastTouchMs)}
                   </text>
                 </g>
               )}
+            </g>
+          );
+        })}
+        {/* ── Flow legend (spec §11 — Flow: hue = stage) ── */}
+        {STAGE_COLORS.map((color, s) => {
+          const count = (hubReached[s] ?? 0) - (s < 4 ? (hubReached[s + 1] ?? 0) : 0);
+          if (count === 0) return null;
+          return (
+            <g key={s} transform={`translate(${FLOW_W - 140}, ${40 + s * 22})`}>
+              <circle cx={6} cy={6} r={4} fill={color} opacity={0.8} />
+              <text x={16} y={10} fontSize={9} fill="var(--text-2)" style={{ userSelect: "none" }}>
+                {HUB_LABELS[s]} · {count}
+              </text>
             </g>
           );
         })}

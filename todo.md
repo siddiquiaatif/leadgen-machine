@@ -1307,15 +1307,21 @@ long extraction is at least as exposed there.
 - [x] Write vitest tests for the chained runner
 
 ## Funnel Canvas — Full Spec Animation Implementation
-- [ ] index.css: funnel CSS keyframes (funnel-halo, funnel-hub-ring, funnel-space-root:fullscreen)
-- [ ] funnelModel.ts: add easeInOut, smoothK, rnd, orbitSpread, decayedColor, decayedOpacity helpers
-- [ ] FunnelFlowCanvas: entry replay with hop arcs (replayPos, 950ms/leg + 420ms dwell)
-- [ ] FunnelFlowCanvas: spine pulse dots (9 traveling pulses along the spine)
-- [ ] FunnelFlowCanvas: smoothK frame-rate-independent position lerp
-- [ ] FunnelFlowCanvas: hub breathing ring CSS class (funnel-hub-ring, staggered delay)
-- [ ] FunnelFlowCanvas: node halo pulse (funnel-halo CSS, converted + hot-fresh only)
-- [ ] FunnelFlowCanvas: fullscreen button + requestFullscreen() with Escape toast
-- [ ] FunnelRadialCanvas: inward spiral entry with coreDelta shortest-path into core
-- [ ] FunnelRadialCanvas: radar sweep effect
-- [ ] FunnelRadialCanvas: fullscreen button
-- [ ] FunnelPage: per-projection legends (Flow: stage hues / Radial: source hues)
+- [x] index.css: funnel CSS keyframes (funnel-halo, funnel-hub-ring, funnel-space-root:fullscreen)
+- [x] funnelModel.ts: add easeInOut, smoothK, rnd, orbitSpread, decayedColor, decayedOpacity helpers
+- [x] FunnelFlowCanvas: entry replay with hop arcs (replayPos, 950ms/leg + 420ms dwell)
+- [x] FunnelFlowCanvas: spine pulse dots (9 traveling pulses along the spine)
+- [x] FunnelFlowCanvas: smoothK frame-rate-independent position lerp
+- [x] FunnelFlowCanvas: hub breathing ring CSS class (funnel-hub-ring, staggered delay)
+- [x] FunnelFlowCanvas: node halo pulse (funnel-halo CSS, converted + hot-fresh only)
+- [x] FunnelFlowCanvas: fullscreen button + requestFullscreen() with Escape toast
+- [x] FunnelRadialCanvas: inward spiral entry with coreDelta shortest-path into core
+- [x] FunnelRadialCanvas: radar sweep effect
+- [x] FunnelRadialCanvas: fullscreen button
+- [x] FunnelPage: per-projection legends (Flow: stage hues / Radial: source hues)
+
+## Feature: Funnel Canvas Interactive Enhancements
+- [x] FunnelLeadPanel: slide-out panel showing lead details + extraction history on node click
+- [x] Funnel canvas: hover tooltips on nodes (name, company, status) and hubs (count, label)
+- [x] FunnelPage: interactive source + stage filter chips above canvas
+- [x] Both canvases: wire onNodeClick to open FunnelLeadPanel
