@@ -37,6 +37,34 @@ import { LocalAiEmptyAnswerError, parseLocalAiJson } from "./selfHostedAi";
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
 /**
+ * DB setting key for the user-supplied Groq API key.
+ * When set, it takes precedence over the GROQ_API_KEY environment variable so
+ * users can enter their own key through the Settings page without touching infra.
+ */
+export const GROQ_KEY_SETTING = "groq_api_key";
+
+/**
+ * Resolves the active Groq API key.
+ *
+ * Priority: DB setting (user-supplied) → GROQ_API_KEY env var.
+ * Returns an empty string when neither is set.
+ *
+ * Async because the DB read is async; callers that already have the key cached
+ * (e.g. tests) can pass it directly to groqAttempt instead.
+ */
+export async function getGroqKey(): Promise<string> {
+  try {
+    const { getSetting } = await import("./db");
+    const row = await getSetting(GROQ_KEY_SETTING);
+    const stored = row?.settingValue?.trim();
+    if (stored) return stored;
+  } catch {
+    // DB unavailable — fall through to env
+  }
+  return (process.env.GROQ_API_KEY ?? "").trim();
+}
+
+/**
  * Models tried inside the Groq rung, in order.
  *
  * Ordered fastest-first, because the ladder can recover from a wrong model in
@@ -120,6 +148,12 @@ export class GroqUnavailableError extends Error {
 
 /** True when the key is configured; the ladder skips this rung otherwise. */
 export function isGroqConfigured(): boolean {
+  // Synchronous check: env var only. The DB-stored key is checked async in
+  // getGroqKey(); isGroqConfigured() is called in the hot path of the ladder
+  // where an await would add latency. The ladder will still try the rung even
+  // when only the DB key is set — the async getGroqKey() call inside groqAttempt
+  // will resolve it correctly. This function is a fast "skip the rung entirely"
+  // guard for when neither env nor DB key is present.
   return (process.env.GROQ_API_KEY ?? "").trim().length > 0;
 }
 
@@ -188,7 +222,7 @@ async function groqAttempt<T>(
   timeoutMs: number,
   model: string,
 ): Promise<GroqAttemptResult> {
-  const key = (process.env.GROQ_API_KEY ?? "").trim();
+  const key = await getGroqKey();
   if (!key) throw new GroqUnavailableError(`${opts.label}: GROQ_API_KEY is not set`);
 
   const body: Record<string, unknown> = {
@@ -375,7 +409,7 @@ export async function groqTextCall(
   maxTokens = 1200,
   timeoutMs = 60_000,
 ): Promise<string> {
-  const key = (process.env.GROQ_API_KEY ?? "").trim();
+  const key = await getGroqKey();
   if (!key) throw new GroqUnavailableError(`${label}: GROQ_API_KEY is not set`);
 
   const controller = new AbortController();

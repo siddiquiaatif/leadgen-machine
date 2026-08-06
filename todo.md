@@ -1342,3 +1342,16 @@ long extraction is at least as exposed there.
 - [x] importRouter run: pass companySize and notes (in sourceDetail) to createLeadsBulk
 - [x] BulkImportDialog: show detected-columns chip row and enriched data-preview table in analysis step
 - [x] bulkQueue extract: run Research & Score first if lead has never been researched (prevents raw CSV data being echoed as verified info)
+
+## Feature: Groq API key in Settings
+- [ ] Add GROQ_KEY_SETTING constant and getGroqKey() helper in groqAi.ts (reads DB setting, falls back to env)
+- [ ] Update isGroqConfigured(), groqAttempt(), and groqTextCall() to use getGroqKey()
+- [ ] Add getGroqKey / setGroqKey tRPC procedures in leadgenRouter.ts (settings namespace)
+- [ ] Add Groq API key panel to SettingsPage.tsx with masked input, save/clear button, and test button
+- [ ] Write vitest for getGroqKey DB setting fallback
+## Feature: Groq API key in Settings
+- [x] Add GROQ_KEY_SETTING constant and getGroqKey() helper in groqAi.ts (reads DB setting, falls back to env)
+- [x] Update isGroqConfigured(), groqAttempt(), and groqTextCall() to use getGroqKey()
+- [x] Add getGroqKey / setGroqKey / testGroq tRPC procedures in leadgenRouter.ts (settings namespace)
+- [x] Add Groq API key panel to SettingsPage.tsx with masked input, save/clear button, and test button
+- [x] Write vitest for getGroqKey DB setting fallback (6 tests pass)

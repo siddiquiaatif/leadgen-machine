@@ -29,6 +29,13 @@ import {
   testConnection,
 } from "./selfHostedAi";
 import {
+  GROQ_KEY_SETTING,
+  GroqQuotaExhaustedError,
+  GroqUnavailableError,
+  getGroqKey,
+  groqJsonCall,
+} from "./groqAi";
+import {
   DEFAULT_FOLLOWUP_DAILY_CAP,
   DEFAULT_PUBLIC_BASE_URL,
   describeBaseUrlDrift,
@@ -1285,6 +1292,7 @@ export const leadgenRouter = router({
       return {
         ...config,
         provider,
+        groqKeyConfigured: (await getGroqKey()).length > 0,
         defaults: {
           baseUrl: DEFAULT_AI_BASE_URL,
           model: DEFAULT_AI_MODEL,
@@ -1311,6 +1319,56 @@ export const leadgenRouter = router({
         });
         return { provider: input.provider };
       }),
+    /** Returns whether a Groq key is configured and the masked form of it. */
+    getGroqKey: protectedProcedure.query(async () => {
+      const key = await getGroqKey();
+      if (!key) return { configured: false, masked: null as string | null };
+      const masked = key.length > 8
+        ? `${"•".repeat(key.length - 4)}${key.slice(-4)}`
+        : "•".repeat(key.length);
+      return { configured: true, masked };
+    }),
+    /** Saves (or clears) the user-supplied Groq API key in the settings table. */
+    setGroqKey: protectedProcedure
+      .input(z.object({ key: z.string().trim().max(200) }))
+      .mutation(async ({ ctx, input }) => {
+        await db.setSetting(GROQ_KEY_SETTING, input.key || null);
+        await db.logActivity({
+          userId: ctx.user.id,
+          type: "ai_settings_updated",
+          detail: input.key ? "Groq API key saved" : "Groq API key cleared",
+        });
+        const key = input.key;
+        if (!key) return { configured: false, masked: null as string | null };
+        const masked = key.length > 8
+          ? `${"•".repeat(key.length - 4)}${key.slice(-4)}`
+          : "•".repeat(key.length);
+        return { configured: true, masked };
+      }),
+    /** Probes the Groq rung with a minimal completion. Never throws. */
+    testGroq: protectedProcedure.mutation(async () => {
+      const key = await getGroqKey();
+      if (!key) return { status: "no_key" as const, message: "No Groq API key configured. Add one below." };
+      try {
+        await groqJsonCall<{ ok: boolean }>({
+          label: "groqProbe",
+          maxTokens: 16,
+          system: `Reply with {"ok": true}.`,
+          user: "ping",
+          validate: parsed =>
+            parsed && typeof parsed === "object" ? { ok: true } : null,
+        });
+        return { status: "ready" as const, message: "Groq responded normally." };
+      } catch (err) {
+        if (err instanceof GroqQuotaExhaustedError) {
+          return { status: "quota_exhausted" as const, message: "Groq free-tier quota is exhausted. Try again tomorrow or use a different API key." };
+        }
+        if (err instanceof GroqUnavailableError) {
+          return { status: "error" as const, message: (err as GroqUnavailableError).detail ?? "Groq is unreachable. Check the API key and try again." };
+        }
+        return { status: "error" as const, message: err instanceof Error ? err.message : "Groq call failed." };
+      }
+    }),
     /**
      * Probes the built-in provider with the smallest possible real completion.
      *

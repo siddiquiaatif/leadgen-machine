@@ -219,6 +219,35 @@ export default function SettingsPage() {
   });
   const builtinReport = testBuiltin.data;
 
+  // Groq API key
+  const { data: groqKeyData, refetch: refetchGroqKey } = trpc.leadgen.settings.getGroqKey.useQuery();
+  const [groqKeyInput, setGroqKeyInput] = useState("");
+  const [groqKeyInputDirty, setGroqKeyInputDirty] = useState(false);
+  const saveGroqKey = trpc.leadgen.settings.setGroqKey.useMutation({
+    onSuccess: result => {
+      setGroqKeyInput("");
+      setGroqKeyInputDirty(false);
+      refetchGroqKey();
+      toast.success(result.configured ? "Groq API key saved" : "Groq API key cleared");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const clearGroqKey = trpc.leadgen.settings.setGroqKey.useMutation({
+    onSuccess: () => {
+      refetchGroqKey();
+      toast.success("Groq API key cleared");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const testGroq = trpc.leadgen.settings.testGroq.useMutation({
+    onSuccess: result => {
+      if (result.status === "ready") toast.success("Groq responded normally");
+      else toast.error(result.message);
+    },
+    onError: err => toast.error(err.message),
+  });
+  const groqReport = testGroq.data;
+
   const provider = data?.provider;
 
   const capNumber = Number(dailyCap);
@@ -353,6 +382,103 @@ export default function SettingsPage() {
               </p>
             </>
           )}
+          </div>
+        </SettingsPanel>
+
+
+        <SettingsPanel
+          label="Groq API key"
+          description="Enter your own Groq API key to use the Groq free tier as the primary fallback provider. Get a free key at console.groq.com."
+        >
+          <div className="space-y-4">
+            {groqKeyData?.configured ? (
+              <div
+                className="flex items-center justify-between gap-3 px-3 py-2"
+                style={{ border: "1px solid var(--border-t)", borderLeft: "3px solid var(--ok)" }}
+              >
+                <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
+                  {groqKeyData.masked}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => clearGroqKey.mutate({ key: "" })}
+                  disabled={clearGroqKey.isPending}
+                  className="text-[10px] uppercase tracking-[0.16em] press-t"
+                  style={{ color: "var(--err)" }}
+                >
+                  {clearGroqKey.isPending ? "Clearing\u2026" : "Clear"}
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+                No Groq API key saved. The ladder will use the environment key if one is set, or skip Groq entirely.
+              </p>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="password"
+                placeholder="gsk_\u2026"
+                value={groqKeyInput}
+                onChange={e => { setGroqKeyInput(e.target.value); setGroqKeyInputDirty(true); }}
+                autoComplete="new-password"
+                spellCheck={false}
+                className="flex-1 h-9 px-3 text-sm font-mono bg-transparent"
+                style={{ border: "1px solid var(--border-t)", color: "var(--text)" }}
+              />
+              <Button
+                onClick={() => saveGroqKey.mutate({ key: groqKeyInput.trim() })}
+                disabled={saveGroqKey.isPending || !groqKeyInputDirty || !groqKeyInput.trim()}
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
+              >
+                {saveGroqKey.isPending ? "Saving\u2026" : "Save key"}
+              </Button>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                onClick={() => testGroq.mutate()}
+                disabled={testGroq.isPending}
+                className="h-8 text-[10px] uppercase tracking-[0.18em]"
+              >
+                {testGroq.isPending ? "Testing\u2026" : "Test Groq"}
+              </Button>
+            </div>
+            {groqReport ? (
+              <div
+                className="p-3 space-y-1"
+                style={{
+                  border: "1px solid var(--border-t)",
+                  borderLeft: `3px solid ${groqReport.status === "ready" ? "var(--ok)" : groqReport.status === "quota_exhausted" ? "var(--warn)" : "var(--err)"}`,
+                }}
+              >
+                <span
+                  className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-2"
+                  style={{ color: "var(--text)" }}
+                >
+                  <Dot state={groqReport.status === "ready" ? "ok" : groqReport.status === "quota_exhausted" ? "warn" : "err"} />
+                  Groq \u00b7{" "}
+                  <Badge
+                    role={groqReport.status === "ready" ? "ok" : groqReport.status === "quota_exhausted" ? "warn" : "err"}
+                  >
+                    {groqReport.status === "ready"
+                      ? "Ready"
+                      : groqReport.status === "quota_exhausted"
+                        ? "Quota exhausted"
+                        : groqReport.status === "no_key"
+                          ? "No key"
+                          : "Error"}
+                  </Badge>
+                </span>
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>{groqReport.message}</p>
+              </div>
+            ) : null}
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              Get a free Groq API key at{" "}
+              <a href="https://console.groq.com" target="_blank" rel="noopener noreferrer" className="underline" style={{ color: "var(--text-2)" }}>
+                console.groq.com
+              </a>
+              . The key is stored in your account settings and never shared.
+            </p>
           </div>
         </SettingsPanel>
 
