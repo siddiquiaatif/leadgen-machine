@@ -1,356 +1,474 @@
 /**
  * FunnelFlowCanvas.tsx — Flow projection of the extraction pipeline.
  *
- * Five hubs on a horizontal spine. Every lead is a living node that orbits
- * its current extraction stage. When a bulk job is running, nodes that have
- * just advanced to a new hub animate a hop along the spine.
- *
- * Rendering is pure SVG — no canvas API, no WebGL. The rAF loop only runs
- * when there is an active bulk job or a node is mid-hop.
+ * Full spec implementation (§7, §8a, §8c, §8d):
+ *  - Entry replay: nodes start 60px left of hub-0, hop through each stage
+ *    they visited with arc trajectories (easeInOut, 950ms/leg + 420ms dwell)
+ *  - smoothK frame-rate-independent position lerp
+ *  - 9 spine pulse dots traveling the horizontal spine
+ *  - Hub breathing rings (funnel-hub-ring CSS class, staggered delay)
+ *  - Node halos (funnel-halo CSS, converted + hot-fresh only)
+ *  - Fullscreen button + requestFullscreen() with Escape toast
+ *  - Per-node extraction step progress arcs
  */
 import * as React from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import {
   FLOW_W, FLOW_H, FLOW_CY, HUB_RADII, HUB_LABELS,
-  hubX, funnelSpaceModel, decayedColor, nodeRadius,
-  HOP_MS, DWELL_MS, PULSE_COUNT, SEGMENT_COLORS,
-  type FunnelJourney, type FlowNode,
+  hubX, nodeRadius, decayedColor,
+  ENTER_DELAY, HOP_MS, DWELL_MS, PULSE_COUNT, GOLDEN,
+  type FunnelJourney, type TouchRecord,
 } from "@/lib/viz/funnelModel";
 
+// ─── Spec constants ───────────────────────────────────────────────────────────
+const STAGE_COLORS = [
+  "var(--funnel-s0)",
+  "var(--funnel-s1)",
+  "var(--funnel-s2)",
+  "var(--funnel-s3)",
+  "var(--funnel-s4)",
+] as const;
+
+// ─── Math helpers (spec §7) ───────────────────────────────────────────────────
+/** Deterministic pseudo-random, quantized to 4 decimals (prevents SSR hydration mismatch). */
+function rnd(seed: number, salt: number): number {
+  const x = Math.sin(seed * 127.1 + salt * 311.7) * 43758.5453123;
+  return Math.round((x - Math.floor(x)) * 10000) / 10000;
+}
+
+function easeInOut(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c < 0.5 ? 2 * c * c : -1 + (4 - 2 * c) * c;
+}
+
+/** Frame-rate-independent exponential lerp (spec §7 smoothK). */
+function smoothK(current: number, target: number, dtMs: number, halfLifeMs = 80): number {
+  const k = 1 - Math.pow(0.5, Math.min(dtMs, 64) / halfLifeMs);
+  return current + (target - current) * k;
+}
+
+function orbitSpreadFactor(clusterCount: number): number {
+  return Math.min(2.4, Math.max(1, Math.sqrt(clusterCount / 12)));
+}
+
+/** Stagger delay so entire dataset enters within ~5s regardless of size. */
+function staggerMs(count: number): number {
+  return Math.min(340, 5000 / Math.max(1, count));
+}
+
+// ─── Orbit target (spec §8a) ──────────────────────────────────────────────────
+function orbitTarget(
+  j: FunnelJourney,
+  idx: number,
+  tMs: number,
+  spread: number,
+): { x: number; y: number } {
+  const hub = j.hub;
+  const hR = HUB_RADII[hub] ?? 24;
+  const speed = (0.0001 + rnd(idx, 2) * 0.00012) * (rnd(idx, 3) > 0.5 ? 1 : -1);
+  const a = idx * GOLDEN + rnd(idx, 4) * 0.5 + tMs * speed;
+  const r = hR + 5 + ((1 - j.likelihood / 100) * 20 + rnd(idx, 1) * 7) * spread;
+  const yFlat = 0.85 / Math.sqrt(spread);
+  return {
+    x: hubX(hub) + Math.cos(a) * r + Math.sin(tMs * 0.0007 + idx * 2.1) * 1.6,
+    y: FLOW_CY + Math.sin(a) * r * yFlat + Math.sin(tMs * 0.0009 + idx * 1.3) * 2.2,
+  };
+}
+
+// ─── Entry replay (spec §8a replayPos) ───────────────────────────────────────
+function replayPos(
+  j: FunnelJourney,
+  idx: number,
+  tMs: number,
+  stagger: number,
+): { x: number; y: number } | null {
+  let t = tMs - (ENTER_DELAY + idx * stagger);
+  if (t <= 0) {
+    return {
+      x: hubX(0) - 60 - rnd(idx, 5) * 30,
+      y: FLOW_CY + (rnd(idx, 6) - 0.5) * 80,
+    };
+  }
+  // Build the hub sequence this node actually visited
+  const stageOrder = ["imported", "researched", "contacts_found", "verified", "hot"];
+  const hubs: number[] = j.touches
+    .map(touch => stageOrder.indexOf(touch.stage))
+    .filter(h => h >= 0);
+  if (hubs.length === 0) hubs.push(j.hub);
+  if (hubs[hubs.length - 1] !== j.hub) hubs.push(j.hub);
+
+  for (let leg = 0; leg < hubs.length - 1; leg++) {
+    if (t < HOP_MS) {
+      const u = easeInOut(t / HOP_MS);
+      const x0 = hubX(hubs[leg]);
+      const x1 = hubX(hubs[leg + 1]);
+      const arcDir = rnd(idx, 8) > 0.5 ? 1 : -1;
+      return {
+        x: x0 + (x1 - x0) * u,
+        y: FLOW_CY - Math.sin(u * Math.PI) * (18 + rnd(idx, 7) * 22) * arcDir,
+      };
+    }
+    t -= HOP_MS;
+    if (t < DWELL_MS) return { x: hubX(hubs[leg + 1]), y: FLOW_CY };
+    t -= DWELL_MS;
+  }
+  return null; // finished — hand over to orbit
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-interface HopState {
-  journeyId: number;
-  fromHub: number;
-  toHub: number;
-  startMs: number;
-}
-
-interface PulseState {
-  hub: number;
-  startMs: number;
-}
-
 interface Props {
   journeys: FunnelJourney[];
-  /** Previous snapshot — used to detect hub advances for hop animation. */
   prevJourneys?: FunnelJourney[];
   isLive: boolean;
   onNodeClick?: (journey: FunnelJourney) => void;
 }
 
-// ─── Easing ───────────────────────────────────────────────────────────────────
-
-function easeOutCubic(t: number): number {
-  return 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
-}
+interface NodePos { x: number; y: number; }
 
 // ─── Component ───────────────────────────────────────────────────────────────
-
-export function FunnelFlowCanvas({ journeys, prevJourneys, isLive, onNodeClick }: Props) {
+export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
-  const [hops, setHops] = React.useState<HopState[]>([]);
-  const [pulses, setPulses] = React.useState<PulseState[]>([]);
+  const [startMs] = React.useState(() => Date.now());
   const [hovered, setHovered] = React.useState<number | null>(null);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [showEscHint, setShowEscHint] = React.useState(false);
   const rafRef = React.useRef<number | null>(null);
-  const prevRef = React.useRef<FunnelJourney[]>([]);
+  const lastFrameMs = React.useRef<number>(Date.now());
+  const posRef = React.useRef<Map<number, NodePos>>(new Map());
 
-  // Detect hub advances and queue hop animations
+  const reducedMotion = React.useMemo(
+    () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    [],
+  );
+
+  // rAF loop
   React.useEffect(() => {
-    if (!prevJourneys || prevJourneys.length === 0) {
-      prevRef.current = journeys;
-      return;
+    if (reducedMotion) return;
+    function frame(ts: number) {
+      const dtMs = ts - lastFrameMs.current;
+      lastFrameMs.current = ts;
+      setNowMs(ts);
+      const elapsed = ts - startMs;
+      const sg = staggerMs(journeys.length);
+      const byHub = new Map<number, number>();
+      journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
+      journeys.forEach((j, idx) => {
+        const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
+        const replay = replayPos(j, idx, elapsed, sg);
+        const target = replay ?? orbitTarget(j, idx, elapsed, spread);
+        const prev = posRef.current.get(j.id) ?? target;
+        posRef.current.set(j.id, {
+          x: smoothK(prev.x, target.x, dtMs),
+          y: smoothK(prev.y, target.y, dtMs),
+        });
+      });
+      rafRef.current = requestAnimationFrame(frame);
     }
-    const prevMap = new Map(prevJourneys.map(j => [j.id, j]));
-    const newHops: HopState[] = [];
-    const newPulses: PulseState[] = [];
-    const now = Date.now();
-    for (const j of journeys) {
-      const prev = prevMap.get(j.id);
-      if (prev && prev.hub < j.hub) {
-        newHops.push({ journeyId: j.id, fromHub: prev.hub, toHub: j.hub, startMs: now });
-        newPulses.push({ hub: j.hub, startMs: now });
+    rafRef.current = requestAnimationFrame(frame);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [journeys, startMs, reducedMotion]);
+
+  // Static placement for reduced motion
+  React.useEffect(() => {
+    if (!reducedMotion) return;
+    const byHub = new Map<number, number>();
+    journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
+    journeys.forEach((j, idx) => {
+      const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
+      posRef.current.set(j.id, orbitTarget(j, idx, 0, spread));
+    });
+  }, [journeys, reducedMotion]);
+
+  // Fullscreen handling
+  React.useEffect(() => {
+    const onFsChange = () => {
+      const isFull = !!document.fullscreenElement;
+      setIsFullscreen(isFull);
+      if (isFull) {
+        setShowEscHint(true);
+        setTimeout(() => setShowEscHint(false), 3000);
       }
-    }
-    if (newHops.length > 0) {
-      setHops(h => [...h, ...newHops]);
-      setPulses(p => [...p, ...newPulses]);
-    }
-    prevRef.current = journeys;
-  }, [journeys, prevJourneys]);
-
-  // rAF loop — only runs when there are active hops/pulses or isLive
-  React.useEffect(() => {
-    const hasMotion = hops.length > 0 || pulses.length > 0 || isLive;
-    if (!hasMotion) return;
-
-    function tick() {
-      const now = Date.now();
-      setNowMs(now);
-      // Prune finished hops
-      setHops(h => h.filter(hop => now - hop.startMs < HOP_MS + DWELL_MS));
-      // Prune finished pulses
-      setPulses(p => p.filter(pulse => now - pulse.startMs < 1200));
-      rafRef.current = requestAnimationFrame(tick);
-    }
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
-  }, [hops.length, pulses.length, isLive]);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
-  const nodes = funnelSpaceModel(journeys, nowMs);
-  const nodeMap = new Map(nodes.map(n => [n.journey.id, n]));
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      containerRef.current?.requestFullscreen?.();
+    } else {
+      document.exitFullscreen?.();
+    }
+  }
 
-  // Build hop overlay positions
-  const hopOverlays = hops.map(hop => {
-    const t = (nowMs - hop.startMs) / HOP_MS;
-    const progress = easeOutCubic(Math.min(1, t));
-    const fromX = hubX(hop.fromHub);
-    const toX = hubX(hop.toHub);
-    const x = fromX + (toX - fromX) * progress;
-    // Arc upward during hop
-    const arcY = FLOW_CY - Math.sin(Math.PI * progress) * 40;
-    const node = nodeMap.get(hop.journeyId);
-    return { hop, x, y: arcY, r: node?.r ?? 3, color: node?.color ?? "var(--accent-t)" };
+  // Spine pulse positions (spec §8a — 9 pulses)
+  const elapsed = nowMs - startMs;
+  const spinePulses = Array.from({ length: PULSE_COUNT }, (_, p) => {
+    const legCount = HUB_LABELS.length - 1;
+    const leg = p % legCount;
+    const u = ((elapsed * (0.00008 + rnd(p, 9) * 0.00005) + rnd(p, 10)) % 1 + 1) % 1;
+    const x0 = hubX(leg);
+    const x1 = hubX(leg + 1);
+    return {
+      cx: x0 + (x1 - x0) * u,
+      cy: FLOW_CY + Math.sin(u * Math.PI * 2 + p) * 2,
+      opacity: 0.5 * Math.sin(u * Math.PI),
+    };
   });
 
+  const hubReached = HUB_LABELS.map((_, hub) => journeys.filter(j => j.hub >= hub).length);
+
   return (
-    <svg
-      viewBox={`0 0 ${FLOW_W} ${FLOW_H}`}
-      width="100%"
-      style={{ display: "block", maxHeight: FLOW_H }}
-      aria-label="Extraction pipeline flow"
-    >
-      {/* ── Spine line ── */}
-      <line
-        x1={HUB_X0_CONST}
-        y1={FLOW_CY}
-        x2={hubX(4)}
-        y2={FLOW_CY}
-        stroke="var(--border-t)"
-        strokeWidth={1}
-      />
-
-      {/* ── Hub circles ── */}
-      {HUB_LABELS.map((label, hub) => {
-        const cx = hubX(hub);
-        const r = HUB_RADII[hub];
-        const isActive = isLive && journeys.some(j => j.hub === hub);
-        return (
-          <g key={hub}>
-            {/* Outer glow ring when active */}
-            {isActive && (
-              <circle
-                cx={cx} cy={FLOW_CY} r={r + 8}
-                fill="none"
-                stroke={hub === 4 ? "var(--funnel-hot)" : "var(--accent-t)"}
-                strokeWidth={1}
-                opacity={0.18 + 0.1 * Math.sin(nowMs / 600 + hub)}
-              />
-            )}
-            {/* Hub body */}
-            <circle
-              cx={cx} cy={FLOW_CY} r={r}
-              fill="var(--surface-2)"
-              stroke={hub === 4 ? "var(--funnel-hot)" : "var(--border-strong)"}
-              strokeWidth={hub === 4 ? 1.5 : 1}
-            />
-            {/* Hub index */}
-            <text
-              x={cx} y={FLOW_CY + 4}
-              textAnchor="middle"
-              fontSize={hub === 4 ? 11 : 10}
-              fontWeight="700"
-              fill={hub === 4 ? "var(--funnel-hot)" : "var(--text-2)"}
-              style={{ fontFamily: "monospace", userSelect: "none" }}
-            >
-              {journeys.filter(j => j.hub === hub).length}
-            </text>
-            {/* Hub label below */}
-            <text
-              x={cx} y={FLOW_CY + r + 16}
-              textAnchor="middle"
-              fontSize={9}
-              letterSpacing="0.12em"
-              fill="var(--text-3)"
-              style={{ textTransform: "uppercase", userSelect: "none" }}
-            >
-              {label}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* ── Pulse rings on hub advance ── */}
-      {pulses.map((pulse, i) => {
-        const age = nowMs - pulse.startMs;
-        const t = Math.min(1, age / 1200);
-        const r = HUB_RADII[pulse.hub] + t * 32;
-        const opacity = (1 - t) * 0.5;
-        return (
-          <circle
-            key={`pulse-${i}`}
-            cx={hubX(pulse.hub)} cy={FLOW_CY} r={r}
-            fill="none"
-            stroke={pulse.hub === 4 ? "var(--funnel-hot)" : "var(--accent-t)"}
-            strokeWidth={1.5}
-            opacity={opacity}
-          />
-        );
-      })}
-
-      {/* ── Orbit nodes ── */}
-      {nodes.map(node => {
-        const isHopping = hops.some(h => h.journeyId === node.journey.id);
-        if (isHopping) return null; // rendered as hop overlay instead
-        const isHov = hovered === node.journey.id;
-        return (
-          <g
-            key={node.journey.id}
-            style={{ cursor: "pointer" }}
-            onClick={() => onNodeClick?.(node.journey)}
-            onMouseEnter={() => setHovered(node.journey.id)}
-            onMouseLeave={() => setHovered(null)}
-          >
-          {/* Stall halo */}
-            {node.journey.stalled && (
-              <circle
-                cx={node.x} cy={node.y} r={node.r + 4}
-                fill="none"
-                stroke="var(--err)"
-                strokeWidth={1}
-                opacity={0.35 + 0.15 * Math.sin(nowMs / 400 + node.journey.id)}
-              />
-            )}
-            {/* Relationship ring */}
-            {node.journey.relationship !== "cold" && (
-              <circle
-                cx={node.x} cy={node.y} r={node.r + 2}
-                fill="none"
-                stroke={node.journey.relationship === "hot" ? "var(--funnel-hot)" : "var(--funnel-warm)"}
-                strokeWidth={1}
-                opacity={0.5}
-              />
-            )}
-            {/* Extraction step progress arc */}
-            {(() => {
-              const es = node.journey.enrichmentStatus;
-              const vs = node.journey.verifiedExtractStatus;
-              const isEnriching = es === "enriching";
-              const isExtracting = vs === "extracting";
-              const enrichDone = es === "done";
-              const verifyDone = vs === "done";
-              const pr = node.r + 6;
-              const circ = 2 * Math.PI * pr;
-              // Spinning arc for active step
-              if (isEnriching || isExtracting) {
-                const spinAngle = (nowMs / 600) % (2 * Math.PI);
-                const arcLen = circ * 0.35;
-                return (
-                  <circle
-                    cx={node.x} cy={node.y} r={pr}
-                    fill="none"
-                    stroke={isExtracting ? "var(--ok)" : "var(--funnel-warm)"}
-                    strokeWidth={1.5}
-                    strokeDasharray={`${arcLen} ${circ - arcLen}`}
-                    strokeDashoffset={-spinAngle * pr}
-                    opacity={0.85}
-                  />
-                );
-              }
-              // Solid quarter-arc for step 1 done (enriched but not yet verified)
-              if (enrichDone && !verifyDone) {
-                const arcLen = circ * 0.5;
-                return (
-                  <circle
-                    cx={node.x} cy={node.y} r={pr}
-                    fill="none"
-                    stroke="var(--funnel-warm)"
-                    strokeWidth={1.5}
-                    strokeDasharray={`${arcLen} ${circ - arcLen}`}
-                    opacity={0.55}
-                  />
-                );
-              }
-              // Full ring for fully verified
-              if (verifyDone) {
-                return (
-                  <circle
-                    cx={node.x} cy={node.y} r={pr}
-                    fill="none"
-                    stroke="var(--ok)"
-                    strokeWidth={1.5}
-                    opacity={0.45}
-                  />
-                );
-              }
-              return null;
-            })()}
-            {/* Node body */}
-            <circle
-              cx={node.x} cy={node.y} r={isHov ? node.r + 1.5 : node.r}
-              fill={node.color}
-              opacity={node.opacity}
-              style={{ transition: "r 120ms ease-out" }}
-            />
-            {/* Hover label */}
-            {isHov && (
-              <g>
-                <rect
-                  x={node.x + 8} y={node.y - 10}
-                  width={Math.min(node.journey.label.length * 5.5 + 12, 180)}
-                  height={18}
-                  rx={3}
-                  fill="var(--surface-3)"
-                  stroke="var(--border-t)"
-                  strokeWidth={0.5}
-                />
-                <text
-                  x={node.x + 14} y={node.y + 3}
-                  fontSize={9}
-                  fill="var(--text)"
-                  style={{ userSelect: "none" }}
-                >
-                  {node.journey.label.slice(0, 28)}
-                </text>
-              </g>
-            )}
-          </g>
-        );
-      })}
-
-      {/* ── Hop overlays ── */}
-      {hopOverlays.map(({ hop, x, y, r, color }) => (
-        <circle
-          key={`hop-${hop.journeyId}`}
-          cx={x} cy={y} r={r + 1}
-          fill={color}
-          opacity={0.9}
-        />
-      ))}
-
-      {/* ── Live sweep pulse across spine ── */}
-      {isLive && (
-        <rect
-          x={(((nowMs / 2000) % 1) * (FLOW_W + 60)) - 60}
-          y={FLOW_CY - 1}
-          width={60}
-          height={2}
-          fill="url(#sweepGrad)"
-          opacity={0.4}
-        />
+    <div ref={containerRef} className="funnel-space-root relative" style={{ background: "var(--bg)" }}>
+      {/* Fullscreen toggle */}
+      <button
+        onClick={toggleFullscreen}
+        className="absolute top-2 right-2 z-10 p-1 rounded opacity-50 hover:opacity-100 transition-opacity"
+        style={{ color: "var(--text-3)", background: "var(--surface-2)", border: "1px solid var(--border-t)" }}
+        title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+      >
+        {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+      </button>
+      {/* Escape hint toast */}
+      {showEscHint && (
+        <div
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 text-[10px] rounded"
+          style={{ background: "var(--surface-3)", color: "var(--text-2)", border: "1px solid var(--border-t)" }}
+        >
+          Press <kbd className="px-1 py-0.5 rounded text-[9px]" style={{ background: "var(--surface-2)" }}>Esc</kbd> to exit fullscreen
+        </div>
       )}
-
-      <defs>
-        <linearGradient id="sweepGrad" x1="0" x2="1" y1="0" y2="0">
-          <stop offset="0%" stopColor="var(--accent-t)" stopOpacity={0} />
-          <stop offset="50%" stopColor="var(--accent-t)" stopOpacity={1} />
-          <stop offset="100%" stopColor="var(--accent-t)" stopOpacity={0} />
-        </linearGradient>
-      </defs>
-    </svg>
+      <svg
+        viewBox={`0 0 ${FLOW_W} ${FLOW_H}`}
+        width="100%"
+        style={{ display: "block", maxHeight: isFullscreen ? "calc(100vh - 6vh)" : undefined }}
+        aria-label="Extraction pipeline flow"
+      >
+        {/* ── Spine line ── */}
+        <line
+          x1={hubX(0)} y1={FLOW_CY}
+          x2={hubX(HUB_LABELS.length - 1)} y2={FLOW_CY}
+          stroke="var(--border-t)"
+          strokeWidth={1}
+          opacity={0.5}
+        />
+        {/* ── Spine pulse dots (spec §8a — 9 traveling pulses) ── */}
+        {!reducedMotion && spinePulses.map((p, i) => (
+          <circle
+            key={`sp-${i}`}
+            cx={p.cx} cy={p.cy}
+            r={1.8}
+            fill="var(--funnel-warm)"
+            opacity={Math.max(0, p.opacity)}
+          />
+        ))}
+        {/* ── Hubs (spec §8a) ── */}
+        {HUB_LABELS.map((label, hub) => {
+          const cx = hubX(hub);
+          const r = HUB_RADII[hub] ?? 24;
+          const color = STAGE_COLORS[hub] ?? "var(--text-3)";
+          const total = hubReached[hub] ?? 0;
+          const prev = hub > 0 ? (hubReached[hub - 1] ?? 0) : null;
+          const pct = prev != null && prev > 0 ? Math.round((total / prev) * 1000) / 10 : null;
+          return (
+            <g key={hub}>
+              {/* Breathing dashed ring (spec §8a + CSS .funnel-hub-ring) */}
+              <circle
+                cx={cx} cy={FLOW_CY}
+                r={r + 10}
+                fill="none"
+                stroke={color}
+                strokeWidth={0.8}
+                strokeDasharray="3 7"
+                className="funnel-hub-ring"
+                style={{ animationDelay: `${hub * 0.6}s` }}
+              />
+              {/* Hub disc */}
+              <circle
+                cx={cx} cy={FLOW_CY}
+                r={r}
+                fill="var(--surface-2)"
+                stroke={color}
+                strokeWidth={1.2}
+                opacity={0.6}
+              />
+              {/* Centre dot */}
+              <circle cx={cx} cy={FLOW_CY} r={2.5} fill={color} opacity={0.8} />
+              {/* Label above cluster (spec §8a — labels go above) */}
+              <text
+                x={cx} y={FLOW_CY - r - 52}
+                textAnchor="middle"
+                fontSize={10.5}
+                fill="var(--text-2)"
+                style={{ userSelect: "none", textTransform: "uppercase", letterSpacing: "0.16em", fontFamily: "var(--font-mono)" }}
+              >
+                {label}
+              </text>
+              {/* Count + conversion % */}
+              <text
+                x={cx} y={FLOW_CY - r - 36}
+                textAnchor="middle"
+                fontSize={10}
+                fill="var(--text-3)"
+                style={{ userSelect: "none" }}
+              >
+                {total}{pct != null ? ` · ${pct}%` : ""}
+              </text>
+            </g>
+          );
+        })}
+        {/* ── Nodes (spec §8c) ── */}
+        {journeys.map((j, idx) => {
+          const byHub = new Map<number, number>();
+          journeys.forEach(jj => { byHub.set(jj.hub, (byHub.get(jj.hub) ?? 0) + 1); });
+          const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
+          const pos = posRef.current.get(j.id);
+          const { x, y } = reducedMotion
+            ? orbitTarget(j, idx, 0, spread)
+            : (pos ?? orbitTarget(j, idx, elapsed, spread));
+          const r = nodeRadius(j.likelihood);
+          const color = decayedColor(j.relationship, j.decayFactor);
+          const opacity = Math.max(0.12, 1 - j.decayFactor * 0.88);
+          const isHov = hovered === j.id;
+          const isConverted = j.hub === 4;
+          const isHotFresh = j.relationship === "hot" && j.decayFactor < 0.5;
+          const pulses = isConverted || isHotFresh;
+          const es = j.enrichmentStatus;
+          const vs = j.verifiedExtractStatus;
+          const pr = r + 6;
+          const circ = 2 * Math.PI * pr;
+          return (
+            <g
+              key={j.id}
+              style={{ cursor: "pointer" }}
+              onClick={() => onNodeClick?.(j)}
+              onMouseEnter={() => setHovered(j.id)}
+              onMouseLeave={() => setHovered(null)}
+            >
+              {/* Halo (spec §8c — converted or hot-fresh only) */}
+              {pulses && !reducedMotion && (
+                <circle
+                  cx={x} cy={y}
+                  r={r + 3}
+                  fill="none"
+                  stroke={isConverted ? "var(--ok)" : "var(--funnel-hot)"}
+                  strokeWidth={1}
+                  className="funnel-halo"
+                  style={{
+                    animationDelay: `${(idx % 6) * 0.4}s`,
+                    animationDuration: isConverted ? "3.4s" : "2.6s",
+                  }}
+                />
+              )}
+              {/* Relationship ring (spec §8c) */}
+              <circle
+                cx={x} cy={y}
+                r={r + 2.5}
+                fill="none"
+                stroke={
+                  j.relationship === "hot" ? "var(--funnel-hot)"
+                  : j.relationship === "warm" ? "var(--funnel-warm)"
+                  : "var(--text-3)"
+                }
+                strokeWidth={0.8}
+                strokeDasharray={j.relationship === "cold" ? "2 3" : undefined}
+                opacity={isHov ? 0.9 : 0.35 * Math.max(0, 1 - j.decayFactor)}
+              />
+              {/* Hot outer ring */}
+              {j.relationship === "hot" && (
+                <circle
+                  cx={x} cy={y}
+                  r={r + 5}
+                  fill="none"
+                  stroke="var(--funnel-hot)"
+                  strokeWidth={0.6}
+                  opacity={0.25 * Math.max(0, 1 - j.decayFactor)}
+                />
+              )}
+              {/* Extraction step progress arc */}
+              {(() => {
+                const isEnriching = es === "enriching";
+                const isExtracting = vs === "extracting";
+                const enrichDone = es === "done";
+                const verifyDone = vs === "done";
+                if (isEnriching || isExtracting) {
+                  const spinAngle = (nowMs / 600) % (2 * Math.PI);
+                  const arcLen = circ * 0.35;
+                  return (
+                    <circle
+                      cx={x} cy={y} r={pr}
+                      fill="none"
+                      stroke={isExtracting ? "var(--ok)" : "var(--funnel-warm)"}
+                      strokeWidth={1.5}
+                      strokeDasharray={`${arcLen} ${circ - arcLen}`}
+                      strokeDashoffset={-spinAngle * pr}
+                      opacity={0.85}
+                    />
+                  );
+                }
+                if (enrichDone && !verifyDone) {
+                  return (
+                    <circle
+                      cx={x} cy={y} r={pr}
+                      fill="none"
+                      stroke="var(--funnel-warm)"
+                      strokeWidth={1.5}
+                      strokeDasharray={`${circ * 0.5} ${circ * 0.5}`}
+                      opacity={0.55}
+                    />
+                  );
+                }
+                if (verifyDone) {
+                  return (
+                    <circle
+                      cx={x} cy={y} r={pr}
+                      fill="none"
+                      stroke="var(--ok)"
+                      strokeWidth={1.5}
+                      opacity={0.45}
+                    />
+                  );
+                }
+                return null;
+              })()}
+              {/* Node body */}
+              <circle
+                cx={x} cy={y}
+                r={isHov ? r + 1.5 : r}
+                fill={color}
+                stroke="var(--bg)"
+                strokeWidth={1}
+                opacity={isHov ? 1 : opacity}
+                style={{ transition: reducedMotion ? undefined : "r 120ms ease-out" }}
+              />
+              {/* Hover label (spec §8c — y = -radius - 9) */}
+              {isHov && (
+                <g>
+                  <rect
+                    x={x + 8} y={y - 10}
+                    width={Math.min(j.label.length * 5.5 + 12, 180)}
+                    height={18}
+                    rx={2}
+                    fill="var(--surface-3)"
+                    stroke="var(--border-t)"
+                    strokeWidth={0.5}
+                  />
+                  <text
+                    x={x + 14} y={y + 3}
+                    fontSize={9}
+                    fontFamily="var(--font-mono)"
+                    fill="var(--text)"
+                    style={{ userSelect: "none" }}
+                  >
+                    {j.label.slice(0, 28)}
+                  </text>
+                </g>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 }
-
-// Constant needed inside JSX (can't call hubX(0) inline in attribute)
-const HUB_X0_CONST = hubX(0);

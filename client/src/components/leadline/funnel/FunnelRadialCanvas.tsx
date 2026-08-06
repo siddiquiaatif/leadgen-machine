@@ -1,311 +1,481 @@
 /**
  * FunnelRadialCanvas.tsx — Radial projection of the extraction pipeline.
  *
- * Five concentric rings (one per extraction stage). The outermost ring is
- * "Imported", the innermost core is "Hot Lead". Nodes orbit their ring using
- * the golden angle for stable, non-overlapping placement.
- *
- * Six wedge sectors colour the background by acquisition segment.
- * A converted-core circle pulses at the centre when hot leads exist.
+ * Full spec implementation (§7, §8b, §8d):
+ *  - Five concentric rings, outermost = Imported, innermost = Hot Lead
+ *  - Inward spiral entry: nodes start at outer edge + 60px, spiral inward
+ *    to their ring over ENTER_DELAY + stagger ms
+ *  - coreDelta shortest-path rotation: when a node advances inward, it
+ *    rotates by the shortest angular delta (≤ π) to its new position
+ *  - smoothK frame-rate-independent position lerp
+ *  - Hub breathing rings (funnel-hub-ring CSS class)
+ *  - Node halos (funnel-halo CSS, converted + hot-fresh only)
+ *  - Live sweep: a radial line rotates continuously when isLive
+ *  - Fullscreen button + requestFullscreen() with Escape toast
+ *  - Per-node extraction step progress arcs
+ *  - Segment wedge legend (hue = where they came from)
  */
 import * as React from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import {
-  RADIAL_W, RADIAL_H, RADIAL_CX, RADIAL_CY, RING, HUB_LABELS,
-  SEGMENT_COLORS, SEGMENT_LABELS, GOLDEN,
-  funnelRadialModel, decayedColor, nodeRadius,
-  type FunnelJourney, type RadialNode,
+  RADIAL_W, RADIAL_H, RADIAL_CX, RADIAL_CY, RING,
+  HUB_LABELS, GOLDEN, ENTER_DELAY, HOP_MS, DWELL_MS,
+  nodeRadius, decayedColor,
+  SEGMENT_COLORS, SEGMENT_LABELS,
+  type FunnelJourney,
 } from "@/lib/viz/funnelModel";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
+// ─── Math helpers ─────────────────────────────────────────────────────────────
+function rnd2(seed: number, salt: number): number {
+  const x = Math.sin(seed * 127.1 + salt * 311.7) * 43758.5453123;
+  return Math.round((x - Math.floor(x)) * 10000) / 10000;
+}
 
+function easeInOut(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c < 0.5 ? 2 * c * c : -1 + (4 - 2 * c) * c;
+}
+
+function smoothK(current: number, target: number, dtMs: number, halfLifeMs = 80): number {
+  const k = 1 - Math.pow(0.5, Math.min(dtMs, 64) / halfLifeMs);
+  return current + (target - current) * k;
+}
+
+/** Shortest angular delta (always in [-π, π]). */
+function coreDelta(from: number, to: number): number {
+  let d = ((to - from) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+  return d;
+}
+
+function staggerMs(count: number): number {
+  return Math.min(340, 5000 / Math.max(1, count));
+}
+
+function orbitSpreadFactor(clusterCount: number): number {
+  return Math.min(2.2, Math.max(1, Math.sqrt(clusterCount / 12)));
+}
+
+// ─── Orbit target on a ring ───────────────────────────────────────────────────
+function radialOrbitTarget(
+  j: FunnelJourney,
+  idx: number,
+  tMs: number,
+  spread: number,
+): { r: number; a: number } {
+  const ring = RING[j.hub] ?? RING[0];
+  const speed = (0.00006 + rnd2(idx, 2) * 0.00008) * (rnd2(idx, 3) > 0.5 ? 1 : -1);
+  const a = idx * GOLDEN + rnd2(idx, 4) * 0.5 + tMs * speed;
+  const rOff = ((1 - j.likelihood / 100) * 14 + rnd2(idx, 1) * 6) * spread;
+  return { r: ring + rOff, a };
+}
+
+// ─── Inward spiral entry ──────────────────────────────────────────────────────
+function spiralEntry(
+  j: FunnelJourney,
+  idx: number,
+  tMs: number,
+  stagger: number,
+): { r: number; a: number } | null {
+  let t = tMs - (ENTER_DELAY + idx * stagger);
+  if (t <= 0) {
+    const outerR = (RING[0] ?? 288) + 60 + rnd2(idx, 5) * 30;
+    return { r: outerR, a: idx * GOLDEN + rnd2(idx, 6) * 0.5 };
+  }
+  // Hop through each ring the node visited
+  const ringOrder = [4, 3, 2, 1, 0]; // outermost first (hub 0 = outermost ring)
+  const visitedRings: number[] = [];
+  const stageOrder = ["imported", "researched", "contacts_found", "verified", "hot"];
+  for (const touch of j.touches) {
+    const h = stageOrder.indexOf(touch.stage);
+    if (h >= 0) visitedRings.push(h);
+  }
+  if (visitedRings.length === 0) visitedRings.push(j.hub);
+  if (visitedRings[visitedRings.length - 1] !== j.hub) visitedRings.push(j.hub);
+
+  const startA = idx * GOLDEN + rnd2(idx, 6) * 0.5;
+  const endA = idx * GOLDEN + rnd2(idx, 4) * 0.5;
+
+  for (let leg = 0; leg < visitedRings.length - 1; leg++) {
+    if (t < HOP_MS) {
+      const u = easeInOut(t / HOP_MS);
+      const r0 = RING[visitedRings[leg]] ?? RING[0];
+      const r1 = RING[visitedRings[leg + 1]] ?? RING[0];
+      const a0 = startA + leg * 0.3;
+      const a1 = startA + (leg + 1) * 0.3;
+      const delta = coreDelta(a0, a1);
+      return { r: r0 + (r1 - r0) * u, a: a0 + delta * u };
+    }
+    t -= HOP_MS;
+    if (t < DWELL_MS) {
+      return { r: RING[visitedRings[leg + 1]] ?? RING[0], a: startA + (leg + 1) * 0.3 };
+    }
+    t -= DWELL_MS;
+  }
+  return null; // finished — hand over to orbit
+}
+
+// ─── Types ────────────────────────────────────────────────────────────────────
 interface Props {
   journeys: FunnelJourney[];
   isLive: boolean;
   onNodeClick?: (journey: FunnelJourney) => void;
 }
 
-// ─── Wedge helpers ────────────────────────────────────────────────────────────
-
-/** SVG arc path for a wedge from startAngle to endAngle, inner/outer radii. */
-function wedgePath(cx: number, cy: number, r0: number, r1: number, a0: number, a1: number): string {
-  const cos0 = Math.cos(a0), sin0 = Math.sin(a0);
-  const cos1 = Math.cos(a1), sin1 = Math.sin(a1);
-  const large = a1 - a0 > Math.PI ? 1 : 0;
-  return [
-    `M ${cx + r0 * cos0} ${cy + r0 * sin0}`,
-    `A ${r0} ${r0} 0 ${large} 1 ${cx + r0 * cos1} ${cy + r0 * sin1}`,
-    `L ${cx + r1 * cos1} ${cy + r1 * sin1}`,
-    `A ${r1} ${r1} 0 ${large} 0 ${cx + r1 * cos0} ${cy + r1 * sin0}`,
-    "Z",
-  ].join(" ");
-}
-
-const WEDGE_COUNT = 6;
-const WEDGE_ANGLE = (2 * Math.PI) / WEDGE_COUNT;
-const OUTER_R = RING[0] + 40;
+interface NodePolar { r: number; a: number; }
 
 // ─── Component ───────────────────────────────────────────────────────────────
-
 export function FunnelRadialCanvas({ journeys, isLive, onNodeClick }: Props) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const [startMs] = React.useState(() => Date.now());
   const [hovered, setHovered] = React.useState<number | null>(null);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [showEscHint, setShowEscHint] = React.useState(false);
   const rafRef = React.useRef<number | null>(null);
+  const lastFrameMs = React.useRef<number>(Date.now());
+  const polarRef = React.useRef<Map<number, NodePolar>>(new Map());
 
-  // rAF loop for live pulse and stall halos
+  const reducedMotion = React.useMemo(
+    () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    [],
+  );
+
+  // rAF loop
   React.useEffect(() => {
-    if (!isLive && !journeys.some(j => j.stalled)) return;
-    function tick() {
-      setNowMs(Date.now());
-      rafRef.current = requestAnimationFrame(tick);
+    if (reducedMotion) return;
+    function frame(ts: number) {
+      const dtMs = ts - lastFrameMs.current;
+      lastFrameMs.current = ts;
+      setNowMs(ts);
+      const elapsed = ts - startMs;
+      const sg = staggerMs(journeys.length);
+      const byHub = new Map<number, number>();
+      journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
+      journeys.forEach((j, idx) => {
+        const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
+        const spiral = spiralEntry(j, idx, elapsed, sg);
+        const target = spiral ?? radialOrbitTarget(j, idx, elapsed, spread);
+        const prev = polarRef.current.get(j.id) ?? target;
+        // Use coreDelta for angular lerp to avoid wrap-around jumps
+        const da = coreDelta(prev.a, target.a);
+        polarRef.current.set(j.id, {
+          r: smoothK(prev.r, target.r, dtMs),
+          a: prev.a + smoothK(0, da, dtMs),
+        });
+      });
+      rafRef.current = requestAnimationFrame(frame);
     }
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
-    };
-  }, [isLive, journeys]);
+    rafRef.current = requestAnimationFrame(frame);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [journeys, startMs, reducedMotion]);
 
-  const nodes = funnelRadialModel(journeys, nowMs);
-  const hotCount = journeys.filter(j => j.hub === 4).length;
+  // Static placement for reduced motion
+  React.useEffect(() => {
+    if (!reducedMotion) return;
+    const byHub = new Map<number, number>();
+    journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
+    journeys.forEach((j, idx) => {
+      const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
+      polarRef.current.set(j.id, radialOrbitTarget(j, idx, 0, spread));
+    });
+  }, [journeys, reducedMotion]);
+
+  // Fullscreen handling
+  React.useEffect(() => {
+    const onFsChange = () => {
+      const isFull = !!document.fullscreenElement;
+      setIsFullscreen(isFull);
+      if (isFull) {
+        setShowEscHint(true);
+        setTimeout(() => setShowEscHint(false), 3000);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      containerRef.current?.requestFullscreen?.();
+    } else {
+      document.exitFullscreen?.();
+    }
+  }
+
+  const elapsed = nowMs - startMs;
+
+  // Live sweep angle
+  const sweepAngle = isLive ? (elapsed / 4000) % (2 * Math.PI) : null;
+
+  // Hub counts
+  const hubCounts = HUB_LABELS.map((_, hub) => journeys.filter(j => j.hub >= hub).length);
+
+  // Segment counts for wedge legend
+  const segCounts = Array.from({ length: 6 }, (_, s) =>
+    journeys.filter(j => j.segment === s).length
+  );
 
   return (
-    <svg
-      viewBox={`0 0 ${RADIAL_W} ${RADIAL_H}`}
-      width="100%"
-      style={{ display: "block", maxHeight: RADIAL_H }}
-      aria-label="Extraction pipeline radial"
-    >
-      <defs>
-        {/* Radial gradient for converted core */}
-        <radialGradient id="hotCore" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="var(--funnel-hot)" stopOpacity={0.35} />
-          <stop offset="100%" stopColor="var(--funnel-hot)" stopOpacity={0} />
-        </radialGradient>
-        {/* Subtle background gradient */}
-        <radialGradient id="bgGrad" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="var(--surface-2)" stopOpacity={0.6} />
-          <stop offset="100%" stopColor="var(--surface-2)" stopOpacity={0} />
-        </radialGradient>
-      </defs>
+    <div ref={containerRef} className="funnel-space-root relative" style={{ background: "var(--bg)" }}>
+      {/* Fullscreen toggle */}
+      <button
+        onClick={toggleFullscreen}
+        className="absolute top-2 right-2 z-10 p-1 rounded opacity-50 hover:opacity-100 transition-opacity"
+        style={{ color: "var(--text-3)", background: "var(--surface-2)", border: "1px solid var(--border-t)" }}
+        title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+      >
+        {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+      </button>
+      {/* Escape hint toast */}
+      {showEscHint && (
+        <div
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 text-[10px] rounded"
+          style={{ background: "var(--surface-3)", color: "var(--text-2)", border: "1px solid var(--border-t)" }}
+        >
+          Press <kbd className="px-1 py-0.5 rounded text-[9px]" style={{ background: "var(--surface-2)" }}>Esc</kbd> to exit fullscreen
+        </div>
+      )}
+      <svg
+        viewBox={`0 0 ${RADIAL_W} ${RADIAL_H}`}
+        width="100%"
+        style={{ display: "block", maxHeight: isFullscreen ? "calc(100vh - 6vh)" : undefined }}
+        aria-label="Extraction pipeline radial"
+      >
+        <defs>
+          {/* Radial gradient for sweep glow */}
+          <radialGradient id="sweepGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="var(--accent-t)" stopOpacity={0.15} />
+            <stop offset="100%" stopColor="var(--accent-t)" stopOpacity={0} />
+          </radialGradient>
+        </defs>
 
-      {/* ── Background gradient disc ── */}
-      <circle cx={RADIAL_CX} cy={RADIAL_CY} r={OUTER_R} fill="url(#bgGrad)" />
+        {/* ── Ring guides (spec §8b) ── */}
+        {RING.map((r, hub) => {
+          const color = `var(--funnel-s${hub})`;
+          const count = hubCounts[hub] ?? 0;
+          const prev = hub < 4 ? (hubCounts[hub + 1] ?? 0) : null; // inner ring has fewer
+          const pct = prev != null && count > 0 ? Math.round((prev / count) * 1000) / 10 : null;
+          return (
+            <g key={hub}>
+              {/* Breathing dashed ring (spec §8b + CSS .funnel-hub-ring) */}
+              <circle
+                cx={RADIAL_CX} cy={RADIAL_CY}
+                r={r}
+                fill="none"
+                stroke={color}
+                strokeWidth={0.6}
+                strokeDasharray="4 8"
+                className="funnel-hub-ring"
+                style={{ animationDelay: `${hub * 0.6}s` }}
+              />
+              {/* Ring label at top */}
+              <text
+                x={RADIAL_CX}
+                y={RADIAL_CY - r - 8}
+                textAnchor="middle"
+                fontSize={9}
+                fill="var(--text-3)"
+                style={{ userSelect: "none", textTransform: "uppercase", letterSpacing: "0.12em", fontFamily: "var(--font-mono)" }}
+              >
+                {HUB_LABELS[hub]} · {count}{pct != null ? ` · ${pct}%` : ""}
+              </text>
+            </g>
+          );
+        })}
 
-      {/* ── Acquisition wedge sectors ── */}
-      {Array.from({ length: WEDGE_COUNT }, (_, seg) => {
-        const a0 = seg * WEDGE_ANGLE - Math.PI / 2;
-        const a1 = a0 + WEDGE_ANGLE;
-        const color = SEGMENT_COLORS[seg] ?? "var(--text-3)";
-        // Label at mid-angle, outer edge
-        const midAngle = (a0 + a1) / 2;
-        const labelR = OUTER_R + 18;
-        return (
-          <g key={seg}>
-            <path
-              d={wedgePath(RADIAL_CX, RADIAL_CY, RING[0] + 8, OUTER_R, a0, a1)}
-              fill={color}
-              opacity={0.06}
-            />
+        {/* ── Live sweep (spec §8b) ── */}
+        {sweepAngle != null && !reducedMotion && (
+          <g>
+            {/* Sweep line */}
             <line
-              x1={RADIAL_CX + (RING[0] + 8) * Math.cos(a0)}
-              y1={RADIAL_CY + (RING[0] + 8) * Math.sin(a0)}
-              x2={RADIAL_CX + OUTER_R * Math.cos(a0)}
-              y2={RADIAL_CY + OUTER_R * Math.sin(a0)}
-              stroke={color}
-              strokeWidth={0.5}
+              x1={RADIAL_CX}
+              y1={RADIAL_CY}
+              x2={RADIAL_CX + Math.cos(sweepAngle) * (RING[0] + 20)}
+              y2={RADIAL_CY + Math.sin(sweepAngle) * (RING[0] + 20)}
+              stroke="var(--accent-t)"
+              strokeWidth={1}
               opacity={0.25}
             />
-            <text
-              x={RADIAL_CX + labelR * Math.cos(midAngle)}
-              y={RADIAL_CY + labelR * Math.sin(midAngle)}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fontSize={8}
-              letterSpacing="0.1em"
-              fill={color}
-              opacity={0.7}
-              style={{ textTransform: "uppercase", userSelect: "none" }}
-            >
-              {SEGMENT_LABELS[seg]}
-            </text>
-          </g>
-        );
-      })}
-
-      {/* ── Ring circles ── */}
-      {RING.map((r, hub) => (
-        <circle
-          key={hub}
-          cx={RADIAL_CX} cy={RADIAL_CY} r={r}
-          fill="none"
-          stroke={hub === 4 ? "var(--funnel-hot)" : "var(--border-t)"}
-          strokeWidth={hub === 4 ? 1.5 : 0.75}
-          strokeDasharray={hub === 4 ? "none" : "3 5"}
-          opacity={hub === 4 ? 0.6 : 0.4}
-        />
-      ))}
-
-      {/* ── Ring labels ── */}
-      {RING.map((r, hub) => (
-        <text
-          key={`label-${hub}`}
-          x={RADIAL_CX + r + 6}
-          y={RADIAL_CY - 4}
-          fontSize={8}
-          letterSpacing="0.12em"
-          fill={hub === 4 ? "var(--funnel-hot)" : "var(--text-3)"}
-          opacity={0.7}
-          style={{ textTransform: "uppercase", userSelect: "none" }}
-        >
-          {HUB_LABELS[hub]}
-        </text>
-      ))}
-
-      {/* ── Converted core glow ── */}
-      {hotCount > 0 && (
-        <>
-          <circle
-            cx={RADIAL_CX} cy={RADIAL_CY}
-            r={RING[4] + 6 + (isLive ? 4 * Math.sin(nowMs / 500) : 0)}
-            fill="url(#hotCore)"
-          />
-          <text
-            x={RADIAL_CX} y={RADIAL_CY + 4}
-            textAnchor="middle"
-            fontSize={13}
-            fontWeight="800"
-            fill="var(--funnel-hot)"
-            style={{ userSelect: "none" }}
-          >
-            {hotCount}
-          </text>
-        </>
-      )}
-
-      {/* ── Orbit nodes ── */}
-      {nodes.map((node: RadialNode) => {
-        const isHov = hovered === node.journey.id;
-        return (
-          <g
-            key={node.journey.id}
-            style={{ cursor: "pointer" }}
-            onClick={() => onNodeClick?.(node.journey)}
-            onMouseEnter={() => setHovered(node.journey.id)}
-            onMouseLeave={() => setHovered(null)}
-          >
-            {/* Stall halo */}
-            {node.journey.stalled && (
-              <circle
-                cx={node.x} cy={node.y} r={node.r + 4}
-                fill="none"
-                stroke="var(--err)"
-                strokeWidth={1}
-                opacity={0.3 + 0.15 * Math.sin(nowMs / 400 + node.journey.id)}
-              />
-            )}
-            {/* Relationship ring */}
-            {node.journey.relationship !== "cold" && (
-              <circle
-                cx={node.x} cy={node.y} r={node.r + 2}
-                fill="none"
-                stroke={node.journey.relationship === "hot" ? "var(--funnel-hot)" : "var(--funnel-warm)"}
-                strokeWidth={1}
-                opacity={0.5}
-              />
-            )}
-            {/* Extraction step progress arc */}
-            {(() => {
-              const es = node.journey.enrichmentStatus;
-              const vs = node.journey.verifiedExtractStatus;
-              const isEnriching = es === "enriching";
-              const isExtracting = vs === "extracting";
-              const enrichDone = es === "done";
-              const verifyDone = vs === "done";
-              const pr = node.r + 6;
-              const circ = 2 * Math.PI * pr;
-              if (isEnriching || isExtracting) {
-                const spinAngle = (nowMs / 600) % (2 * Math.PI);
-                const arcLen = circ * 0.35;
-                return (
-                  <circle
-                    cx={node.x} cy={node.y} r={pr}
-                    fill="none"
-                    stroke={isExtracting ? "var(--ok)" : "var(--funnel-warm)"}
-                    strokeWidth={1.5}
-                    strokeDasharray={`${arcLen} ${circ - arcLen}`}
-                    strokeDashoffset={-spinAngle * pr}
-                    opacity={0.85}
-                  />
-                );
-              }
-              if (enrichDone && !verifyDone) {
-                const arcLen = circ * 0.5;
-                return (
-                  <circle
-                    cx={node.x} cy={node.y} r={pr}
-                    fill="none"
-                    stroke="var(--funnel-warm)"
-                    strokeWidth={1.5}
-                    strokeDasharray={`${arcLen} ${circ - arcLen}`}
-                    opacity={0.55}
-                  />
-                );
-              }
-              if (verifyDone) {
-                return (
-                  <circle
-                    cx={node.x} cy={node.y} r={pr}
-                    fill="none"
-                    stroke="var(--ok)"
-                    strokeWidth={1.5}
-                    opacity={0.45}
-                  />
-                );
-              }
-              return null;
-            })()}
-            {/* Node body */}
-            <circle
-              cx={node.x} cy={node.y} r={isHov ? node.r + 1.5 : node.r}
-              fill={node.color}
-              opacity={node.opacity}
+            {/* Sweep glow wedge */}
+            <path
+              d={(() => {
+                const r = RING[0] + 20;
+                const a0 = sweepAngle - 0.18;
+                const a1 = sweepAngle;
+                const x0 = RADIAL_CX + Math.cos(a0) * r;
+                const y0 = RADIAL_CY + Math.sin(a0) * r;
+                const x1 = RADIAL_CX + Math.cos(a1) * r;
+                const y1 = RADIAL_CY + Math.sin(a1) * r;
+                return `M ${RADIAL_CX} ${RADIAL_CY} L ${x0} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y1} Z`;
+              })()}
+              fill="var(--accent-t)"
+              opacity={0.06}
             />
-            {/* Hover label */}
-            {isHov && (
-              <g>
-                <rect
-                  x={node.x + 8} y={node.y - 10}
-                  width={Math.min(node.journey.label.length * 5.5 + 12, 180)}
-                  height={18}
-                  rx={3}
-                  fill="var(--surface-3)"
-                  stroke="var(--border-t)"
-                  strokeWidth={0.5}
-                />
-                <text
-                  x={node.x + 14} y={node.y + 3}
-                  fontSize={9}
-                  fill="var(--text)"
-                  style={{ userSelect: "none" }}
-                >
-                  {node.journey.label.slice(0, 28)}
-                </text>
-              </g>
-            )}
           </g>
-        );
-      })}
+        )}
 
-      {/* ── Live sweep ring ── */}
-      {isLive && (
-        <circle
-          cx={RADIAL_CX} cy={RADIAL_CY}
-          r={RING[0] + 20 + 10 * Math.sin(nowMs / 800)}
-          fill="none"
-          stroke="var(--accent-t)"
-          strokeWidth={1}
-          opacity={0.08 + 0.04 * Math.sin(nowMs / 600)}
-        />
-      )}
-    </svg>
+        {/* ── Centre core ── */}
+        <circle cx={RADIAL_CX} cy={RADIAL_CY} r={30} fill="var(--surface-2)" stroke="var(--border-t)" strokeWidth={0.8} />
+        <text x={RADIAL_CX} y={RADIAL_CY + 4} textAnchor="middle" fontSize={10} fill="var(--text-2)" style={{ userSelect: "none" }}>
+          {journeys.length}
+        </text>
+        <text x={RADIAL_CX} y={RADIAL_CY + 16} textAnchor="middle" fontSize={7.5} fill="var(--text-3)" style={{ userSelect: "none", textTransform: "uppercase", letterSpacing: "0.1em" }}>
+          leads
+        </text>
+
+        {/* ── Nodes ── */}
+        {journeys.map((j, idx) => {
+          const byHub = new Map<number, number>();
+          journeys.forEach(jj => { byHub.set(jj.hub, (byHub.get(jj.hub) ?? 0) + 1); });
+          const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
+          const polar = polarRef.current.get(j.id);
+          const { r: pr, a: pa } = reducedMotion
+            ? radialOrbitTarget(j, idx, 0, spread)
+            : (polar ?? radialOrbitTarget(j, idx, elapsed, spread));
+          const x = RADIAL_CX + Math.cos(pa) * pr;
+          const y = RADIAL_CY + Math.sin(pa) * pr;
+          const nr = nodeRadius(j.likelihood);
+          const color = decayedColor(j.relationship, j.decayFactor);
+          const opacity = Math.max(0.12, 1 - j.decayFactor * 0.88);
+          const isHov = hovered === j.id;
+          const isConverted = j.hub === 4;
+          const isHotFresh = j.relationship === "hot" && j.decayFactor < 0.5;
+          const pulses = isConverted || isHotFresh;
+          const es = j.enrichmentStatus;
+          const vs = j.verifiedExtractStatus;
+          const arcR = nr + 6;
+          const circ = 2 * Math.PI * arcR;
+          // Segment colour for outer ring (spec §11 — Radial legend: hue = where they came from)
+          const segColor = SEGMENT_COLORS[j.segment] ?? "var(--text-3)";
+          return (
+            <g
+              key={j.id}
+              style={{ cursor: "pointer" }}
+              onClick={() => onNodeClick?.(j)}
+              onMouseEnter={() => setHovered(j.id)}
+              onMouseLeave={() => setHovered(null)}
+            >
+              {/* Segment colour outer ring (spec §11 Radial) */}
+              <circle
+                cx={x} cy={y}
+                r={nr + 4}
+                fill="none"
+                stroke={segColor}
+                strokeWidth={1}
+                opacity={isHov ? 0.9 : 0.3}
+              />
+              {/* Halo (spec §8c — converted or hot-fresh only) */}
+              {pulses && !reducedMotion && (
+                <circle
+                  cx={x} cy={y}
+                  r={nr + 3}
+                  fill="none"
+                  stroke={isConverted ? "var(--ok)" : "var(--funnel-hot)"}
+                  strokeWidth={1}
+                  className="funnel-halo"
+                  style={{
+                    animationDelay: `${(idx % 6) * 0.4}s`,
+                    animationDuration: isConverted ? "3.4s" : "2.6s",
+                  }}
+                />
+              )}
+              {/* Extraction step progress arc */}
+              {(() => {
+                const isEnriching = es === "enriching";
+                const isExtracting = vs === "extracting";
+                const enrichDone = es === "done";
+                const verifyDone = vs === "done";
+                if (isEnriching || isExtracting) {
+                  const spinAngle = (nowMs / 600) % (2 * Math.PI);
+                  const arcLen = circ * 0.35;
+                  return (
+                    <circle
+                      cx={x} cy={y} r={arcR}
+                      fill="none"
+                      stroke={isExtracting ? "var(--ok)" : "var(--funnel-warm)"}
+                      strokeWidth={1.5}
+                      strokeDasharray={`${arcLen} ${circ - arcLen}`}
+                      strokeDashoffset={-spinAngle * arcR}
+                      opacity={0.85}
+                    />
+                  );
+                }
+                if (enrichDone && !verifyDone) {
+                  return (
+                    <circle
+                      cx={x} cy={y} r={arcR}
+                      fill="none"
+                      stroke="var(--funnel-warm)"
+                      strokeWidth={1.5}
+                      strokeDasharray={`${circ * 0.5} ${circ * 0.5}`}
+                      opacity={0.55}
+                    />
+                  );
+                }
+                if (verifyDone) {
+                  return (
+                    <circle
+                      cx={x} cy={y} r={arcR}
+                      fill="none"
+                      stroke="var(--ok)"
+                      strokeWidth={1.5}
+                      opacity={0.45}
+                    />
+                  );
+                }
+                return null;
+              })()}
+              {/* Node body */}
+              <circle
+                cx={x} cy={y}
+                r={isHov ? nr + 1.5 : nr}
+                fill={color}
+                stroke="var(--bg)"
+                strokeWidth={1}
+                opacity={isHov ? 1 : opacity}
+                style={{ transition: reducedMotion ? undefined : "r 120ms ease-out" }}
+              />
+              {/* Hover label */}
+              {isHov && (
+                <g>
+                  <rect
+                    x={x + 8} y={y - 10}
+                    width={Math.min(j.label.length * 5.5 + 12, 180)}
+                    height={18}
+                    rx={2}
+                    fill="var(--surface-3)"
+                    stroke="var(--border-t)"
+                    strokeWidth={0.5}
+                  />
+                  <text
+                    x={x + 14} y={y + 3}
+                    fontSize={9}
+                    fontFamily="var(--font-mono)"
+                    fill="var(--text)"
+                    style={{ userSelect: "none" }}
+                  >
+                    {j.label.slice(0, 28)}
+                  </text>
+                </g>
+              )}
+            </g>
+          );
+        })}
+
+        {/* ── Segment legend (spec §11 — Radial: hue = where they came from) ── */}
+        {SEGMENT_LABELS.map((label, s) => {
+          const count = segCounts[s] ?? 0;
+          if (count === 0) return null;
+          return (
+            <g key={s} transform={`translate(${RADIAL_W - 140}, ${40 + s * 22})`}>
+              <circle cx={6} cy={6} r={4} fill={SEGMENT_COLORS[s] ?? "var(--text-3)"} opacity={0.8} />
+              <text x={16} y={10} fontSize={9} fill="var(--text-2)" style={{ userSelect: "none" }}>
+                {label} · {count}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 }

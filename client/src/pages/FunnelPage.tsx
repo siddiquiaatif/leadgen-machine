@@ -411,26 +411,36 @@ export default function FunnelPage() {
             {displayed.length} nodes
           </span>
           {/* Arc legend */}
-          <div className="flex items-center gap-3 ml-2">
-            <span className="flex items-center gap-1">
-              <svg width={14} height={14} viewBox="0 0 14 14">
-                <circle cx={7} cy={7} r={5} fill="none" stroke="var(--funnel-warm)" strokeWidth={1.5} strokeDasharray="11 20" opacity={0.85} />
-              </svg>
-              <span className="text-[9px]" style={{ color: "var(--text-3)" }}>Finding contacts</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <svg width={14} height={14} viewBox="0 0 14 14">
-                <circle cx={7} cy={7} r={5} fill="none" stroke="var(--ok)" strokeWidth={1.5} strokeDasharray="11 20" opacity={0.85} />
-              </svg>
-              <span className="text-[9px]" style={{ color: "var(--text-3)" }}>Verifying</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <svg width={14} height={14} viewBox="0 0 14 14">
-                <circle cx={7} cy={7} r={5} fill="none" stroke="var(--ok)" strokeWidth={1.5} opacity={0.45} />
-              </svg>
-              <span className="text-[9px]" style={{ color: "var(--text-3)" }}>Verified</span>
-            </span>
-          </div>
+          {/* Per-projection legend (spec §11) */}
+          {projection === "flow" ? (
+            /* Flow: hue = current extraction stage */
+            <div className="flex items-center gap-2 ml-2 flex-wrap">
+              {(["var(--funnel-s0)","var(--funnel-s1)","var(--funnel-s2)","var(--funnel-s3)","var(--funnel-s4)"] as const).map((color, i) => (
+                <span key={i} className="flex items-center gap-1">
+                  <svg width={9} height={9} viewBox="0 0 9 9">
+                    <circle cx={4.5} cy={4.5} r={3.5} fill={color} opacity={0.85} />
+                  </svg>
+                  <span className="text-[9px]" style={{ color: "var(--text-3)" }}>
+                    {["Imported","Researched","Contacts","Verified","Hot"][i]}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            /* Radial: hue = acquisition source (where they came from) */
+            <div className="flex items-center gap-2 ml-2 flex-wrap">
+              {(["var(--funnel-s0)","var(--funnel-s1)","var(--funnel-s2)","var(--funnel-s3)","var(--funnel-s4)","var(--funnel-s5)"] as const).map((color, i) => (
+                <span key={i} className="flex items-center gap-1">
+                  <svg width={9} height={9} viewBox="0 0 9 9">
+                    <circle cx={4.5} cy={4.5} r={3.5} fill={color} opacity={0.85} />
+                  </svg>
+                  <span className="text-[9px]" style={{ color: "var(--text-3)" }}>
+                    {["Google","AI","CSV","Manual","Directory","Other"][i]}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="p-3">
           {isLoading ? (
