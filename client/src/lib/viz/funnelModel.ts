@@ -53,6 +53,9 @@ export interface FunnelJourney {
   decayFactor: number;        // 0=fresh … 1=fully decayed
   stalled: boolean;           // true when quiet > STALL_DAYS
   touches: TouchRecord[];
+  /** Raw pipeline step statuses — used by the canvas to draw per-node progress arcs. */
+  enrichmentStatus: "none" | "enriching" | "done" | "failed";
+  verifiedExtractStatus: "none" | "extracting" | "done" | "failed";
 }
 
 export interface TouchRecord {
@@ -249,6 +252,8 @@ export function buildJourney(lead: JourneyLead, nowMs: number): FunnelJourney {
     decayFactor: decay,
     stalled: silentDays > STALL_DAYS,
     touches,
+    enrichmentStatus: lead.enrichmentStatus,
+    verifiedExtractStatus: lead.verifiedExtractStatus,
   };
 }
 

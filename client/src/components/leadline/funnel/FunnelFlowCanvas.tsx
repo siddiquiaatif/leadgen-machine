@@ -212,7 +212,7 @@ export function FunnelFlowCanvas({ journeys, prevJourneys, isLive, onNodeClick }
             onMouseEnter={() => setHovered(node.journey.id)}
             onMouseLeave={() => setHovered(null)}
           >
-            {/* Stall halo */}
+          {/* Stall halo */}
             {node.journey.stalled && (
               <circle
                 cx={node.x} cy={node.y} r={node.r + 4}
@@ -232,6 +232,60 @@ export function FunnelFlowCanvas({ journeys, prevJourneys, isLive, onNodeClick }
                 opacity={0.5}
               />
             )}
+            {/* Extraction step progress arc */}
+            {(() => {
+              const es = node.journey.enrichmentStatus;
+              const vs = node.journey.verifiedExtractStatus;
+              const isEnriching = es === "enriching";
+              const isExtracting = vs === "extracting";
+              const enrichDone = es === "done";
+              const verifyDone = vs === "done";
+              const pr = node.r + 6;
+              const circ = 2 * Math.PI * pr;
+              // Spinning arc for active step
+              if (isEnriching || isExtracting) {
+                const spinAngle = (nowMs / 600) % (2 * Math.PI);
+                const arcLen = circ * 0.35;
+                return (
+                  <circle
+                    cx={node.x} cy={node.y} r={pr}
+                    fill="none"
+                    stroke={isExtracting ? "var(--ok)" : "var(--funnel-warm)"}
+                    strokeWidth={1.5}
+                    strokeDasharray={`${arcLen} ${circ - arcLen}`}
+                    strokeDashoffset={-spinAngle * pr}
+                    opacity={0.85}
+                  />
+                );
+              }
+              // Solid quarter-arc for step 1 done (enriched but not yet verified)
+              if (enrichDone && !verifyDone) {
+                const arcLen = circ * 0.5;
+                return (
+                  <circle
+                    cx={node.x} cy={node.y} r={pr}
+                    fill="none"
+                    stroke="var(--funnel-warm)"
+                    strokeWidth={1.5}
+                    strokeDasharray={`${arcLen} ${circ - arcLen}`}
+                    opacity={0.55}
+                  />
+                );
+              }
+              // Full ring for fully verified
+              if (verifyDone) {
+                return (
+                  <circle
+                    cx={node.x} cy={node.y} r={pr}
+                    fill="none"
+                    stroke="var(--ok)"
+                    strokeWidth={1.5}
+                    opacity={0.45}
+                  />
+                );
+              }
+              return null;
+            })()}
             {/* Node body */}
             <circle
               cx={node.x} cy={node.y} r={isHov ? node.r + 1.5 : node.r}

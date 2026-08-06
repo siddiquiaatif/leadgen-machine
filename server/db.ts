@@ -164,6 +164,50 @@ export async function listLeads(userId: number, productId?: number) {
   return db.select().from(leads).where(cond).orderBy(desc(leads.createdAt));
 }
 
+/** Returns just the IDs of all leads for a product (used by the Funnel bulk-extract button). */
+export async function listAllLeadIds(userId: number, productId?: number): Promise<number[]> {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(leads.userId, userId), eq(leads.productId, productId))
+    : eq(leads.userId, userId);
+  const rows = await db.select({ id: leads.id }).from(leads).where(cond);
+  return rows.map(r => r.id);
+}
+
+/**
+ * Returns the count of hot leads (scoreLabel='hot') per calendar day for the
+ * last `days` days, ordered oldest-first. Used by the Funnel sparkline.
+ */
+export async function listDailyHotCounts(
+  userId: number,
+  productId: number | undefined,
+  days = 7,
+): Promise<{ date: string; count: number }[]> {
+  const db = await requireDb();
+  const cond = productId
+    ? and(eq(leads.userId, userId), eq(leads.productId, productId), eq(leads.scoreLabel, "hot"))
+    : and(eq(leads.userId, userId), eq(leads.scoreLabel, "hot"));
+  const cutoff = new Date(Date.now() - days * 86_400_000);
+  const rows = await db
+    .select({
+      date: sql<string>`DATE(verifiedExtractAt)`,
+      count: sql<number>`count(*)`,
+    })
+    .from(leads)
+    .where(and(cond, gte(leads.verifiedExtractAt, cutoff)))
+    .groupBy(sql`DATE(verifiedExtractAt)`)
+    .orderBy(sql`DATE(verifiedExtractAt)`);
+  // Fill in missing days with 0 so the sparkline always has 7 points
+  const map = new Map(rows.map(r => [r.date, Number(r.count)]));
+  const result: { date: string; count: number }[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86_400_000);
+    const key = d.toISOString().slice(0, 10);
+    result.push({ date: key, count: map.get(key) ?? 0 });
+  }
+  return result;
+}
+
 export async function getLead(id: number, userId: number) {
   const db = await requireDb();
   const rows = await db.select().from(leads).where(and(eq(leads.id, id), eq(leads.userId, userId))).limit(1);

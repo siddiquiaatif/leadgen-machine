@@ -27,7 +27,8 @@ import {
   HUB_LABELS,
   type FunnelJourney,
 } from "@/lib/viz/funnelModel";
-import { Activity, Archive, Flame, Loader2, RefreshCw, Zap } from "lucide-react";
+import { Activity, Archive, Flame, Loader2, Play, RefreshCw, Zap } from "lucide-react";
+import { Sparkline } from "@/components/leadline/Charts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -196,6 +197,36 @@ export default function FunnelPage() {
   const [selectedJourney, setSelectedJourney] = React.useState<FunnelJourney | null>(null);
 
   // ── Data fetching ──────────────────────────────────────────────────────────
+  const { data: leadIdsData } = trpc.leadgen.funnel.listLeadIds.useQuery(
+    { productId },
+    { staleTime: 30_000 },
+  );
+  const { data: sparklineData } = trpc.leadgen.funnel.sparkline.useQuery(
+    { productId },
+    { staleTime: 60_000 },
+  );
+
+  const utils = trpc.useUtils();
+  const createBulkJob = trpc.leadgen.bulkActions.create.useMutation({
+    onSuccess: () => {
+      // Immediately start polling for the new job
+      refetch();
+      utils.leadgen.funnel.journeys.invalidate();
+    },
+  });
+
+  const handleRunBulkExtract = React.useCallback(() => {
+    const ids = leadIdsData?.ids;
+    if (!ids || ids.length === 0 || !productId) return;
+    createBulkJob.mutate({ kind: "extract", productId, leadIds: ids.slice(0, 500) });
+  }, [leadIdsData?.ids, productId, createBulkJob]);
+
+  const sparklineValues = React.useMemo(
+    () => sparklineData?.points.map((p: { count: number }) => p.count) ?? [],
+    [sparklineData],
+  );
+
+  // ── Data fetching ──────────────────────────────────────────────────────────
   const { data, isLoading, refetch } = trpc.leadgen.funnel.journeys.useQuery(
     { productId },
     {
@@ -246,7 +277,7 @@ export default function FunnelPage() {
   return (
     <div className="p-4 space-y-4 max-w-[1200px] mx-auto">
       {/* ── Header ── */}
-      <div className="flex flex-wrap items-start gap-3 justify-between">
+      <div className="flex flex-wrap items-center gap-3 justify-between">
         <div>
           <div className="flex items-center gap-2 mb-0.5">
             <h1 className="text-[13px] font-extrabold uppercase tracking-[0.18em]" style={{ color: "var(--accent-t)" }}>
@@ -280,6 +311,34 @@ export default function FunnelPage() {
             onClick={() => refetch()}
           >
             <RefreshCw className="h-3 w-3 mr-1" /> Refresh
+          </Button>
+          {sparklineValues.length > 1 && (
+            <div className="flex items-center gap-2 ml-1">
+              <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>7d hot</span>
+              <Sparkline values={sparklineValues} width={60} height={18} label="7-day hot leads" />
+            </div>
+          )}
+          <Button
+            size="sm"
+            className="h-7 text-[10px] uppercase tracking-[0.14em] gap-1"
+            style={{
+              background: isLive ? "color-mix(in srgb, var(--ok) 20%, transparent)" : "var(--accent-t)",
+              color: isLive ? "var(--ok)" : "var(--bg)",
+              border: isLive ? "1px solid var(--ok)" : "none",
+            }}
+            disabled={isLive || createBulkJob.isPending || !leadIdsData?.ids?.length}
+            onClick={handleRunBulkExtract}
+          >
+            {isLive || createBulkJob.isPending ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Play className="h-3 w-3" />
+            )}
+            {isLive
+              ? `Running · ${data?.activeJob?.processed ?? 0}/${data?.activeJob?.total ?? 0}`
+              : createBulkJob.isPending
+                ? "Queuing…"
+                : `Run Extract · ${leadIdsData?.ids?.length ?? 0} leads`}
           </Button>
         </div>
       </div>
@@ -351,6 +410,27 @@ export default function FunnelPage() {
           <span className="ml-auto text-[9px] uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>
             {displayed.length} nodes
           </span>
+          {/* Arc legend */}
+          <div className="flex items-center gap-3 ml-2">
+            <span className="flex items-center gap-1">
+              <svg width={14} height={14} viewBox="0 0 14 14">
+                <circle cx={7} cy={7} r={5} fill="none" stroke="var(--funnel-warm)" strokeWidth={1.5} strokeDasharray="11 20" opacity={0.85} />
+              </svg>
+              <span className="text-[9px]" style={{ color: "var(--text-3)" }}>Finding contacts</span>
+            </span>
+            <span className="flex items-center gap-1">
+              <svg width={14} height={14} viewBox="0 0 14 14">
+                <circle cx={7} cy={7} r={5} fill="none" stroke="var(--ok)" strokeWidth={1.5} strokeDasharray="11 20" opacity={0.85} />
+              </svg>
+              <span className="text-[9px]" style={{ color: "var(--text-3)" }}>Verifying</span>
+            </span>
+            <span className="flex items-center gap-1">
+              <svg width={14} height={14} viewBox="0 0 14 14">
+                <circle cx={7} cy={7} r={5} fill="none" stroke="var(--ok)" strokeWidth={1.5} opacity={0.45} />
+              </svg>
+              <span className="text-[9px]" style={{ color: "var(--text-3)" }}>Verified</span>
+            </span>
+          </div>
         </div>
         <div className="p-3">
           {isLoading ? (

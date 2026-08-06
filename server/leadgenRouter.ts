@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import * as db from "./db";
+import { listAllLeadIds, listDailyHotCounts } from "./db";
 import * as ai from "./aiEngine";
 import { notifyOwner } from "./_core/notification";
 import { protectedProcedure, router } from "./_core/trpc";
@@ -1240,6 +1241,28 @@ export const leadgenRouter = router({
           lastRunAt,
           total: allLeads.length,
         };
+      }),
+
+    /**
+     * Returns all lead IDs for the product so the Funnel page can queue a
+     * bulk extract job without navigating to the Leads page.
+     */
+    listLeadIds: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => {
+        const ids = await listAllLeadIds(ctx.user.id, input.productId);
+        return { ids };
+      }),
+
+    /**
+     * Returns the last 7 days of hot-lead counts for the sparkline in the
+     * Funnel header.
+     */
+    sparkline: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => {
+        const points = await listDailyHotCounts(ctx.user.id, input.productId, 7);
+        return { points };
       }),
   }),
 
