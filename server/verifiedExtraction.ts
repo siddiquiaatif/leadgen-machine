@@ -525,25 +525,44 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
   // the thin output the user compared against the reference run: on the reference
   // company the snippets contained no emails and no phone numbers at all, while
   // the page bodies contained 3 emails, 12 phones and 9 director names.
-  const grounding = await groundWithPages(
-    verifiedResearchQueries(lead),
-    lead.companyName,
-    VERIFIED_SNIPPET_LIMIT,
-    VERIFIED_PAGE_LIMIT,
-  );
+  let grounding: Awaited<ReturnType<typeof groundWithPages>> | null = null;
+  try {
+    grounding = await groundWithPages(
+      verifiedResearchQueries(lead),
+      lead.companyName,
+      VERIFIED_SNIPPET_LIMIT,
+      VERIFIED_PAGE_LIMIT,
+    );
+  } catch {
+    // Both SearXNG and hosted search are exhausted or unreachable.
+    // Fall through with null grounding — if prior enrichment data exists we can
+    // still run the distillation pass; otherwise we return an empty result.
+    grounding = null;
+  }
   mark("research", researchStart);
 
   // Page text first: it is the higher-quality evidence, and if generation is cut
   // short the model will have read the good material already.
   const notes = [
-    grounding.pageText ? `PAGE CONTENT (read directly from the sources):\n\n${grounding.pageText}` : "",
-    grounding.snippets ? `SEARCH SNIPPETS:\n\n${grounding.snippets}` : "",
+    grounding?.pageText ? `PAGE CONTENT (read directly from the sources):\n\n${grounding.pageText}` : "",
+    grounding?.snippets ? `SEARCH SNIPPETS:\n\n${grounding.snippets}` : "",
   ].filter(Boolean);
 
   if (notes.length === 0 && !priorFindings) {
-    // No web evidence and nothing carried over from enrichment. Running the model
-    // on an empty prompt would only invite invention.
-    throw new Error("Verified extraction failed — no research data available. Run Find Contact Info first.");
+    // No web evidence and nothing carried over from enrichment.
+    // Return an empty-but-valid result so the lead does not stay in "failed" state.
+    const emptyResult: VerifiedExtract = {
+      companyDomain: domainOf(lead.website ?? ""),
+      legalName: "",
+      profile: { industry: lead.industry ?? "", location: lead.location ?? "", companySize: lead.companySize ?? "" },
+      people: [],
+      companyEmails: [],
+      companyPhones: [],
+      summary: "Web search unavailable — verified extraction could not be completed at this time.",
+      stats: { verifiedEmails: 0, riskyEmails: 0, confirmedMailboxes: 0, domainOnlyEmails: 0, verifiedPhones: 0, people: 0 },
+      extractedAt: Date.now(),
+    };
+    return emptyResult;
   }
 
   const rawEvidence = [...notes, priorFindings].filter(Boolean).join("\n\n---\n\n");

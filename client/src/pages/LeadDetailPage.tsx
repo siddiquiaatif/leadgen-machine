@@ -726,7 +726,7 @@ export default function LeadDetailPage() {
             {!enriching && lead.enrichmentStatus === "failed" && !enrichment && (
               <div className="mt-3 pt-3 flex items-center gap-2" style={{ borderTop: "1px solid var(--border-t)" }}>
                 <Dot state="err" />
-                <p className="text-[11px]" style={{ color: "var(--err)" }}>Contact research failed — try again.</p>
+                <p className="text-[11px]" style={{ color: "var(--err)" }}>Contact research failed — web search may be temporarily unavailable. Try again in a few minutes.</p>
               </div>
             )}
             {!enriching && enrichment && (
@@ -805,7 +805,7 @@ export default function LeadDetailPage() {
                         ? extractError.length > 120
                           ? extractError.slice(0, 120) + "…"
                           : extractError
-                        : "Verified extraction failed — try again, or run Find Contact Info first."}
+                        : "Verified extraction failed — web search may be temporarily unavailable. Try again in a few minutes."}
                     </p>
                   </div>
                 )}
@@ -1041,7 +1041,7 @@ export default function LeadDetailPage() {
             ) : lead.researchStatus === "failed" ? (
               <div className="flex items-center gap-2">
                 <Dot state="err" />
-                <p className="text-[11px]" style={{ color: "var(--err)" }}>Research failed — try again.</p>
+                <p className="text-[11px]" style={{ color: "var(--err)" }}>Research failed — web search may be temporarily unavailable. Try again in a few minutes.</p>
               </div>
             ) : (
               <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>

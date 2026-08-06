@@ -250,11 +250,22 @@ function leadIdentity(lead: Lead): string {
  * instead of four, which is what makes it finish at all on local hardware.
  */
 export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
-  const grounding = await groundWithSearch(
-    contactResearchQueries(lead),
-    lead.companyName,
-    ENRICHMENT_SNIPPET_LIMIT,
-  );
+  let grounding: Awaited<ReturnType<typeof groundWithSearch>> | null = null;
+  try {
+    grounding = await groundWithSearch(
+      contactResearchQueries(lead),
+      lead.companyName,
+      ENRICHMENT_SNIPPET_LIMIT,
+    );
+  } catch {
+    // Both SearXNG and hosted search are exhausted or unreachable.
+    // Degrade gracefully — return an empty record so the lead stays in a
+    // usable state rather than showing a red "failed" banner.
+    return sanitizeEnrichment(
+      { emails: [], phones: [], management: [], summary: "Web search unavailable — contact data could not be retrieved at this time." },
+      false,
+    );
+  }
 
   if (!grounding.foundOnWeb) {
     // Search worked (a total failure would have thrown) but found nothing about
