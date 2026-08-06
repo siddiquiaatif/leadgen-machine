@@ -505,7 +505,7 @@ export default function LeadDetailPage() {
   const extractMutation = trpc.leadgen.enrichment.extractVerified.useMutation({
     onSuccess: () => {
       invalidateAll();
-      toast.success("Verified extraction started — checking registry records and testing each contact");
+      toast.success("Contact pipeline started — finding contacts, then verifying each one");
     },
     onError: e => { invalidateAll(); toast.error(e.message); },
   });
@@ -518,10 +518,14 @@ export default function LeadDetailPage() {
       if (status === "done") {
         const e = parseEnrichment(lead?.contactEnrichment);
         const total = e ? e.emails.length + e.phones.length + e.management.length : 0;
-        toast.success(total > 0
-          ? `Contact research done — ${e!.emails.length} email(s), ${e!.phones.length} phone(s), ${e!.management.length} decision-maker(s) found`
-          : "Research finished — no verified contact details found on the web");
-      } else if (status === "failed") {
+        // Only show this toast when enrichment was triggered standalone (not as
+        // step 1 of the two-step pipeline — in that case the extract toast covers it).
+        if (lead?.verifiedExtractStatus !== "extracting") {
+          toast.success(total > 0
+            ? `Contact research done — ${e!.emails.length} email(s), ${e!.phones.length} phone(s), ${e!.management.length} decision-maker(s) found`
+            : "Research finished — no verified contact details found on the web");
+        }
+      } else if (status === "failed" && lead?.verifiedExtractStatus !== "extracting") {
         toast.error("Contact research failed — please try again in a moment");
       }
       invalidateAll();
@@ -538,13 +542,13 @@ export default function LeadDetailPage() {
       if (status === "done") {
         const v = parseVerifiedExtract(lead?.verifiedExtract);
         toast.success(v
-          ? `Verified info extracted — ${v.stats.people} decision-maker(s), ${v.stats.verifiedEmails} email(s) on a mail-accepting domain, ${v.stats.verifiedPhones} valid phone(s)`
+          ? `Pipeline complete — ${v.stats.people} decision-maker(s), ${v.stats.verifiedEmails} email(s) on a mail-accepting domain, ${v.stats.verifiedPhones} valid phone(s)`
           : "Verified extraction finished");
       } else if (status === "failed") {
         const errDetail = parseVerifiedExtractError(lead?.verifiedExtract);
         toast.error(errDetail
           ? `Extraction failed: ${errDetail.slice(0, 100)}${errDetail.length > 100 ? "…" : ""}`
-          : "Verified extraction failed — try again, or run Find Contact Info first.");
+          : "Verified extraction failed — please try again.");
       }
       invalidateAll();
     }
@@ -583,7 +587,14 @@ export default function LeadDetailPage() {
   const enrichment = parseEnrichment(lead.contactEnrichment);
   const enriching = enrichMutation.isPending || lead.enrichmentStatus === "enriching";
   const verified = parseVerifiedExtract(lead.verifiedExtract);
-  const extracting = extractMutation.isPending || lead.verifiedExtractStatus === "extracting";
+  // During the two-step pipeline, enrichmentStatus is "enriching" first, then
+  // verifiedExtractStatus becomes "extracting".  Show the Extract button as busy
+  // for the entire duration so the user sees one coherent in-progress state.
+  const extracting =
+    extractMutation.isPending ||
+    lead.verifiedExtractStatus === "extracting" ||
+    // Enrichment is running as step 1 of the pipeline (not a standalone Find Contact Info run)
+    (lead.enrichmentStatus === "enriching" && lead.verifiedExtractStatus !== "none" && lead.verifiedExtractStatus !== "done");
   const extractError = parseVerifiedExtractError(lead.verifiedExtract);
 
   return (
@@ -704,7 +715,9 @@ export default function LeadDetailPage() {
                   <>
                     <Dot state="warn" pulse className="mt-1" />
                     <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
-                      Searching the web for emails, phone numbers and decision-makers. This can take up to a minute; results appear here on their own.
+                      {extracting
+                        ? "Step 1 of 2 — searching the web for emails, phone numbers and decision-makers. Verification follows automatically."
+                        : "Searching the web for emails, phone numbers and decision-makers. This can take up to a minute; results appear here on their own."}
                     </p>
                   </>
                 )}
@@ -727,7 +740,9 @@ export default function LeadDetailPage() {
                       onClick={() => extractMutation.mutate({ leadId: lead.id })}
                     >
                       <ShieldCheck className="h-3 w-3 mr-1" />
-                      {extracting ? "Extracting…" : verified ? "Re-extract verified info" : "Extract verified info"}
+                      {extracting
+                        ? (lead.enrichmentStatus === "enriching" ? "Finding contacts…" : "Verifying contacts…")
+                        : verified ? "Re-extract verified info" : "Extract verified info"}
                     </Button>
                     {(enrichment.emails.length > 0 || enrichment.phones.length > 0 || enrichment.management.length > 0) && (
                       <button
@@ -777,7 +792,7 @@ export default function LeadDetailPage() {
                     <div className="flex items-start gap-2">
                       <Dot state="warn" pulse className="mt-1" />
                       <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
-                        Resolving founding versus current directors from registry records, and checking every email and phone. Up to a minute.
+                        Step 2 of 2 — resolving founding versus current directors from registry records, and checking every email and phone. Up to a minute.
                       </p>
                     </div>
                   )

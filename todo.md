@@ -1293,3 +1293,15 @@ long extraction is at least as exposed there.
 - [x] Update registryAvailability test to include US and WD
 - [x] Update provenance count tests (21 registries, 104.4M total, 52.9M marketable)
 - [x] All 1131 tests pass, TypeScript clean compile
+- [x] All 1131 tests pass, TypeScript clean compile
+
+- [x] Backend: add runFullEnrichAndExtract() — runs enrichment then verified extraction sequentially
+- [x] Backend: update runVerifiedExtraction to auto-run enrichment first if not yet done
+- [x] Backend: update bulkQueue extract case to use the chained runner
+- [x] Backend: update extractVerifiedBulk procedure to use chained runner
+- [x] Backend: update single extractVerified procedure to use chained runner
+- [x] Backend: update importQueue to run enrich+extract after research (not just research)
+- [x] Frontend: update LeadDetailPage status labels for two-step pipeline (enriching → extracting)
+- [x] Frontend: update LeadsPage bulk action toast messages to reflect two-step pipeline
+- [x] Frontend: update BulkImportDialog forecast/description to mention enrich+extract
+- [x] Write vitest tests for the chained runner

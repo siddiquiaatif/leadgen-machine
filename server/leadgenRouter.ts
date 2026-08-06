@@ -358,12 +358,67 @@ export async function runVerifiedExtraction(userId: number, leadId: number) {
   }
 }
 
-/** Fast-return wrapper for verified extraction (same async pattern as enrichment). */
+/**
+ * Two-step pipeline: Find Contact Info → Extract Verified Info, run sequentially.
+ *
+ * This is the canonical entry point for any caller that wants the full verified
+ * contact picture.  It is used by:
+ *   - single "Extract verified info" button (via startVerifiedExtraction)
+ *   - extractVerifiedBulk procedure
+ *   - bulkQueue "extract" case
+ *   - importQueue per-lead processing (after research & score)
+ *   - leads.create with autoExtract=true
+ *
+ * Behaviour:
+ *   1. If enrichment is already "done", skip it and go straight to extraction.
+ *   2. If enrichment has never run (or previously failed), run it first.
+ *   3. Always run verified extraction after step 1 completes (or is skipped).
+ *
+ * Errors in step 1 are recorded on the lead (enrichmentStatus="failed") but do
+ * NOT abort step 2 — verified extraction can still succeed using its own web
+ * search even without prior enrichment data.
+ */
+export async function runFullEnrichAndExtract(userId: number, leadId: number): Promise<void> {
+  const lead = await requireLead(leadId, userId);
+  // Step 1 — enrichment (skip if already done successfully)
+  if (lead.enrichmentStatus !== "done") {
+    try {
+      await runContactEnrichment(userId, leadId);
+    } catch {
+      // enrichmentStatus is already set to "failed" inside runContactEnrichment.
+      // Continue to step 2 regardless — verified extraction can still produce
+      // results from its own web search even without prior enrichment data.
+    }
+  }
+  // Step 2 — verified extraction (always run; picks up enrichment data if available)
+  await runVerifiedExtraction(userId, leadId);
+}
+
+/**
+ * Fast-return wrapper for the full two-step pipeline.
+ *
+ * Marks both status columns immediately so the UI can show progress, then runs
+ * the pipeline in the background. The HTTP request returns within ~1s.
+ *
+ * Status transitions:
+ *   - enrichmentStatus  → "enriching" (only if not already "done")
+ *   - verifiedExtractStatus → "extracting"
+ */
 export async function startVerifiedExtraction(userId: number, leadId: number) {
-  await requireLead(leadId, userId);
-  await db.updateLead(leadId, userId, { verifiedExtractStatus: "extracting", verifiedExtractStartedAt: new Date() });
-  void runVerifiedExtraction(userId, leadId).catch(() => {
-    /* verifiedExtractStatus is set to "failed" inside runVerifiedExtraction */
+  const lead = await requireLead(leadId, userId);
+  const updates: Record<string, unknown> = {
+    verifiedExtractStatus: "extracting",
+    verifiedExtractStartedAt: new Date(),
+  };
+  // Only mark enrichment as "enriching" if it hasn't been done yet — we don't
+  // want to clobber a successful enrichment result with a stale "enriching" status.
+  if (lead.enrichmentStatus !== "done") {
+    updates.enrichmentStatus = "enriching";
+    updates.enrichmentStartedAt = new Date();
+  }
+  await db.updateLead(leadId, userId, updates);
+  void runFullEnrichAndExtract(userId, leadId).catch(() => {
+    // Individual step failures are recorded inside each runner.
   });
   return { started: true as const, leadId };
 }

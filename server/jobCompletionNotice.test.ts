@@ -68,7 +68,7 @@ vi.mock("./db", async importOriginal => ({
 // silently finished as "failed" while the ping-count assertions still passed.
 vi.mock("./leadgenRouter", async importOriginal => ({
   ...(await importOriginal<typeof import("./leadgenRouter")>()),
-  runVerifiedExtraction: vi.fn(async () => ({ ok: true })),
+  runFullEnrichAndExtract: vi.fn(async () => ({ ok: true })),
   runResearchAndScore: vi.fn(async () => ({ ok: true })),
   runContactEnrichment: vi.fn(async () => ({ ok: true })),
   startSequenceForLead: vi.fn(async () => ({ ok: true })),

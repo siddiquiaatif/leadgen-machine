@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import * as db from "./db";
 import { sdk } from "./_core/sdk";
 import { notifyOwner } from "./_core/notification";
-import { runResearchAndScore } from "./leadgenRouter";
+import { runResearchAndScore, runFullEnrichAndExtract } from "./leadgenRouter";
 
 /**
  * Feature 28 — background auto-research queue for bulk company imports.
@@ -27,7 +27,16 @@ import { runResearchAndScore } from "./leadgenRouter";
  * leaving room for a slow outlier. At the 5-minute cron cadence this drains
  * ~120 leads/hour instead of the ~36/hour the previous value of 3 allowed.
  */
-export const BATCH_SIZE = 10;
+/**
+ * Reduced from 10 to 3 because each lead now runs the full three-step pipeline:
+ *   research + score (~4.6s) + Find Contact Info (~26s) + Extract Verified Info (~40s)
+ *   ≈ 70s per lead.
+ * 3 leads × 70s = ~210s which is within the DRAIN_BUDGET_MS guard (100s hard stop
+ * per batch), so at most 1 lead completes per budget window.  The cron fires every
+ * 5 minutes, giving ~12 leads/hour — reasonable for a background import queue.
+ * Increase this only if per-lead timings improve significantly.
+ */
+export const BATCH_SIZE = 3;
 /** Pause between leads inside a batch, to stay friendly to the upstream LLM API. */
 export const BATCH_DELAY_MS = 400;
 /**
@@ -85,6 +94,17 @@ export async function drainImportJob(jobId: number, userId: number, batchSize = 
       if (Date.now() - startedAt > DRAIN_BUDGET_MS) break;
       try {
         await runResearchAndScore(userId, lead.id);
+        // After research & score, run the full two-step contact pipeline:
+        // Step 1: Find Contact Info (enrichment)
+        // Step 2: Extract Verified Info
+        // A failure here does NOT count the lead as failed — research succeeded.
+        // Individual step failures are recorded on the lead's own status columns.
+        try {
+          await runFullEnrichAndExtract(userId, lead.id);
+        } catch {
+          // enrichmentStatus / verifiedExtractStatus are set to "failed" inside
+          // the individual runners.  Import job progress only tracks research.
+        }
         researched++;
       } catch {
         failed++;

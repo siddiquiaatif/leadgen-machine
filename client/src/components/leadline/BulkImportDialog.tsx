@@ -183,7 +183,7 @@ export function BulkImportDialog({
           <div className="space-y-4 py-2">
             <div className="flex items-center justify-between">
               <span className="text-[10px] uppercase tracking-[0.18em]" style={{ color: "var(--text-3)" }}>
-                {finished ? "Research complete" : "Researching companies"}
+                {finished ? "Pipeline complete" : "Processing companies"}
               </span>
               <span className="text-sm tabular-nums font-extrabold" style={{ color: "var(--accent-t)" }}>
                 {progressPct}%
@@ -221,8 +221,8 @@ export function BulkImportDialog({
             </div>
             <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
               {finished
-                ? "All imported companies have been researched and scored. You can close this dialog."
-                : "Research runs in small batches in the background. You can close this dialog — it continues on the server and picks up where it left off."}
+                ? "All imported companies have been processed (research, contacts, verification). You can close this dialog."
+                : "The full pipeline (research → find contacts → verify) runs in small batches in the background. You can close this dialog — it continues on the server and picks up where it left off."}
             </p>
             <DialogFooter>
               <Button
@@ -343,7 +343,7 @@ export function BulkImportDialog({
                       Auto-research after import
                     </Label>
                     <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-                      Researches and scores each company in the background.
+                      Researches, scores, finds contacts, and verifies each company in the background.
                     </p>
                   </div>
                   <Switch id="auto-research" checked={autoResearch} onCheckedChange={setAutoResearch} />
@@ -366,14 +366,14 @@ export function BulkImportDialog({
                         </p>
                         {f.research && (
                           <p style={{ color: "var(--text-2)" }}>
-                            Company basics (industry, location, size) —{" "}
+                            Step 1 — Company basics (industry, location, size) —{" "}
                             <span className="tabular-nums" style={{ color: "var(--text)" }}>
                               {formatDuration(f.research.openS)}
                             </span>
                           </p>
                         )}
                         <p style={{ color: "var(--text-2)" }}>
-                          Verified contacts (decision-makers, checked email &amp; phone) —{" "}
+                          Step 2 — Find contact info (emails, phones, decision-makers) —{" "}
                           <span className="tabular-nums" style={{ color: "var(--text)" }}>
                             {formatDuration(f.extract.openS)}
                           </span>

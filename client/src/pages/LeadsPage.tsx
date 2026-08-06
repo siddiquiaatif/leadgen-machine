@@ -182,7 +182,7 @@ export default function LeadsPage() {
       utils.leadgen.leads.list.invalidate();
       toast.success(
         r.extracting
-          ? "Lead added — extracting verified details now, the row fills in as they land"
+          ? "Lead added — finding contacts then verifying; the row fills in as they land"
           : "Lead added, but verified extraction could not be started. Use RE-EXTRACT on the row to retry.",
       );
       setAddOpen(false);
@@ -258,7 +258,7 @@ export default function LeadsPage() {
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
       utils.leadgen.leads.get.invalidate();
-      toast.success(`Verified extraction started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — the table fills in as each one finishes`);
+      toast.success(`Contact pipeline started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — finding contacts then verifying; table fills in as each finishes`);
       setSelectedIds(new Set());
     },
     onError: e => { utils.leadgen.leads.list.invalidate(); utils.leadgen.leads.get.invalidate(); toast.error(e.message); },

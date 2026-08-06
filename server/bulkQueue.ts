@@ -5,7 +5,7 @@ import { notifyOwner } from "./_core/notification";
 import {
   runResearchAndScore,
   runContactEnrichment,
-  runVerifiedExtraction,
+  runFullEnrichAndExtract,
   startSequenceForLead,
 } from "./leadgenRouter";
 import { sweepStaleJobs, type SweepResult } from "./staleJobs";
@@ -223,7 +223,10 @@ async function processLead(kind: BulkKind, userId: number, leadId: number): Prom
       // Already extracted recently — skip rather than re-pay the full cost.
       // Reported as "skipped", never as "done", so the counts stay honest.
       if (isFreshExtract(lead)) return "skipped";
-      await runVerifiedExtraction(userId, leadId);
+      // Run the full two-step pipeline: Find Contact Info first (if not already
+      // done), then Extract Verified Info.  This matches the single-lead button
+      // behaviour so bulk and single paths are always identical.
+      await runFullEnrichAndExtract(userId, leadId);
       return "done";
     case "sequence":
       if (await db.hasSequence(userId, leadId)) return "skipped";
