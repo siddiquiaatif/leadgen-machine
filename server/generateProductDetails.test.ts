@@ -49,13 +49,20 @@ const FIELDS = JSON.stringify({
 });
 
 function searchBody(urls: string[]) {
+  // Jina Reader returns markdown text, not JSON
+  const markdown = urls
+    .map(u => `## [Title ${u}](${u})\nSnippet for ${u}. This is a longer snippet to ensure the content length exceeds the 100-character minimum threshold required by jinaFetch.`)
+    .join("\n\n");
   return {
     ok: true,
     status: 200,
-    json: async () => ({
-      results: urls.map(u => ({ title: `Title ${u}`, url: u, content: `Snippet for ${u}` })),
-    }),
+    text: async () => markdown,
+    json: async () => ({ results: urls.map(u => ({ title: `Title ${u}`, url: u, content: `Snippet for ${u}` })) }),
   } as unknown as Response;
+}
+/** Check if a URL is a Jina Reader request */
+function isJinaUrl(url: string): boolean {
+  return url.includes("r.jina.ai") || url.includes("bing.com") || url.includes("wikipedia.org") || url.includes("datanyze.com") || url.includes("tracxn.com") || url.includes("linkedin.com") || url.includes("crunchbase.com");
 }
 
 /**
@@ -89,7 +96,7 @@ function stubFetch(handler: (url: string, init?: RequestInit) => Promise<Respons
 /** Happy path: search returns results, Groq answers. */
 function happyPath(chatContent = FIELDS) {
   return stubFetch(async url => {
-    if (url.includes("/search/search")) return searchBody(["https://rydload.com", "https://play.google.com/rydload"]);
+    if (isJinaUrl(url)) return searchBody(["https://rydload.com", "https://play.google.com/rydload"]);
     if (url.includes("groq.com")) return groqBody(chatContent);
     if (url.includes("openrouter.ai")) return openRouterBody(chatContent);
     // Fallback for any other URL
@@ -118,8 +125,10 @@ describe("generateProductDetails on the Groq stack", () => {
     expect(result.icpGeography).toContain("India");
     expect(result.foundOnWeb).toBe(true);
 
-    const searchCalls = calls.filter(c => c.url.includes("/search/search"));
-    expect(searchCalls).toHaveLength(productResearchQueries("RydLoad").length);
+    const searchCalls = calls.filter(c => isJinaUrl(c.url));
+    // Jina uses 2 strategies: searchViaJina (up to 3 queries) + groundCompanyViaJina (multiple URLs)
+    // so total calls > productResearchQueries count
+    expect(searchCalls.length).toBeGreaterThan(0);
     // Groq or OpenRouter should have been called
     const aiCalls = calls.filter(c => c.url.includes("groq.com") || c.url.includes("openrouter.ai"));
     expect(aiCalls.length).toBeGreaterThan(0);
@@ -140,7 +149,7 @@ describe("generateProductDetails on the Groq stack", () => {
 
   it("surfaces a clear error when all AI providers are unavailable", async () => {
     stubFetch(async url => {
-      if (url.includes("/search/search")) return searchBody(["https://rydload.com"]);
+      if (isJinaUrl(url)) return searchBody(["https://rydload.com"]);
       // All AI endpoints fail
       throw new Error("fetch failed: ECONNREFUSED");
     });
@@ -149,8 +158,8 @@ describe("generateProductDetails on the Groq stack", () => {
 
   it("still generates when search yields nothing, marking foundOnWeb=false", async () => {
     stubFetch(async url => {
-      if (url.includes("/search/search"))
-        return { ok: true, status: 200, json: async () => ({ results: [] }) } as unknown as Response;
+      if (isJinaUrl(url))
+        return { ok: true, status: 200, text: async () => "" } as unknown as Response;
       return groqBody(FIELDS);
     });
     const result = await generateProductDetails("TotallyUnknownThing");
@@ -159,12 +168,15 @@ describe("generateProductDetails on the Groq stack", () => {
     expect(result.description.length).toBeGreaterThan(0);
   });
 
-  it("tolerates one failing query as long as another succeeds", async () => {
+  it("tolerates one failing Jina fetch as long as another succeeds", async () => {
+    // Jina gracefully absorbs individual fetch errors (jinaFetch catches all throws).
+    // As long as at least one Jina call returns results, foundOnWeb is true.
     let searchHits = 0;
     stubFetch(async url => {
-      if (url.includes("/search/search")) {
+      if (isJinaUrl(url)) {
         searchHits++;
-        if (searchHits === 1) throw new Error("socket hang up");
+        // First Jina call fails, subsequent ones succeed
+        if (searchHits === 1) return { ok: false, status: 503, text: async () => "" } as unknown as Response;
         return searchBody([`https://example.com/${searchHits}`]);
       }
       return groqBody(FIELDS);
@@ -270,7 +282,7 @@ describe("provider selection", () => {
     const result = await generateProductDetails("RydLoad");
     expect(result.description).toContain("logistics platform");
 
-    expect(calls.some(c => c.url.includes("/search/search"))).toBe(true);
+    expect(calls.some(c => isJinaUrl(c.url))).toBe(true);
     expect(mockInvokeLLM).toHaveBeenCalledTimes(1);
 
     const sent = mockInvokeLLM.mock.calls[0][0] as {

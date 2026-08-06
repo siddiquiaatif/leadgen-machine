@@ -238,7 +238,7 @@ function leadIdentity(lead: Lead): string {
 /**
  * Deep web-grounded contact enrichment for a lead's company.
  *
- * Runs on the user's self-hosted stack: SearXNG supplies the evidence, the local
+ * Runs on the user's self-hosted stack: Jina Reader supplies the evidence, the local
  * model extracts structure from it, and the existing validators drop anything
  * masked or partial. Those validators matter more here than they did on the
  * built-in path — a smaller model is more willing to "helpfully" complete a
@@ -258,7 +258,7 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
       ENRICHMENT_SNIPPET_LIMIT,
     );
   } catch {
-    // Both SearXNG and hosted search are exhausted or unreachable.
+    // Jina Reader search is unavailable.
     // Degrade gracefully — return an empty record so the lead stays in a
     // usable state rather than showing a red "failed" banner.
     return sanitizeEnrichment(

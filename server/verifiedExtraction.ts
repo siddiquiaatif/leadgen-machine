@@ -489,7 +489,7 @@ const MAX_EVIDENCE_CHARS = 12_000;
  * findings are used as input context so nothing already discovered is lost.
  *
  * Now entirely on the self-hosted stack. The AI portion shrank from three
- * built-in calls (two web-search research passes plus a distill) to one SearXNG
+ * built-in calls (two web-search research passes plus a distill) to one Jina Reader
  * query set and one local extraction call. Everything after the model — domain
  * normalisation, live email/phone verification, dedupe, merge with prior
  * enrichment, and the confirmed-first prioritisation — is unchanged, because
@@ -534,7 +534,7 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
       VERIFIED_PAGE_LIMIT,
     );
   } catch {
-    // Both SearXNG and hosted search are exhausted or unreachable.
+    // Jina Reader search is unavailable.
     // Fall through with null grounding — if prior enrichment data exists we can
     // still run the distillation pass; otherwise we return an empty result.
     grounding = null;

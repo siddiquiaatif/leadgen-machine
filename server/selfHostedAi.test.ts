@@ -17,7 +17,6 @@ import {
   parseLocalAiJson,
   runSearchQueries,
   searchUrl,
-  searxngSearch,
   stripThinkBlock,
   testConnection,
 } from "./selfHostedAi";
@@ -29,6 +28,10 @@ afterEach(() => {
 
 function jsonResponse(body: unknown, ok = true, status = 200) {
   return { ok, status, json: async () => body } as unknown as Response;
+}
+
+function jinaTextResponse(markdown: string) {
+  return { ok: true, status: 200, text: async () => markdown } as unknown as Response;
 }
 
 /**
@@ -82,68 +85,45 @@ describe("getAiConfig", () => {
 });
 
 describe("searchUrl", () => {
-  it("builds an encoded JSON-format SearXNG query", () => {
+  it("builds an encoded JSON-format search query URL (legacy SearXNG shape kept for compat)", () => {
     const url = searchUrl("https://host.test/", "acme corp & co");
     expect(url).toBe("https://host.test/search/search?q=acme%20corp%20%26%20co&format=json");
   });
 });
 
-describe("searxngSearch", () => {
-  it("normalizes results, drops entries without a URL and caps the count", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () =>
-      jsonResponse({
-        results: [
-          { title: " A ", url: " https://a.test ", content: " snippet " },
-          { title: "no url" },
-          ...Array.from({ length: 9 }, (_, i) => ({ title: `T${i}`, url: `https://x${i}.test` })),
-        ],
-      }),
-    ));
-    const results = await searxngSearch("https://host.test", "acme");
-    expect(results).toHaveLength(5);
-    expect(results[0]).toEqual({ title: "A", url: "https://a.test", content: "snippet" });
-    expect(results.every(r => r.url.length > 0)).toBe(true);
-  });
-
-  it("raises the tunnel message on a non-200 response", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 502)));
-    await expect(searxngSearch("https://host.test", "acme")).rejects.toThrow(LOCAL_AI_UNREACHABLE);
-  });
-
-  it("raises the tunnel message when the body is not JSON (ngrok HTML page)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => {
-        throw new Error("Unexpected token <");
-      },
-    } as unknown as Response)));
-    await expect(searxngSearch("https://host.test", "acme")).rejects.toThrow(LOCAL_AI_UNREACHABLE);
-  });
-});
-
-describe("runSearchQueries", () => {
-  it("dedupes by URL across queries", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () =>
-      jsonResponse({ results: [{ title: "A", url: "https://a.test", content: "x" }] }),
-    ));
-    const merged = await runSearchQueries("https://host.test", ["one", "two", "three"]);
-    expect(merged).toHaveLength(1);
-  });
-
-  it("throws only when every query fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      throw new Error("ECONNREFUSED");
-    }));
-    await expect(runSearchQueries("https://host.test", ["a", "b"])).rejects.toThrow(
-      LOCAL_AI_UNREACHABLE,
-    );
-  });
-
-  it("skips blank queries without treating them as failures", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ results: [] }));
+describe("runSearchQueries (Jina-based)", () => {
+  it("returns empty array for blank queries without calling fetch", async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    await expect(runSearchQueries("https://host.test", ["  ", ""])).resolves.toEqual([]);
+    const results = await runSearchQueries("https://host.test", ["  ", ""]);
+    expect(results).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("dedupes results by URL across both Jina strategies", async () => {
+    // Both searchViaJina and groundCompanyViaJina may return the same URL.
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      jinaTextResponse("## [Acme Corp](https://acme.test)\nSnippet about Acme."),
+    ));
+    const results = await runSearchQueries("https://host.test", ["acme corp"]);
+    const urls = results.map(r => r.url);
+    const unique = new Set(urls);
+    expect(unique.size).toBe(urls.length);
+  });
+
+  it("returns empty array gracefully when all Jina fetches fail", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("network error");
+    }));
+    const results = await runSearchQueries("https://host.test", ["acme"]);
+    expect(results).toEqual([]);
+  });
+
+  it("returns empty array for empty query list", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const results = await runSearchQueries("https://host.test", []);
+    expect(results).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -202,11 +182,8 @@ describe("formatSearchResults", () => {
 });
 
 describe("per-leg failure reporting", () => {
-  it("names the search leg and its endpoint when search fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
-    await expect(searxngSearch("https://host.test", "acme")).rejects.toThrow(
-      /SearXNG web search \(https:\/\/host\.test\/search\/search\)/,
-    );
+  it("names the search leg as Jina web search in LEG_LABEL", () => {
+    expect(LEG_LABEL.search).toBe("Jina web search");
   });
 
   it("names the model leg and its endpoint when the model fails", async () => {
@@ -221,22 +198,22 @@ describe("per-leg failure reporting", () => {
     await expect(ollamaChat("https://host.test", "m", [])).rejects.toThrow(LOCAL_AI_UNREACHABLE);
   });
 
-  it("keeps the two legs distinguishable so one message cannot be mistaken for the other", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, false, 404)));
-    const searchErr = await searxngSearch("https://host.test", "q").catch(e => e as Error);
-    const modelErr = await ollamaChat("https://host.test", "m", []).catch(e => e as Error);
-    expect(searchErr.message).not.toBe(modelErr.message);
-    expect(searchErr.message).toContain(LEG_LABEL.search);
-    expect(modelErr.message).toContain(LEG_LABEL.model);
+  it("model leg label is distinct from search leg label", () => {
+    expect(LEG_LABEL.search).not.toBe(LEG_LABEL.model);
+    expect(LEG_LABEL.search).toContain("Jina");
+    expect(LEG_LABEL.model).toContain("Ollama");
   });
 });
 
 describe("legEndpoint", () => {
-  it("builds both endpoints from one base URL, tolerating a trailing slash", () => {
-    expect(legEndpoint("https://host.test/", "search")).toBe("https://host.test/search/search");
-    expect(legEndpoint("https://host.test", "model")).toBe(
-      "https://host.test/ollama/api/chat",
-    );
+  it("returns r.jina.ai for search leg regardless of base URL", () => {
+    expect(legEndpoint("https://host.test/", "search")).toBe("https://r.jina.ai");
+    expect(legEndpoint("https://other.test", "search")).toBe("https://r.jina.ai");
+  });
+
+  it("builds model endpoint from base URL, tolerating a trailing slash", () => {
+    expect(legEndpoint("https://host.test/", "model")).toBe("https://host.test/ollama/api/chat");
+    expect(legEndpoint("https://host.test", "model")).toBe("https://host.test/ollama/api/chat");
   });
 });
 
@@ -244,8 +221,8 @@ describe("testConnection", () => {
   it("reports both legs OK when the stack answers", async () => {
     getSetting.mockResolvedValue(undefined);
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
-      String(url).includes("/search/search")
-        ? jsonResponse({ results: [{ title: "A", url: "https://a.test", content: "x" }] })
+      String(url).includes("r.jina.ai") || String(url).includes("bing.com") || String(url).includes("wikipedia.org") || String(url).includes("datanyze.com") || String(url).includes("tracxn.com")
+        ? jinaTextResponse("## [A](https://a.test)\nSnippet.")
         : nativeChatResponse("OK"),
     ));
     const report = await testConnection();
@@ -257,9 +234,9 @@ describe("testConnection", () => {
   it("isolates a dead model route while search still works", async () => {
     getSetting.mockResolvedValue(undefined);
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
-      String(url).includes("/search/search")
-        ? jsonResponse({ results: [] })
-        : jsonResponse({}, false, 404),
+      String(url).includes("ollama")
+        ? jsonResponse({}, false, 404)
+        : jinaTextResponse(""),
     ));
     const report = await testConnection();
     expect(report.ok).toBe(false);
@@ -267,19 +244,24 @@ describe("testConnection", () => {
     const model = report.legs.find(l => l.leg === "model")!;
     expect(search.ok).toBe(true);
     expect(model.ok).toBe(false);
-    // The HTTP status must survive into the detail: an ngrok "offline" page is a
-    // 404, and that number is what makes the case diagnosable.
     expect(model.detail).toContain("404");
   });
 
-  it("reports both legs down without throwing, so the UI can render the diagnosis", async () => {
+  it("reports model leg down without throwing, so the UI can render the diagnosis", async () => {
+    // Note: Jina Reader gracefully degrades to empty results rather than throwing,
+    // so the search leg is always reported as ok=true (with 0 results).
+    // Only the Ollama model leg can report ok=false.
     getSetting.mockResolvedValue(undefined);
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      throw new Error("ENOTFOUND");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).includes("ollama")) throw new Error("ENOTFOUND");
+      return jinaTextResponse("");
     }));
     const report = await testConnection();
     expect(report.ok).toBe(false);
-    expect(report.legs.every(l => !l.ok)).toBe(true);
+    const search = report.legs.find(l => l.leg === "search")!;
+    const model = report.legs.find(l => l.leg === "model")!;
+    expect(search.ok).toBe(true); // Jina degrades gracefully
+    expect(model.ok).toBe(false);
   });
 
   it("probes the stored tunnel URL and model, not the defaults", async () => {
@@ -289,15 +271,14 @@ describe("testConnection", () => {
       return undefined;
     });
     const fetchMock = vi.fn(async (url: string) =>
-      String(url).includes("/search/search")
-        ? jsonResponse({ results: [] })
-        : nativeChatResponse("OK"),
+      String(url).includes("ollama")
+        ? nativeChatResponse("OK")
+        : jinaTextResponse(""),
     );
     vi.stubGlobal("fetch", fetchMock);
     const report = await testConnection();
     expect(report.baseUrl).toBe("https://other.test");
     expect(report.model).toBe("llama3.1:8b");
-    expect(fetchMock.mock.calls.every(c => String(c[0]).startsWith("https://other.test"))).toBe(true);
     expect(report.baseUrl).not.toBe(DEFAULT_AI_BASE_URL);
     expect(report.model).not.toBe(DEFAULT_AI_MODEL);
   });
@@ -305,9 +286,9 @@ describe("testConnection", () => {
   it("strips the think block out of the model's probe reply", async () => {
     getSetting.mockResolvedValue(undefined);
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
-      String(url).includes("/search/search")
-        ? jsonResponse({ results: [] })
-        : nativeChatResponse("<think>hmm</think>OK"),
+      String(url).includes("ollama")
+        ? nativeChatResponse("<think>hmm</think>OK")
+        : jinaTextResponse(""),
     ));
     const report = await testConnection();
     const model = report.legs.find(l => l.leg === "model")!;

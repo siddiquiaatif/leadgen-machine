@@ -112,16 +112,16 @@ const PRODUCT_FIELDS_SCHEMA = {
 };
 
 /**
- * Generates product description + ICP fields, grounded in SearXNG results.
+ * Generates product description + ICP fields, grounded in Jina Reader results.
  *
- * Grounding is always the user's own SearXNG; only the extraction call honours the
+ * Grounding uses Jina Reader; only the extraction call honours the
  * provider preference, via `providerJsonCall`. That keeps one rule for every
  * feature: whichever provider Settings selects is the one that runs, and a local
  * failure NEVER escalates to metered inference — only built-in quota exhaustion
  * moves the other way.
  */
 export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
-  // Step 1: grounding. SearXNG returns link + snippet only; there is no scraper,
+  // Step 1: grounding. Jina Reader returns link + snippet only; there is no scraper,
   // so the snippets plus the user's own hints are the whole evidence base.
   // Only the best 6 go to the model (own-domain hits first). Three queries could
   // yield 15 snippets, and on a ~7 tok/s box every extra snippet is paid for
@@ -179,7 +179,7 @@ ${snippets || "(no search results were found for this product)"}`,
  * The built-in version asked the model to recall real companies from its own
  * world knowledge. That was defensible for a large frontier model; it is not for
  * a local 8B one, which will produce fluent, plausible, non-existent companies.
- * So discovery is now grounded: SearXNG finds candidate businesses and the model
+ * So discovery is now grounded: Jina Reader finds candidate businesses and the model
  * is restricted to naming ones that appear in the results.
  */
 export function discoveryQueries(product: Product, query: string): string[] {
@@ -253,7 +253,7 @@ ${grounding.snippets}`,
             industry: asString(l.industry, 200),
             companySize: asString(l.companySize, 150),
             location: asString(l.location, 200),
-            sourceDetail: asString(l.sourceDetail ?? l.source, 300) || "self-hosted web search",
+            sourceDetail: asString(l.sourceDetail ?? l.source, 300) || "Jina web search",
           };
         })
         .filter((x): x is DiscoveredLead => !!x);

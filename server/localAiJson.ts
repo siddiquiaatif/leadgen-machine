@@ -1,6 +1,6 @@
 /**
  * Shared plumbing for running the app's structured AI features on the user's
- * self-hosted stack (SearXNG + Ollama) instead of the metered built-in LLM.
+ * self-hosted stack (Jina Reader + Ollama) instead of the metered built-in LLM.
  *
  * The built-in path had two affordances this module has to replace, because the
  * local stack offers neither:
@@ -14,7 +14,7 @@
  *
  * 2. `tools: [{ type: "web_search" }]` let the model search the web itself. There
  *    is no tool support, so grounding becomes explicit: run the queries against
- *    SearXNG first, then hand the snippets over as text. This is a real change in
+ *    Jina Reader first, then hand the snippets over as text. This is a real change in
  *    character, not just transport — the model can no longer choose follow-up
  *    queries based on what it read, so the query sets below have to be broad
  *    enough up front.
@@ -141,7 +141,7 @@ export interface GroundingResult {
 }
 
 /**
- * Runs a query set through SearXNG and prepares the grounding block.
+ * Runs a query set through Jina Reader and prepares the grounding block.
  *
  * `limit` is exposed because the right cap is feature-specific: six snippets is
  * plenty for six short product fields, but contact discovery legitimately needs
@@ -229,7 +229,7 @@ export function citeSources(
 ): string {
   if (chosen.length === 0) return "";
   const extra = all.length > chosen.length ? ` (top ${chosen.length} of ${all.length})` : "";
-  const engineLabel = engine === "hosted" ? "hosted web search" : "self-hosted search";
+  const engineLabel = engine === "jina" ? "Jina web search" : engine === "hosted" ? "hosted web search" : "web search";
   return `Grounded in ${chosen.length} web result${chosen.length === 1 ? "" : "s"} via ${engineLabel}${extra}:\n${chosen
     .map(r => `- ${r.title || r.url} (${r.url})`)
     .join("\n")}`;

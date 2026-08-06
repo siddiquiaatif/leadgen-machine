@@ -81,13 +81,20 @@ function chatBody(content: string) {
 }
 
 function searchBody(urls: string[]) {
+  // Jina Reader returns markdown text, not JSON
+  const markdown = urls
+    .map(u => `## [Title ${u}](${u})\nSnippet for ${u}. This is a longer snippet to ensure the content length exceeds the 100-character minimum threshold required by jinaFetch.`)
+    .join("\n\n");
   return {
     ok: true,
     status: 200,
-    json: async () => ({
-      results: urls.map(u => ({ title: `Title ${u}`, url: u, content: `Snippet for ${u}` })),
-    }),
+    text: async () => markdown,
+    json: async () => ({ results: urls.map(u => ({ title: `Title ${u}`, url: u, content: `Snippet for ${u}` })) }),
   } as unknown as Response;
+}
+/** Check if a URL is a Jina Reader request */
+function isJinaUrl(url: string): boolean {
+  return url.includes("r.jina.ai") || url.includes("bing.com") || url.includes("wikipedia.org") || url.includes("datanyze.com") || url.includes("tracxn.com") || url.includes("linkedin.com") || url.includes("crunchbase.com");
 }
 
 /** Serves search normally and returns each chat reply in turn (Groq format by default). */
@@ -98,7 +105,7 @@ function stubChatSequence(
 ) {
   let chatCount = 0;
   const calls = stubFetch(async url => {
-    if (url.includes("/search/search")) return searchBody(searchUrls);
+    if (isJinaUrl(url)) return searchBody(searchUrls);
     const reply = replies[Math.min(chatCount, replies.length - 1)];
     chatCount++;
     return bodyBuilder(reply);
@@ -453,8 +460,8 @@ describe("discoverLeads is grounded, not recalled from model memory", () => {
   it("returns an empty list when search finds nothing, instead of inventing companies", async () => {
     let chatCalls = 0;
     stubFetch(async url => {
-      if (url.includes("/search/search")) {
-        return { ok: true, status: 200, json: async () => ({ results: [] }) } as unknown as Response;
+      if (isJinaUrl(url)) {
+        return { ok: true, status: 200, text: async () => "" } as unknown as Response;
       }
       chatCalls++;
       return chatBody(`{"leads":[{"companyName":"Totally Made Up Logistics Pvt Ltd"}]}`);

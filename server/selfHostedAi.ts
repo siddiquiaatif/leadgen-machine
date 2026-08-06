@@ -1,5 +1,5 @@
 /**
- * Client for the user's self-hosted AI stack: SearXNG for web search and Ollama
+ * Client for the user's self-hosted AI stack: Jina Reader for web search and Ollama
  * for generation, both reached through one ngrok tunnel.
  *
  * Why this exists as its own module rather than another rung in the provider
@@ -40,7 +40,7 @@
  */
 
 import { getSetting } from "./db";
-import { hostedSearch, isHostedSearchConfigured } from "./hostedSearch";
+import { searchViaJina, groundCompanyViaJina } from "./hostedSearch";
 
 /**
  * Fallback used only when nothing is stored in app_settings. The user's ngrok
@@ -88,21 +88,21 @@ export const LOCAL_AI_TIMEOUT =
 export type AiLeg = "search" | "model";
 
 export const LEG_LABEL: Record<AiLeg, string> = {
-  search: "SearXNG web search",
+  search: "Jina web search",
   model: "Ollama model",
 };
 
 /** Endpoint each leg actually talks to, so the user can curl the same URL. */
 export function legEndpoint(baseUrl: string, leg: AiLeg): string {
   const base = trimTrailingSlash(baseUrl);
-  return leg === "search" ? `${base}/search/search` : `${base}/ollama/api/chat`;
+  return leg === "search" ? "https://r.jina.ai" : `${base}/ollama/api/chat`;
 }
 
 export function legFailureMessage(leg: AiLeg, endpoint: string): string {
   return `${LOCAL_AI_UNREACHABLE} Failing leg: ${LEG_LABEL[leg]} (${endpoint}).`;
 }
 
-/** SearXNG is a local index hit; 20s is already generous. */
+/** Jina Reader is a free external service; 20s is already generous. */
 export const SEARCH_TIMEOUT_MS = 20_000;
 /**
  * Measured on the user's box: ~7.1 tok/s (200 eval tokens in 28.1s). With
@@ -160,7 +160,7 @@ export interface SearchResult {
  * search", which was a false statement the moment the hosted rung answered. A
  * provenance claim that cannot be wrong is worth more than one that reads nicely.
  */
-export type SearchEngine = "searxng" | "hosted";
+export type SearchEngine = "jina" | "hosted";
 
 /**
  * Mutable per-call record of which engine served the last query set.
@@ -170,7 +170,7 @@ export type SearchEngine = "searxng" | "hosted";
  * citation ask what happened. Written on every call, so a stale value cannot leak
  * into a later request.
  */
-let lastSearchEngine: SearchEngine = "searxng";
+let lastSearchEngine: SearchEngine = "jina";
 
 /** Engine that served the most recent `runSearchQueries` call. */
 export function getLastSearchEngine(): SearchEngine {
@@ -377,78 +377,43 @@ export async function runSearchQueries(baseUrl: string, queries: string[]): Prom
   const merged: SearchResult[] = [];
   const cleaned = queries.map(q => q.trim()).filter(Boolean);
 
-  // Reset per call so a previous hosted fallback cannot mislabel this one.
-  lastSearchEngine = "searxng";
+  // SearXNG has been removed. Jina Reader (r.jina.ai) is the sole search path.
+  // It is free, requires no API key, and works reliably from production servers.
+  // Two strategies run in parallel:
+  //   1. searchViaJina — wraps Bing search via Jina Reader, returns snippet-style results
+  //   2. groundCompanyViaJina — fetches curated company profile URLs (Wikipedia, etc.)
+  // Both are absorbed on failure so grounding degrades to empty rather than throwing.
+  lastSearchEngine = "jina";
+  if (cleaned.length === 0) return [];
 
-  // Run all queries concurrently — the sequential loop was the dominant cost:
-  // 6 queries × ~7 s each = ~43 s wall-clock, versus ~7 s when parallel.
-  // SearXNG is a hosted service so there is no local-GPU contention to worry about.
-  const settled = await Promise.allSettled(cleaned.map(q => searxngSearch(baseUrl, q)));
-  let failures = 0;
-  for (const outcome of settled) {
-    if (outcome.status === "rejected") { failures++; continue; }
-    for (const r of outcome.value) {
-      const key = r.url.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(r);
-    }
-  }
+  // Extract company name and website hints from the queries for direct URL grounding.
+  const companyHint = cleaned[0].split(/\s+/).slice(0, 3).join(" ");
+  const websiteRaw = cleaned.flatMap(q => q.split(/\s+/))
+    .find(t => /^(https?:\/\/)?[a-z0-9-]+\.[a-z]{2,}/i.test(t));
+  const websiteUrl = websiteRaw
+    ? (/^https?:\/\//i.test(websiteRaw) ? websiteRaw : `https://${websiteRaw}`)
+    : undefined;
 
-  // Total SearXNG failure only. A partial failure keeps whatever came back rather
-  // than spending hosted-search credit to top it up — the deciding question is
-  // "is there any grounding at all", and there is.
-  if (cleaned.length > 0 && failures === cleaned.length) {
-    const hosted = await runHostedSearchQueries(cleaned);
-    if (hosted.length > 0) {
-      lastSearchEngine = "hosted";
-      return hosted;
-    }
-    throw new LocalAiError(
-      "every SearXNG query failed",
-      undefined,
-      "search",
-      legEndpoint(baseUrl, "search"),
-    );
-  }
-  return merged;
-}
+  // Run both search strategies concurrently for maximum coverage.
+  const [searchResults, profileResults] = await Promise.all([
+    // Strategy 1: Bing search via Jina for each unique query (cap at 3)
+    Promise.allSettled(
+      Array.from(new Set(cleaned)).slice(0, 3).map(q => searchViaJina(q))
+    ).then(settled =>
+      settled.flatMap(s => s.status === "fulfilled" ? s.value : [])
+    ).catch(() => [] as SearchResult[]),
+    // Strategy 2: Direct company profile URL fetching via Jina
+    groundCompanyViaJina(companyHint, websiteUrl).catch(() => [] as SearchResult[]),
+  ]);
 
-/**
- * Runs the same query set through hosted search, absorbing every failure.
- *
- * Returns `[]` rather than throwing on purpose: the caller's contract is already
- * "throw `LocalAiError` naming the SearXNG leg when grounding is impossible", and
- * that error is the one the user can act on — it tells them their tunnel is down and
- * prints the URL to curl. Replacing it with a Tavily error would report the symptom
- * from the wrong layer. So this either improves the outcome or leaves it untouched.
- */
-async function runHostedSearchQueries(queries: string[]): Promise<SearchResult[]> {
-  if (!isHostedSearchConfigured()) return [];
-  console.warn(
-    `[search] every SearXNG query failed — falling back to hosted search for ${queries.length} quer${queries.length === 1 ? "y" : "ies"}`,
-  );
-
-  const seen = new Set<string>();
-  const merged: SearchResult[] = [];
-  // Mirror the SearXNG parallelism: hosted search is also a remote API.
-  const settled = await Promise.allSettled(queries.map(q => hostedSearch(q)));
-  for (let i = 0; i < settled.length; i++) {
-    const outcome = settled[i];
-    if (outcome.status === "rejected") {
-      console.warn(`[search] hosted search failed for "${queries[i]}": ${(outcome.reason as Error).message}`);
-      continue;
-    }
-    for (const r of outcome.value) {
-      const key = r.url.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(r);
-    }
+  // Merge and deduplicate by URL.
+  for (const r of [...searchResults, ...profileResults]) {
+    const key = r.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(r);
   }
-  if (merged.length > 0) {
-    console.warn(`[search] hosted search recovered ${merged.length} result(s)`);
-  }
+  console.log(`[search] Jina grounding: ${merged.length} result(s) for "${companyHint}"`);
   return merged;
 }
 
@@ -627,7 +592,7 @@ export function isPricingPage(result: SearchResult): boolean {
  * (relevance) order, capped at `limit` — with pricing pages demoted within each
  * group.
  *
- * Order within each group is preserved, so SearXNG's ranking still decides ties.
+ * Order within each group is preserved, so Jina Reader's ranking still decides ties.
  *
  * Pricing pages are demoted rather than dropped. They answer "what does it cost",
  * which no field asks, but they are still evidence that the product exists and is
@@ -946,7 +911,7 @@ export async function fetchTopPages(
 ): Promise<PageBody[]> {
   const ranked = [...results]
     .map((r, i) => ({ r, i, score: pageFetchPriority(r.url) }))
-    // Stable: equal-priority URLs keep SearXNG's relevance order.
+    // Stable: equal-priority URLs keep Jina Reader's relevance order.
     .sort((a, b) => a.score - b.score || a.i - b.i)
     .slice(0, Math.max(0, limit) * 2) // over-fetch candidates; some will fail
     .map(x => x.r);
@@ -992,7 +957,7 @@ export async function testConnection(): Promise<ConnectionReport> {
 
   const searchStart = Date.now();
   try {
-    const results = await searxngSearch(baseUrl, "ping");
+    const results = await searchViaJina("ping test");
     legs.push({
       leg: "search",
       label: LEG_LABEL.search,

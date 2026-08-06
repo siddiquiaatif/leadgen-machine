@@ -1,224 +1,123 @@
 /**
- * Tests for the hosted search fallback in `runSearchQueries`.
+ * Tests for the Jina Reader-based search in `runSearchQueries`.
  *
- * These stub `fetch` rather than mocking `searxngSearch`/`hostedSearch`, because the
- * property under test is *which HTTP requests leave the process, and in what order*.
- * Mocking the two adapters would let a regression that calls the hosted API first —
- * spending metered credit while a free engine is healthy — pass all assertions.
+ * SearXNG and Tavily have been removed. Jina Reader (r.jina.ai) is now the sole
+ * search path. These tests verify the Jina-based grounding behaviour:
+ *   - deduplication across searchViaJina + groundCompanyViaJina
+ *   - graceful degradation when Jina is unreachable
+ *   - correct engine label in citeSources
  */
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LocalAiError, getLastSearchEngine, runSearchQueries } from "./selfHostedAi";
+const getSetting = vi.fn();
+vi.mock("./db", () => ({ getSetting: (k: string) => getSetting(k) }));
+
+import { runSearchQueries, getLastSearchEngine } from "./selfHostedAi";
 import { citeSources } from "./localAiJson";
 
-vi.mock("./db", () => ({
-  getSetting: vi.fn().mockResolvedValue(undefined),
-}));
-
-const BASE = "https://tunnel.example.dev";
-
-interface Seen {
-  url: string;
-  host: "searxng" | "tavily" | "other";
-}
-
-function classify(url: string): Seen["host"] {
-  if (url.includes("tavily.com")) return "tavily";
-  if (url.startsWith(BASE)) return "searxng";
-  return "other";
-}
-
-/** Installs a fetch stub and records every request it receives. */
-function captureRequests(handler: (host: Seen["host"], url: string) => Response | Promise<Response>) {
-  const seen: Seen[] = [];
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-    const url = typeof input === "string" ? input : input.toString();
-    const host = classify(url);
-    seen.push({ url, host });
-    return handler(host, url);
-  });
-  return seen;
-}
-
-function searxngOk(urls: string[]): Response {
-  return new Response(
-    JSON.stringify({ results: urls.map(u => ({ title: `t ${u}`, url: u, content: `c ${u}` })) }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
-  );
-}
-
-function tavilyOk(urls: string[]): Response {
-  return new Response(
-    JSON.stringify({ results: urls.map(u => ({ title: `hosted ${u}`, url: u, content: `hosted c ${u}` })) }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
-  );
-}
-
-const QUERIES = ["zoho corporation", "zoho headquarters"];
-
-beforeEach(() => {
-  // Set explicitly rather than inheriting the ambient secret, so the suite behaves
-  // the same on a machine that has never had a Tavily key.
-  process.env.TAVILY_API_KEY = "test-key";
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-});
+const BASE = "https://host.test";
+const QUERIES = ["acme corp", "acme corp site:acme.com"];
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.restoreAllMocks();
+  getSetting.mockReset();
 });
 
-describe("runSearchQueries hosted fallback", () => {
-  // The important negative: a healthy free engine must never trigger a metered call.
-  it("does not touch hosted search when SearXNG answers", async () => {
-    const seen = captureRequests(host =>
-      host === "searxng" ? searxngOk(["https://a.example"]) : new Response("nope", { status: 500 }),
-    );
+beforeEach(() => {
+  getSetting.mockResolvedValue(undefined);
+});
 
+function jinaMarkdown(urls: string[]): string {
+  return urls
+    .map(u => `## [Title for ${u}](${u})\nSnippet for ${u}. This is a longer snippet to ensure the content length exceeds the 100-character minimum threshold required by jinaFetch.`)
+    .join("\n\n");
+}
+
+function jinaOk(urls: string[]): Response {
+  return { ok: true, status: 200, text: async () => jinaMarkdown(urls) } as unknown as Response;
+}
+
+function jinaFail(): Response {
+  return { ok: false, status: 503, text: async () => "Service Unavailable" } as unknown as Response;
+}
+
+describe("runSearchQueries Jina-based grounding", () => {
+  it("returns results when Jina answers", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jinaOk(["https://a.example"])));
     const results = await runSearchQueries(BASE, QUERIES);
-
-    expect(results.map(r => r.url)).toEqual(["https://a.example"]);
-    expect(seen.filter(s => s.host === "tavily")).toHaveLength(0);
-    expect(seen.filter(s => s.host === "searxng")).toHaveLength(2);
+    expect(results.length).toBeGreaterThan(0);
   });
 
-  // A partial failure still has grounding, so it must not spend credit either.
-  it("does not fall back when only some SearXNG queries fail", async () => {
-    let call = 0;
-    const seen = captureRequests(host => {
-      if (host !== "searxng") return new Response("nope", { status: 500 });
-      call++;
-      return call === 1 ? new Response("boom", { status: 502 }) : searxngOk(["https://b.example"]);
-    });
-
+  it("dedupes results by URL across both search strategies", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jinaOk(["https://same.example"])));
     const results = await runSearchQueries(BASE, QUERIES);
-
-    expect(results.map(r => r.url)).toEqual(["https://b.example"]);
-    expect(seen.filter(s => s.host === "tavily")).toHaveLength(0);
+    const urls = results.map(r => r.url);
+    const unique = new Set(urls);
+    expect(unique.size).toBe(urls.length);
   });
 
-  // The case that motivated the whole change: tunnel off the air.
-  it("serves results from hosted search when every SearXNG query fails", async () => {
-    const seen = captureRequests(host =>
-      host === "searxng"
-        ? new Response("tunnel down", { status: 502 })
-        : tavilyOk(["https://hosted-1.example", "https://hosted-2.example"]),
-    );
-
+  it("returns empty array gracefully when Jina is unreachable", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    }));
     const results = await runSearchQueries(BASE, QUERIES);
-
-    expect(results.map(r => r.url)).toEqual(["https://hosted-1.example", "https://hosted-2.example"]);
-    // SearXNG was still tried first, for every query, before any hosted call.
-    expect(seen.slice(0, 2).every(s => s.host === "searxng")).toBe(true);
-    expect(seen.filter(s => s.host === "tavily")).toHaveLength(2);
-  });
-
-  // Deduping must span engines, since two queries can surface the same page.
-  it("dedupes hosted results across queries", async () => {
-    captureRequests(host =>
-      host === "searxng" ? new Response("down", { status: 502 }) : tavilyOk(["https://same.example"]),
-    );
-
-    const results = await runSearchQueries(BASE, QUERIES);
-
-    expect(results.map(r => r.url)).toEqual(["https://same.example"]);
-  });
-
-  // When both engines are down the user must still get the actionable error — the one
-  // that names their tunnel and the URL to curl, not a hosted-provider error.
-  it("throws the SearXNG LocalAiError when hosted search also fails", async () => {
-    captureRequests(() => new Response("everything is down", { status: 503 }));
-
-    await expect(runSearchQueries(BASE, QUERIES)).rejects.toMatchObject({
-      name: "LocalAiError",
-      leg: "search",
-    });
-    await expect(runSearchQueries(BASE, QUERIES)).rejects.toBeInstanceOf(LocalAiError);
-  });
-
-  // No key configured is not an error state, it is the previous behaviour.
-  it("skips hosted search entirely when no key is configured", async () => {
-    delete process.env.TAVILY_API_KEY;
-    const seen = captureRequests(() => new Response("down", { status: 502 }));
-
-    await expect(runSearchQueries(BASE, QUERIES)).rejects.toBeInstanceOf(LocalAiError);
-    expect(seen.filter(s => s.host === "tavily")).toHaveLength(0);
-  });
-
-  // An empty hosted result set is not a recovery; the caller still needs the error.
-  it("throws when hosted search returns no usable results", async () => {
-    captureRequests(host =>
-      host === "searxng" ? new Response("down", { status: 502 }) : tavilyOk([]),
-    );
-
-    await expect(runSearchQueries(BASE, QUERIES)).rejects.toBeInstanceOf(LocalAiError);
-  });
-
-  // A blank query list is a caller bug, not an outage — it must not spend credit.
-  it("returns nothing and calls no engine for an empty query set", async () => {
-    const seen = captureRequests(() => new Response("unused", { status: 200 }));
-
-    const results = await runSearchQueries(BASE, ["", "   "]);
-
     expect(results).toEqual([]);
-    expect(seen).toHaveLength(0);
+  });
+
+  it("returns empty array gracefully when Jina returns non-200", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jinaFail()));
+    const results = await runSearchQueries(BASE, QUERIES);
+    expect(results).toEqual([]);
+  });
+
+  it("returns empty array for blank queries without calling fetch", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const results = await runSearchQueries(BASE, ["", "   "]);
+    expect(results).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("records 'jina' as the engine after a successful search", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jinaOk(["https://a.example"])));
+    await runSearchQueries(BASE, QUERIES);
+    expect(getLastSearchEngine()).toBe("jina");
+  });
+
+  it("records 'jina' as the engine even when results are empty", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("network error");
+    }));
+    await runSearchQueries(BASE, QUERIES);
+    expect(getLastSearchEngine()).toBe("jina");
   });
 });
 
-/**
- * The citation line is the only place the user learns where an answer came from, so a
- * wrong engine name there is a false provenance claim, not a cosmetic bug. The first
- * verified end-to-end run said "via self-hosted search" while Tavily had served every
- * snippet; these tests exist so that cannot come back.
- */
 describe("citeSources engine provenance", () => {
-  const chosen = [{ title: "Zoho", url: "https://zoho.com", content: "c" }];
+  const chosen = [{ title: "Acme", url: "https://acme.com", content: "c" }];
 
-  it("names hosted search when the hosted rung served the results", async () => {
-    captureRequests(host =>
-      host === "searxng" ? new Response("down", { status: 502 }) : tavilyOk(["https://hosted.example"]),
-    );
-
-    const results = await runSearchQueries(BASE, QUERIES);
-
-    expect(getLastSearchEngine()).toBe("hosted");
-    expect(citeSources(results, results)).toContain("via hosted web search");
-    expect(citeSources(results, results)).not.toContain("self-hosted");
+  it("labels citations as 'Jina web search' when engine is jina", () => {
+    expect(citeSources(chosen, chosen, "jina")).toContain("via Jina web search");
   });
 
-  it("names self-hosted search when SearXNG served the results", async () => {
-    captureRequests(host =>
-      host === "searxng" ? searxngOk(["https://a.example"]) : new Response("nope", { status: 500 }),
-    );
-
-    const results = await runSearchQueries(BASE, QUERIES);
-
-    expect(getLastSearchEngine()).toBe("searxng");
-    expect(citeSources(results, results)).toContain("via self-hosted search");
-  });
-
-  // The marker is module-level state, so the risk it introduces is staleness: a
-  // hosted fallback on one request mislabelling the next one.
-  it("resets the engine marker on the next successful SearXNG call", async () => {
-    captureRequests(host =>
-      host === "searxng" ? new Response("down", { status: 502 }) : tavilyOk(["https://hosted.example"]),
-    );
-    await runSearchQueries(BASE, QUERIES);
-    expect(getLastSearchEngine()).toBe("hosted");
-
-    vi.unstubAllGlobals();
-    captureRequests(host =>
-      host === "searxng" ? searxngOk(["https://a.example"]) : new Response("nope", { status: 500 }),
-    );
-    await runSearchQueries(BASE, QUERIES);
-
-    expect(getLastSearchEngine()).toBe("searxng");
-  });
-
-  // An explicit argument must win, so a caller holding provenance from an earlier
-  // search is not silently relabelled by a later unrelated one.
-  it("honours an explicitly passed engine over the recorded one", () => {
+  it("labels citations as 'hosted web search' when engine is hosted", () => {
     expect(citeSources(chosen, chosen, "hosted")).toContain("via hosted web search");
-    expect(citeSources(chosen, chosen, "searxng")).toContain("via self-hosted search");
+  });
+
+  it("does not contain 'self-hosted search' or 'SearXNG' in any label", () => {
+    expect(citeSources(chosen, chosen, "jina")).not.toContain("self-hosted");
+    expect(citeSources(chosen, chosen, "jina")).not.toContain("SearXNG");
+    expect(citeSources(chosen, chosen, "hosted")).not.toContain("self-hosted");
+  });
+
+  it("returns empty string when no results were chosen", () => {
+    expect(citeSources([], [], "jina")).toBe("");
+  });
+
+  it("uses getLastSearchEngine() as default when no engine arg is passed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jinaOk(["https://a.example"])));
+    const results = await runSearchQueries(BASE, QUERIES);
+    const citation = citeSources(results, results);
+    expect(citation).toContain("via Jina web search");
   });
 });
