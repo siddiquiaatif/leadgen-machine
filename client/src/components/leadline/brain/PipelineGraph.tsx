@@ -165,23 +165,21 @@ export function PipelineGraph({
 
   return (
     <section aria-labelledby="pipeline-graph-heading" className="view">
-      <SectionLabel
-        count={`${nodes.length} nodes · ${edges.length} edges`}
-        actions={
-          selectedId ? (
-            <button
-              type="button"
-              onClick={() => onSelect(null)}
-              className="text-[9px] font-bold uppercase tracking-[0.14em] px-2 py-1 press"
-              style={{ border: "1px solid var(--border-t)", color: "var(--text-2)" }}
-            >
-              reset view · esc
-            </button>
-          ) : undefined
-        }
-      >
+      <SectionLabel count={`${nodes.length} nodes · ${edges.length} edges`}>
         <span id="pipeline-graph-heading">Pipeline graph</span>
       </SectionLabel>
+      {selectedId ? (
+        <div className="flex justify-end -mt-2 mb-3">
+          <button
+            type="button"
+            onClick={() => onSelect(null)}
+            className="text-[9px] font-bold uppercase tracking-[0.14em] px-2 py-1 press"
+            style={{ border: "1px solid var(--border-t)", color: "var(--text-2)" }}
+          >
+            reset view · esc
+          </button>
+        </div>
+      ) : null}
 
       <div style={{ border: "1px solid var(--border-t)", background: "var(--surface)" }}>
         {empty ? (
@@ -261,7 +259,7 @@ export function PipelineGraph({
                       <g
                         key={node.id}
                         opacity={dim ? 0.12 : 1}
-                        style={{ transition: "opacity 180ms var(--ease)", cursor: "pointer" }}
+                        style={{ transition: "opacity 180ms var(--ease)", cursor: "pointer", outline: "none" }}
                         onClick={ev => {
                           ev.stopPropagation();
                           onSelect(isSel ? null : node.id);
