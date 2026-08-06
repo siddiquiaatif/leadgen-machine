@@ -53,6 +53,11 @@ export async function openRouterJsonCall<T>(
   const system = `${opts.system}\n\n${JSON_CONTRACT}`;
   let lastRaw = "";
 
+  // Up to 2 JSON-validation retries; 429 rate-limit responses get their own
+  // exponential-backoff retries (10s → 20s → 40s) before the attempt advances.
+  const MAX_RATE_LIMIT_RETRIES = 3;
+  let rateLimitRetries = 0;
+
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -88,7 +93,25 @@ export async function openRouterJsonCall<T>(
     const text = await res.text();
     if (res.status !== 200) {
       if (res.status === 429 || /rate.?limit|quota/i.test(text)) {
-        throw new OpenRouterUnavailableError(`${opts.label}: OpenRouter rate-limited (${res.status})`);
+        if (rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+          // Honour Retry-After header if provided, otherwise exponential backoff.
+          const retryAfterHeader = res.headers.get("Retry-After");
+          const retryAfterSecs = retryAfterHeader ? parseInt(retryAfterHeader, 10) : NaN;
+          const backoffMs = Number.isFinite(retryAfterSecs) && retryAfterSecs > 0
+            ? retryAfterSecs * 1000
+            : Math.min(10_000 * Math.pow(2, rateLimitRetries), 60_000);
+          rateLimitRetries++;
+          console.warn(
+            `[${opts.label}] OpenRouter rate-limited (429) — waiting ${Math.round(backoffMs / 1000)}s before retry ${rateLimitRetries}/${MAX_RATE_LIMIT_RETRIES}`,
+          );
+          await new Promise<void>(resolve => setTimeout(resolve, backoffMs));
+          // Redo this attempt without advancing the JSON-validation counter.
+          attempt--;
+          continue;
+        }
+        throw new OpenRouterUnavailableError(
+          `${opts.label}: OpenRouter rate-limited (${res.status}) after ${rateLimitRetries} retries`,
+        );
       }
       throw new OpenRouterUnavailableError(`${opts.label}: OpenRouter returned ${res.status} — ${text.slice(0, 300)}`);
     }
