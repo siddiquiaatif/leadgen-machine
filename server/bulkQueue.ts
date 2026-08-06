@@ -223,6 +223,18 @@ async function processLead(kind: BulkKind, userId: number, leadId: number): Prom
       // Already extracted recently — skip rather than re-pay the full cost.
       // Reported as "skipped", never as "done", so the counts stay honest.
       if (isFreshExtract(lead)) return "skipped";
+      // Step 0 — Research & score first if the lead has never been researched.
+      // Without companyBackground the LLM has nothing to work from except raw
+      // CSV fields, which would be echoed back verbatim as "verified info".
+      // We run research here so the extraction is grounded in real web data.
+      if (lead.researchStatus === "pending" || lead.researchStatus === "failed") {
+        try {
+          await runResearchAndScore(userId, leadId);
+        } catch {
+          // Research failure is already recorded on the lead; continue to
+          // extraction anyway — it may still succeed via its own web search.
+        }
+      }
       // Run the full two-step pipeline: Find Contact Info first (if not already
       // done), then Extract Verified Info.  This matches the single-lead button
       // behaviour so bulk and single paths are always identical.

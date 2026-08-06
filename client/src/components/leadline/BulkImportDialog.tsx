@@ -21,6 +21,18 @@ interface AnalyzeResult {
   willImport: number;
   preview: string[];
   truncated: boolean;
+  columnMapping?: Partial<Record<string, string>>;
+  enrichedPreview?: Array<{
+    companyName: string;
+    website: string | null;
+    location: string | null;
+    industry: string | null;
+    contactName: string | null;
+    email: string | null;
+    phone: string | null;
+    companySize: string | null;
+    notes: string | null;
+  }>;
 }
 
 /** Read a File as plain text (CSV) or base64 (spreadsheets). */
@@ -314,21 +326,67 @@ export function BulkImportDialog({
                     <Badge role="err">{analysis.skipped} unreadable rows</Badge>
                   )}
                 </div>
-                {analysis.preview.length > 0 && (
-                  <div className="space-y-1">
-                    <p className="kv-key">Preview</p>
-                    <ul className="space-y-0.5 text-[11px]">
-                      {analysis.preview.map(name => (
-                        <li key={name} className="truncate" style={{ color: "var(--text-2)" }}>{name}</li>
+                {/* Column mapping — shows which CSV headers mapped to which lead fields */}
+                {analysis.columnMapping && Object.keys(analysis.columnMapping).length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="kv-key">Detected columns</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(Object.entries(analysis.columnMapping) as [string, string][]).map(([field, header]) => (
+                        <span
+                          key={field}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] uppercase tracking-[0.12em]"
+                          style={{ background: "var(--surface-2)", border: "1px solid var(--accent-t)", color: "var(--accent-t)" }}
+                        >
+                          <span style={{ color: "var(--text-3)" }}>{header}</span>
+                          <span style={{ color: "var(--text-3)" }}>→</span>
+                          <span>{field === "contactName" ? "contact" : field === "companySize" ? "employees" : field}</span>
+                        </span>
                       ))}
-                      {analysis.willImport > analysis.preview.length && (
-                        <li style={{ color: "var(--text-3)" }}>
-                          + {analysis.willImport - analysis.preview.length} more not shown
-                        </li>
-                      )}
-                    </ul>
+                    </div>
                   </div>
                 )}
+                {/* Enriched preview table — shows first few rows with all detected fields */}
+                {analysis.enrichedPreview && analysis.enrichedPreview.length > 0 && (() => {
+                  const detectedFields = (Object.keys(analysis.columnMapping ?? {}) as string[])
+                    .filter(f => analysis.enrichedPreview!.some(r => r[f as keyof typeof r]));
+                  if (detectedFields.length === 0) return null;
+                  return (
+                    <div className="space-y-1">
+                      <p className="kv-key">Data preview</p>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[10px]" style={{ borderCollapse: "collapse" }}>
+                          <thead>
+                            <tr style={{ borderBottom: "1px solid var(--border-t)" }}>
+                              <th className="py-1 pr-3 text-left uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>Company</th>
+                              {detectedFields.map(f => (
+                                <th key={f} className="py-1 pr-3 text-left uppercase tracking-[0.12em]" style={{ color: "var(--text-3)" }}>
+                                  {f === "contactName" ? "Contact" : f === "companySize" ? "Employees" : f}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {analysis.enrichedPreview.map((row, i) => (
+                              <tr key={i} style={{ borderBottom: "1px solid var(--hairline)" }}>
+                                <td className="py-1 pr-3 font-medium truncate max-w-[120px]" style={{ color: "var(--text)" }}>{row.companyName}</td>
+                                {detectedFields.map(f => (
+                                  <td key={f} className="py-1 pr-3 truncate max-w-[100px]" style={{ color: "var(--text-2)" }}>
+                                    {(row[f as keyof typeof row] as string | null) ?? <span style={{ color: "var(--text-3)" }}>—</span>}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {analysis.willImport > analysis.enrichedPreview.length && (
+                        <p className="text-[10px]" style={{ color: "var(--text-3)" }}>
+                          + {analysis.willImport - analysis.enrichedPreview.length} more rows not shown
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
                 {analysis.truncated && (
                   <p className="text-[11px]" style={{ color: "var(--warn)" }}>
                     Only the first 1,000 rows will be imported. Split the file to import more.

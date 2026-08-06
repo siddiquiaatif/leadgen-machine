@@ -1332,3 +1332,13 @@ long extraction is at least as exposed there.
 - [x] FunnelRadialCanvas: same fix - use performance.now() for startMs and lastFrameMs refs
 - [x] Both canvases: seed posRef/polarRef immediately on journeys change so nodes appear on first render
 - [x] Both canvases: tooltip Y-flip guard for nodes near top edge of SVG viewport
+
+## Bug Fix: CSV import pipeline
+- [x] companyFileParser: add employee_count/employees/headcount → companySize field
+- [x] companyFileParser: split city and country into separate detection, merge into location
+- [x] companyFileParser: add lead_status/status/notes/comments → notes field
+- [x] companyFileParser: return columnMapping (field key → original CSV header) in ParseResult
+- [x] importRouter analyze: return columnMapping and enrichedPreview (first 5 rows with all fields)
+- [x] importRouter run: pass companySize and notes (in sourceDetail) to createLeadsBulk
+- [x] BulkImportDialog: show detected-columns chip row and enriched data-preview table in analysis step
+- [x] bulkQueue extract: run Research & Score first if lead has never been researched (prevents raw CSV data being echoed as verified info)

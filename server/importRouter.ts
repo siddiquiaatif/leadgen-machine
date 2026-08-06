@@ -37,6 +37,18 @@ export const importsRouter = router({
     const existing = new Set((await db.listCompanyNamesForProduct(ctx.user.id, input.productId)).map(companyKey));
     const fresh = parsed.rows.filter(r => !existing.has(companyKey(r.companyName)));
 
+    // enrichedPreview: first 5 rows with all detected fields for the mapping table
+    const enrichedPreview = fresh.slice(0, 5).map(r => ({
+      companyName: r.companyName,
+      website: r.website ?? null,
+      location: r.location ?? null,
+      industry: r.industry ?? null,
+      contactName: r.contactName ?? null,
+      email: r.email ?? null,
+      phone: r.phone ?? null,
+      companySize: r.companySize ?? null,
+      notes: r.notes ?? null,
+    }));
     return {
       companyColumn: parsed.companyColumn,
       totalRowsSeen: parsed.totalRowsSeen,
@@ -47,6 +59,8 @@ export const importsRouter = router({
       willImport: fresh.length,
       preview: fresh.slice(0, 8).map(r => r.companyName),
       truncated: parsed.totalRowsSeen > MAX_ROWS,
+      columnMapping: parsed.columnMapping,
+      enrichedPreview,
     };
   }),
 
@@ -98,7 +112,11 @@ export const importsRouter = router({
         industry: r.industry,
         location: r.location,
         source: "csv_import" as const,
-        sourceDetail: `Bulk import: ${input.filename}`,
+        companySize: r.companySize,
+        sourceDetail: [
+          `Bulk import: ${input.filename}`,
+          r.notes ? `Notes: ${r.notes}` : "",
+        ].filter(Boolean).join(" | "),
         importJobId: Number(jobId),
         researchStatus: "pending" as const,
       })));
