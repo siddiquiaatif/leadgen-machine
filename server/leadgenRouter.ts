@@ -1384,8 +1384,9 @@ export const leadgenRouter = router({
      */
     getGeminiKey: protectedProcedure.query(async ({ ctx }) => {
       const key = await getGeminiKey(ctx.user.id);
-      if (!key) return { configured: false, masked: null as string | null };
-      return { configured: true, masked: maskSecret(key) };
+      if (!key) return { configured: false, masked: null as string | null, ownKey: false };
+      const own = await db.getOwnUserSettingValue(ctx.user.id, GEMINI_KEY_SETTING);
+      return { configured: true, masked: maskSecret(key), ownKey: Boolean(own) };
     }),
     /** Saves (or clears) this tenant's own Gemini API key, encrypted at rest. */
     setGeminiKey: protectedProcedure
@@ -1402,8 +1403,8 @@ export const leadgenRouter = router({
           detail: input.key ? "Gemini API key saved" : "Gemini API key cleared",
         });
         const effective = await getGeminiKey(ctx.user.id);
-        if (!effective) return { configured: false, masked: null as string | null };
-        return { configured: true, masked: maskSecret(effective) };
+        if (!effective) return { configured: false, masked: null as string | null, ownKey: false };
+        return { configured: true, masked: maskSecret(effective), ownKey: Boolean(input.key) };
       }),
     /**
      * Probes the Gemini rung with a minimal completion. Never throws.
@@ -1473,8 +1474,9 @@ export const leadgenRouter = router({
      */
     getGroqKey: protectedProcedure.query(async ({ ctx }) => {
       const key = await getGroqKey(ctx.user.id);
-      if (!key) return { configured: false, masked: null as string | null };
-      return { configured: true, masked: maskSecret(key) };
+      if (!key) return { configured: false, masked: null as string | null, ownKey: false };
+      const own = await db.getOwnUserSettingValue(ctx.user.id, GROQ_KEY_SETTING);
+      return { configured: true, masked: maskSecret(key), ownKey: Boolean(own) };
     }),
     /**
      * Saves (or clears) this tenant's own Groq API key, encrypted at rest.
@@ -1498,8 +1500,8 @@ export const leadgenRouter = router({
         // Re-resolve rather than echoing the input: after clearing, the honest
         // answer is whatever the fallback now provides, not "not configured".
         const effective = await getGroqKey(ctx.user.id);
-        if (!effective) return { configured: false, masked: null as string | null };
-        return { configured: true, masked: maskSecret(effective) };
+        if (!effective) return { configured: false, masked: null as string | null, ownKey: false };
+        return { configured: true, masked: maskSecret(effective), ownKey: Boolean(input.key) };
       }),
     /** Probes the Groq rung with a minimal completion. Never throws. */
     testGroq: protectedProcedure.mutation(async ({ ctx }) => {
@@ -1529,8 +1531,9 @@ export const leadgenRouter = router({
     /** Whether this tenant has a usable OpenRouter key, and its masked form. */
     getOpenRouterKey: protectedProcedure.query(async ({ ctx }) => {
       const key = await getOpenRouterKey(ctx.user.id);
-      if (!key) return { configured: false, masked: null as string | null };
-      return { configured: true, masked: maskSecret(key) };
+      if (!key) return { configured: false, masked: null as string | null, ownKey: false };
+      const own = await db.getOwnUserSettingValue(ctx.user.id, OPENROUTER_KEY_SETTING);
+      return { configured: true, masked: maskSecret(key), ownKey: Boolean(own) };
     }),
     /** Saves (or clears) this tenant's own OpenRouter API key, encrypted at rest. */
     setOpenRouterKey: protectedProcedure
@@ -1547,8 +1550,8 @@ export const leadgenRouter = router({
           detail: input.key ? "OpenRouter API key saved" : "OpenRouter API key cleared",
         });
         const effective = await getOpenRouterKey(ctx.user.id);
-        if (!effective) return { configured: false, masked: null as string | null };
-        return { configured: true, masked: maskSecret(effective) };
+        if (!effective) return { configured: false, masked: null as string | null, ownKey: false };
+        return { configured: true, masked: maskSecret(effective), ownKey: Boolean(input.key) };
       }),
     /** Probes the OpenRouter rung with a minimal completion. Never throws. */
     testOpenRouter: protectedProcedure.mutation(async ({ ctx }) => {

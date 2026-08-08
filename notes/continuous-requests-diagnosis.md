@@ -111,3 +111,29 @@ finds, by design — it answers "will AI calls work for me?" not "did I paste a
 key?". The user's `****rkbg` is the platform key; their tenant row is blank.
 Groq/OpenRouter panels behave identically. Left as-is, but this is precisely why
 the user believed keys were saved while the table still demanded one.
+
+### Follow-up: key ownership now labelled in Settings
+Since the masked preview cannot itself be "fixed" without breaking its purpose,
+all three key getters (`getGeminiKey`, `getGroqKey`, `getOpenRouterKey`) now
+additionally return `ownKey: boolean`, computed via `getOwnUserSettingValue`.
+Settings labels each masked key as the tenant's own or platform-supplied, and
+hides Clear for a platform key (there is nothing of the user's to clear).
+
+## Stale esbuild error on server/db.ts (recurring, NOT a real error)
+
+The dev-server panel intermittently reports:
+`server/db.ts:872:0: ERROR: Unexpected "}"`
+
+Verified stale on 09 Aug 2026, four independent ways:
+- Error timestamps predate or equal the last `db.ts` mtime; no error emitted after
+  the final edit landed.
+- `tsc --noEmit`: 0 errors.
+- `npx esbuild server/db.ts --loader=ts`: parses, exit 0.
+- `tsx -e "import('./server/db.ts')"`: imports successfully, 74 exports.
+
+Cause: a multi-hunk patch leaves the file briefly partial on disk; the watcher
+transforms it mid-write and the failed transform line persists in the panel even
+though every later transform succeeds.
+
+Action: ignore, or clear with `webdev_restart_server`. Do NOT "fix" db.ts braces
+in response to it — the file is balanced and importable.

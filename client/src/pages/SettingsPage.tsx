@@ -508,22 +508,31 @@ export default function SettingsPage() {
                 className="flex items-center justify-between gap-3 px-3 py-2"
                 style={{ border: "1px solid var(--border-t)", borderLeft: "3px solid var(--ok)" }}
               >
-                <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
-                  {geminiKeyData.masked}
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
+                    {geminiKeyData.masked}
+                  </span>
+                  <span className="text-[10px]" style={{ color: "var(--text-3)" }}>
+                    {geminiKeyData.ownKey
+                      ? "Your own key — calls run on your quota."
+                      : "Platform-supplied key. Add your own above to run on your own quota."}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => clearGeminiKey.mutate({ key: "" })}
-                  disabled={clearGeminiKey.isPending}
-                  className="text-[10px] uppercase tracking-[0.16em] press-t"
-                  style={{ color: "var(--err)" }}
-                >
-                  {clearGeminiKey.isPending ? "Clearing…" : "Clear"}
-                </button>
+                {geminiKeyData.ownKey ? (
+                  <button
+                    type="button"
+                    onClick={() => clearGeminiKey.mutate({ key: "" })}
+                    disabled={clearGeminiKey.isPending}
+                    className="text-[10px] uppercase tracking-[0.16em] press-t"
+                    style={{ color: "var(--err)" }}
+                  >
+                    {clearGeminiKey.isPending ? "Clearing…" : "Clear"}
+                  </button>
+                ) : null}
               </div>
             ) : (
               <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-                No Gemini API key saved. The ladder will use the environment key if one is set, or skip Gemini entirely.
+                No Gemini key available — neither yours nor a platform key. The ladder will skip Gemini and start at Groq.
               </p>
             )}
             <div className="flex gap-2">
@@ -612,18 +621,27 @@ export default function SettingsPage() {
                 className="flex items-center justify-between gap-3 px-3 py-2"
                 style={{ border: "1px solid var(--border-t)", borderLeft: "3px solid var(--ok)" }}
               >
-                <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
-                  {groqKeyData.masked}
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
+                    {groqKeyData.masked}
+                  </span>
+                  <span className="text-[10px]" style={{ color: "var(--text-3)" }}>
+                    {groqKeyData.ownKey
+                      ? "Your own key — calls run on your quota."
+                      : "Platform-supplied key. Add your own above to run on your own quota."}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => clearGroqKey.mutate({ key: "" })}
-                  disabled={clearGroqKey.isPending}
-                  className="text-[10px] uppercase tracking-[0.16em] press-t"
-                  style={{ color: "var(--err)" }}
-                >
-                  {clearGroqKey.isPending ? "Clearing…" : "Clear"}
-                </button>
+                {groqKeyData.ownKey ? (
+                  <button
+                    type="button"
+                    onClick={() => clearGroqKey.mutate({ key: "" })}
+                    disabled={clearGroqKey.isPending}
+                    className="text-[10px] uppercase tracking-[0.16em] press-t"
+                    style={{ color: "var(--err)" }}
+                  >
+                    {clearGroqKey.isPending ? "Clearing…" : "Clear"}
+                  </button>
+                ) : null}
               </div>
             ) : (
               <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
@@ -711,18 +729,27 @@ export default function SettingsPage() {
                 className="flex items-center justify-between gap-3 px-3 py-2"
                 style={{ border: "1px solid var(--border-t)", borderLeft: "3px solid var(--ok)" }}
               >
-                <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
-                  {openRouterKeyData.masked}
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
+                    {openRouterKeyData.masked}
+                  </span>
+                  <span className="text-[10px]" style={{ color: "var(--text-3)" }}>
+                    {openRouterKeyData.ownKey
+                      ? "Your own key — calls run on your quota."
+                      : "Platform-supplied key. Add your own above to run on your own quota."}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => clearOpenRouterKey.mutate({ key: "" })}
-                  disabled={clearOpenRouterKey.isPending}
-                  className="text-[10px] uppercase tracking-[0.16em] press-t"
-                  style={{ color: "var(--err)" }}
-                >
-                  {clearOpenRouterKey.isPending ? "Clearing…" : "Clear"}
-                </button>
+                {openRouterKeyData.ownKey ? (
+                  <button
+                    type="button"
+                    onClick={() => clearOpenRouterKey.mutate({ key: "" })}
+                    disabled={clearOpenRouterKey.isPending}
+                    className="text-[10px] uppercase tracking-[0.16em] press-t"
+                    style={{ color: "var(--err)" }}
+                  >
+                    {clearOpenRouterKey.isPending ? "Clearing…" : "Clear"}
+                  </button>
+                ) : null}
               </div>
             ) : (
               <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
