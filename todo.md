@@ -1523,3 +1523,16 @@ calls per lead doubles leads/day on every provider including Gemini.
 - [x] Fix defect: a degraded profile pass returned empty industry/location/companySize, overwriting values the lead already carried — the soft-failure fallback now falls back to registry values first, then the lead's stored values, then the deterministic harvest for contacts
 - [x] Investigate: filed officers appeared to carry no evidence tier — NOT a defect. The field is `evidence`, not `evidenceTier`; my probe read a non-existent field and printed a dash for every row. Tier is correctly set to registry_filing at verifiedExtraction.ts:1286 and upgraded on match at 1263
 - [x] Record the measured before/after calls-per-lead and leads/day in notes/call-reduction-measurement.md — 4 calls/lead -> 2-3, ~17 -> ~34 leads/day at Groq's token ceiling
+
+## Defect: "Add your API key" still shown on failed lead rows after keys were saved (reported 09 Aug)
+- [x] Make the row-level quota prompt read the lead's own stored failure text instead of a day-wide refusal counter, so a historical failure stops issuing live instructions — LeadsPage now parses each lead's stored verifiedExtract error via the shared parser
+- [x] Make the prompt key-aware: suppress it when the tenant already has a usable key, since "add your key" is useless advice to someone who has — new `ownKeyConfigured` flag on getAiConfig, read from tenant-only setting rows
+- [x] Investigate Settings showing a masked Gemini preview while the tenant `gemini_api_key` row is empty — NOT a defect. getGeminiKey (leadgenRouter.ts:1372) deliberately resolves tenant -> global -> env and masks whatever it finds, so `configured: true` answers "will AI calls work for me?"; Groq and OpenRouter panels do the same. The preview truthfully reflects the platform env key serving the calls
+- [x] Extract the shared failure parser into shared/extractError.ts so the table and the detail page classify a failure identically instead of duplicating the logic
+- [x] Tests pinning: prompt hidden when a key exists, prompt hidden for a non-quota failure, prompt shown only when the lead's OWN failure text is quota-shaped — server/quotaPromptKeyAware.test.ts
+- [ ] Distinguish platform-supplied from tenant-supplied keys in the Settings panel copy — the current preview cannot be told apart from a personal key, which is why the user believed keys were saved while the leads table still demanded one (clarity, not a defect)
+
+## Defect: continuous API calls reported (09 Aug)
+- [x] Investigate reported continuous API calls — measured: the repeating request is third-party `badger.build/api/studio/batch`, injected by a browser extension. Grep confirms no `badger` reference anywhere in the repo, and LeadLine only calls `/api/trpc/*` on its own origin, so it consumes no Gemini/Groq quota
+- [x] Correct my own misdiagnosis: I reported `analytics.overview` as polling every 3s. It has no `refetchInterval` at all — neither does `auth.me`. The 3s gap was two separate page mounts, and the true cause is React Query's default `staleTime: 0`, which refires every query on remount and on window focus
+- [x] Reduce LeadLine's own over-polling: `staleTime` added to the read-mostly aggregates (`analytics.overview`, `inbox.openCount`, `auth.me`) so route changes and tab focus serve from cache. Live-work polls (job progress) deliberately left alone

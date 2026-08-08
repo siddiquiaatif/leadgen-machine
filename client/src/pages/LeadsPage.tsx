@@ -16,7 +16,8 @@ import {
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
 import { ExpandToggle, VerifiedCell, VerifiedDetail, type ExtractStatus } from "@/components/leadline/VerifiedRow";
-import { QuotaKeyPrompt } from "@/components/leadline/QuotaKeyPrompt";
+import { QuotaKeyPrompt, shouldPromptForKey } from "@/components/leadline/QuotaKeyPrompt";
+import { parseVerifiedExtractError } from "@shared/extractError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -288,10 +289,16 @@ export default function LeadsPage() {
    * currently loaded in the table, so it stays right even when a filter or the
    * page size hides some of the stale leads.
    */
-  // Same quota signal as the detail page: a row-level prompt only makes sense on
-  // a day where a provider actually refused calls for quota.
-  const { data: myUsage } = trpc.leadgen.settings.getMyUsage.useQuery(undefined, { staleTime: 60_000 });
-  const quotaPressure = (myUsage?.todayTotals.quotaRefusals ?? 0) > 0;
+  /*
+   * Whether the tenant supplied their OWN key. This replaces a day-wide quota
+   * refusal counter that was previously used to gate the row prompt: because
+   * that counter covered the whole day and every lead, a single refusal made
+   * every failed row demand a key for the rest of the day, and adding a key
+   * could not clear it. The prompt is now decided per row from that lead's own
+   * stored failure text, and suppressed entirely once a personal key exists.
+   */
+  const { data: aiConfig } = trpc.leadgen.settings.getAiConfig.useQuery(undefined, { staleTime: 60_000 });
+  const ownKeyConfigured = aiConfig?.ownKeyConfigured ?? false;
 
   const staleCountQuery = trpc.leadgen.bulkActions.staleCount.useQuery(
     { productId: activeProductId ?? 0 },
@@ -880,7 +887,11 @@ export default function LeadsPage() {
                         explanatory card used on the detail page: in a table the
                         remedy has to fit a cell, and repeating a paragraph on
                         every failed row would drown the list. */}
-                    {l.verifiedExtractStatus === "failed" && quotaPressure && (
+                    {l.verifiedExtractStatus === "failed"
+                      && shouldPromptForKey({
+                        leadFailureText: parseVerifiedExtractError(l.verifiedExtract),
+                        ownKeyConfigured,
+                      }) && (
                       <div className="mt-1">
                         <QuotaKeyPrompt compact />
                       </div>

@@ -53,18 +53,29 @@ export default function Home() {
   const enabled = !!activeProductId;
   const { data: stats, isLoading: statsLoading } = trpc.leadgen.analytics.overview.useQuery(
     { productId: activeProductId },
-    { enabled },
+    // `overview` is a heavy multi-table aggregate. It has no refetchInterval, so
+    // its repeat count in the network log came purely from remount/focus refetch.
+    // Mutations that change these numbers call `overview.invalidate()`, so a
+    // staleTime cannot make the dashboard show stale figures after an action.
+    { enabled, staleTime: 30_000 },
   );
   const { data: leadRows, isLoading: leadsLoading } = trpc.leadgen.leads.list.useQuery(
     { productId: activeProductId },
-    { enabled },
+    { enabled, staleTime: 15_000 },
   );
-  const { data: activities } = trpc.leadgen.analytics.activities.useQuery();
+  const { data: activities } = trpc.leadgen.analytics.activities.useQuery(undefined, {
+    staleTime: 30_000,
+  });
   const { data: openReplies } = trpc.leadgen.inbox.openCount.useQuery(undefined, {
     refetchInterval: 60_000,
+    staleTime: 60_000,
   });
-  const { data: deliverability } = trpc.deliverability.stats.useQuery();
-  const { data: provenance } = trpc.registry.provenance.useQuery();
+  const { data: deliverability } = trpc.deliverability.stats.useQuery(undefined, {
+    staleTime: 60_000,
+  });
+  const { data: provenance } = trpc.registry.provenance.useQuery(undefined, {
+    staleTime: 60_000,
+  });
 
   const leads = (leadRows ?? []) as unknown as DashboardLead[];
 

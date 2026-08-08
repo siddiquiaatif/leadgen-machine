@@ -847,6 +847,29 @@ export async function setUserSetting(userId: number, key: string, value: string 
   }
 }
 
+/**
+ * Reads ONLY the tenant's own row, with no global/env fallback.
+ *
+ * Deliberately separate from `getUserSetting`, which falls back to the global
+ * row and is therefore the wrong tool for answering "did this user supply their
+ * own key?" — it would return the platform key and report yes for everybody.
+ * Used by the quota prompt, which must not tell a user to add a key they added.
+ */
+export async function getOwnUserSettingValue(
+  userId: number | null | undefined,
+  key: string,
+): Promise<string | null> {
+  if (userId == null) return null;
+  const db = await requireDb();
+  const own = await db
+    .select()
+    .from(appSettings)
+    .where(and(eq(appSettings.settingKey, key), eq(appSettings.userId, userId)))
+    .limit(1);
+  const raw = own[0]?.settingValue;
+  return raw && raw.trim().length > 0 ? raw : null;
+}
+
 /* ---------- Analytics ---------- */
 export async function getAnalytics(userId: number, productId?: number) {
   const db = await requireDb();

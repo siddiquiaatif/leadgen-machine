@@ -48,8 +48,8 @@ export function QuotaKeyPrompt({ compact = false }: { compact?: boolean }) {
       </p>
       <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>
         This step stopped because the shared platform key hit its daily limit — not because the lead has no data.
-        Add your own free Groq or OpenRouter key and this runs on your quota instead, with no daily ceiling shared
-        with other users.
+        Add your own free Gemini, Groq or OpenRouter key and this runs on your quota instead, with no daily ceiling
+        shared with other users.
       </p>
       <Link
         href="/settings"
@@ -60,4 +60,30 @@ export function QuotaKeyPrompt({ compact = false }: { compact?: boolean }) {
       </Link>
     </div>
   );
+}
+
+/**
+ * Whether a failed lead row should carry the "add your API key" nudge.
+ *
+ * Two conditions, and both are corrections of a real defect:
+ *
+ *  1. The failure text must belong to THIS lead. The previous condition was a
+ *     day-wide refusal counter, so one refusal anywhere made every failed row
+ *     advertise the prompt for the rest of the day — including rows that failed
+ *     for unrelated reasons, and rows whose failure predates the current
+ *     provider ladder entirely.
+ *  2. The tenant must not already have their own key. Telling someone to add a
+ *     key they have added is not a nudge, it is a bug: the remedy has already
+ *     been taken and the prompt cannot be dismissed by taking it again.
+ *
+ * `ownKeyConfigured` deliberately reflects a tenant-supplied key only, never a
+ * platform/env key that happens to be serving them — otherwise the flag would
+ * be true for everybody and the prompt would never show at all.
+ */
+export function shouldPromptForKey(args: {
+  leadFailureText: string | null | undefined;
+  ownKeyConfigured: boolean | undefined;
+}): boolean {
+  if (args.ownKeyConfigured) return false;
+  return isQuotaFailure(args.leadFailureText);
 }

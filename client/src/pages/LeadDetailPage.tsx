@@ -29,6 +29,7 @@ import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, RotateCcw, Search, Send
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
 import { QuotaKeyPrompt, isQuotaFailure } from "@/components/leadline/QuotaKeyPrompt";
+import { parseVerifiedExtractError } from "@shared/extractError";
 
 type EnrichedContact = {
   emails: { value: string; source: string }[];
@@ -156,18 +157,6 @@ function parseVerifiedExtract(raw: string | null | undefined): VerifiedExtract |
     if (p && Array.isArray(p.people) && Array.isArray(p.companyEmails) && Array.isArray(p.companyPhones)) {
       return p as VerifiedExtract;
     }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/** Extract the stored error message from a failed verifiedExtract payload, if any. */
-function parseVerifiedExtractError(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const p = JSON.parse(raw);
-    if (p && typeof p.error === "string") return p.error;
     return null;
   } catch {
     return null;

@@ -1328,6 +1328,19 @@ export const leadgenRouter = router({
         groqKeyConfigured: (await getGroqKey(ctx.user.id)).length > 0,
         openRouterKeyConfigured: (await getOpenRouterKey(ctx.user.id)).length > 0,
         geminiKeyConfigured: (await getGeminiKey(ctx.user.id)).length > 0,
+        /*
+         * Whether the tenant pasted their OWN key, as distinct from the
+         * `*KeyConfigured` flags above, which are true when a platform/env key
+         * is serving them. The distinction is not cosmetic: the "add your API
+         * key" prompt is only useful advice to someone who has NOT added one,
+         * and the `*Configured` flags cannot answer that question because they
+         * resolve tenant -> global -> env. Reported by presence of a decrypted
+         * tenant row only.
+         */
+        ownKeyConfigured:
+          (await db.getOwnUserSettingValue(ctx.user.id, GROQ_KEY_SETTING)) !== null ||
+          (await db.getOwnUserSettingValue(ctx.user.id, OPENROUTER_KEY_SETTING)) !== null ||
+          (await db.getOwnUserSettingValue(ctx.user.id, GEMINI_KEY_SETTING)) !== null,
         defaults: {
           baseUrl: DEFAULT_AI_BASE_URL,
           model: DEFAULT_AI_MODEL,

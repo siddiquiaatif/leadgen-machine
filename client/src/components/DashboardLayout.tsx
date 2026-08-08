@@ -260,6 +260,11 @@ function DashboardLayoutContent({
   const isMobile = useIsMobile();
   const { data: openCountData } = trpc.leadgen.inbox.openCount.useQuery(undefined, {
     refetchInterval: 60_000,
+    // Without a staleTime, React Query treats the cache as stale the instant it
+    // lands, so every route change (which remounts this layout) and every window
+    // focus refires the query. The 60s interval was never the cost — the
+    // remounts were. An unread-count that is up to a minute old is correct here.
+    staleTime: 60_000,
   });
   const inboxOpenCount = openCountData?.count ?? 0;
 
