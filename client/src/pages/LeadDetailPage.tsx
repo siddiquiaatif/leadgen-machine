@@ -84,11 +84,36 @@ type VerifiedPerson = {
   phones: VerifiedPhone[];
   linkedinUrl: string;
   source: string;
+  /** How the name/title pair was obtained — the basis for trusting the record. */
+  evidence?: "registry_filing" | "first_party_page" | "page_text" | "model";
+  /** Director Identification Number; only ever present on a registry filing. */
+  din?: string;
+  /** URL the pair was literally read from. Absent for model-asserted people. */
+  evidenceUrl?: string;
+  /** When that page was retrieved (epoch ms) — lets us date the claim honestly. */
+  retrievedAt?: number;
+};
+
+type RegistryIdentity = {
+  lei?: string;
+  legalName?: string;
+  country?: string;
+  registeredAs?: string;
+  legalAddress?: string;
+  entityStatus?: string;
+  registrationStatus?: string;
+  legalForm?: string;
+  corroborationLevel?: string;
+  lastUpdated?: string;
+  source: string;
+  attribution?: string;
+  harvestedIds?: { value: string; source: string }[];
 };
 
 type VerifiedExtract = {
   companyDomain: string;
   legalName: string;
+  registry?: RegistryIdentity;
   people: VerifiedPerson[];
   companyEmails: VerifiedEmail[];
   companyPhones: VerifiedPhone[];
@@ -147,6 +172,82 @@ const ROLE_LABEL: Record<VerifiedPerson["role"], string> = {
   current: "Current director",
   both: "Founder & current director",
 };
+
+/* How a person's name/title was obtained, rendered so the weakest tier is
+   visibly the weakest. The distinction matters more than the name itself: a
+   filed officer carries a DIN and the register records cessation, so currency
+   can be claimed; a model-asserted name carries nothing and cannot be. */
+const EVIDENCE_TIER: Record<
+  NonNullable<VerifiedPerson["evidence"]>,
+  { label: string; role: "ok" | "accent" | "warn" | "muted"; glyph: string; ghost: boolean; note: string }
+> = {
+  registry_filing: {
+    label: "Registry filing",
+    role: "ok",
+    glyph: "\u25C6",
+    ghost: false,
+    note: "Filed with the national company register, carrying a DIN. The register records departures as well as appointments, so this is the only tier where a current-role claim is meaningful.",
+  },
+  first_party_page: {
+    label: "Company's own page",
+    role: "accent",
+    glyph: "\u25CF",
+    ghost: false,
+    note: "Read off a board or leadership page on the company's own domain. Companies remove departed people from their own board pages, so this is self-updating — but nothing proves when it was last revised.",
+  },
+  page_text: {
+    label: "Seen on a page",
+    role: "warn",
+    glyph: "\u25CB",
+    ghost: true,
+    note: "Read verbatim off a third-party page. The name was literally present, but the page may be years out of date.",
+  },
+  model: {
+    label: "AI-asserted — uncited",
+    role: "muted",
+    glyph: "\u25B3",
+    ghost: true,
+    note: "Asserted by the language model with no page to point at. It may be correct, or it may have come from an unrelated company on a contaminated aggregator page. Treat as a lead to check, not a fact.",
+  },
+};
+
+function EvidenceBadge({ person }: { person: VerifiedPerson }) {
+  const tier = EVIDENCE_TIER[person.evidence ?? "model"];
+  return (
+    <TBadge role={tier.role} ghost={tier.ghost} glyph={tier.glyph} title={tier.note}>
+      {tier.label}
+    </TBadge>
+  );
+}
+
+/* Officer records have no observable expiry, so the honest thing is to date the
+   retrieval rather than imply a live check. */
+function ProvenanceLine({ person }: { person: VerifiedPerson }) {
+  const parts: string[] = [];
+  if (person.din) parts.push(`DIN ${person.din}`);
+  if (person.retrievedAt) {
+    parts.push(
+      `as published on ${new Date(person.retrievedAt).toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      })}`
+    );
+  }
+  if (parts.length === 0 && !person.source) return null;
+  return (
+    <p className="text-[8px] mt-1 break-words" style={{ color: "var(--text-3)" }}>
+      {parts.join(" \u00b7 ")}
+      {parts.length > 0 && person.evidenceUrl && " \u00b7 "}
+      {person.evidenceUrl && (
+        <a href={person.evidenceUrl} target="_blank" rel="noreferrer" className="link-t break-all">
+          source page
+        </a>
+      )}
+      {!person.evidenceUrl && person.source && `${parts.length > 0 ? " \u00b7 " : ""}${person.source}`}
+    </p>
+  );
+}
 
 function StatusChip({ status, title }: { status: VerificationStatus; title?: string }) {
   const verified = status === "verified";
@@ -302,7 +403,13 @@ function VerifiedPhoneRow({ phone }: { phone: VerifiedPhone }) {
 function verifiedExtractToText(v: VerifiedExtract): string {
   const lines: string[] = [];
   for (const p of v.people) {
-    lines.push(`${p.name}\t${p.title || "—"}\t${ROLE_LABEL[p.role]}${p.since ? ` (since ${p.since})` : ""}`);
+    /* The evidence tier travels with the row: a name pasted into a spreadsheet
+       without it looks identical whether it came from a statutory filing or a
+       model guess, which is exactly the confusion the tiering exists to stop. */
+    const tier = EVIDENCE_TIER[p.evidence ?? "model"].label;
+    lines.push(
+      `${p.name}\t${p.title || "—"}\t${ROLE_LABEL[p.role]}${p.since ? ` (since ${p.since})` : ""}\t${tier}${p.din ? ` DIN ${p.din}` : ""}`
+    );
     for (const e of p.emails) lines.push(`\t${e.value}\t${e.status}`);
     for (const ph of p.phones) lines.push(`\t${ph.value}\t${ph.status}`);
   }
@@ -871,7 +978,8 @@ export default function LeadDetailPage() {
 
                     {verified.people.length === 0 ? (
                       <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-                        No founding or current director could be confirmed from public registry records.
+                        No director or officer could be confirmed. Neither the company's own board/leadership pages nor
+                        the national register returned a name we could cite.
                       </p>
                     ) : (
                       <div className="space-y-3">
@@ -884,15 +992,18 @@ export default function LeadDetailPage() {
                                 ghost={p.role === "founder"}
                                 glyph={p.role === "both" ? "\u25C6" : p.role === "current" ? "\u25CF" : "\u25CB"}
                                 title={
-                                  p.role === "both"
-                                    ? "Named in the registry as both a founding and a current director"
-                                    : p.role === "current"
-                                      ? "Currently appointed according to the registry"
-                                      : "Founding director — may no longer be involved"
+                                  p.evidence === "registry_filing"
+                                    ? p.role === "both"
+                                      ? "Named in the register as both a founding and a currently appointed director"
+                                      : p.role === "current"
+                                        ? "Currently appointed according to the register, which also records departures"
+                                        : "Founding director per the register — may no longer be involved"
+                                    : "Role read from a web page, not a statutory filing — the page may predate a change"
                                 }
                               >
                                 {ROLE_LABEL[p.role]}
                               </TBadge>
+                              <EvidenceBadge person={p} />
                               {p.since && (
                                 <span className="text-[8px] uppercase tracking-[0.14em] tabular-nums" style={{ color: "var(--text-3)" }}>
                                   since {p.since}
@@ -918,9 +1029,78 @@ export default function LeadDetailPage() {
                                 {p.linkedinUrl}
                               </a>
                             )}
-                            {p.source && <p className="text-[8px] mt-1 break-words" style={{ color: "var(--text-3)" }}>{p.source}</p>}
+                            <ProvenanceLine person={p} />
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {verified.registry && (verified.registry.lei || verified.registry.registeredAs) && (
+                      <div className="pt-2 border-t" style={{ borderColor: "var(--hairline)" }}>
+                        <p className="kv-key mb-1">Registered identity</p>
+                        <div className="space-y-1 text-[11px]" style={{ color: "var(--text-2)" }}>
+                          {verified.registry.legalName && (
+                            <p className="break-words">
+                              <span style={{ color: "var(--text-3)" }}>Legal name </span>
+                              <span style={{ color: "var(--text)" }}>{verified.registry.legalName}</span>
+                            </p>
+                          )}
+                          {verified.registry.registeredAs && (
+                            <p className="break-all">
+                              <span style={{ color: "var(--text-3)" }}>Register no. </span>
+                              <span className="tabular-nums" style={{ color: "var(--text)" }}>{verified.registry.registeredAs}</span>
+                            </p>
+                          )}
+                          {verified.registry.lei && (
+                            <p className="break-all">
+                              <span style={{ color: "var(--text-3)" }}>LEI </span>
+                              <span className="tabular-nums" style={{ color: "var(--text)" }}>{verified.registry.lei}</span>
+                            </p>
+                          )}
+                          {verified.registry.legalForm && (
+                            <p className="break-words">
+                              <span style={{ color: "var(--text-3)" }}>Legal form </span>
+                              {verified.registry.legalForm}
+                            </p>
+                          )}
+                          {verified.registry.legalAddress && (
+                            <p className="break-words">
+                              <span style={{ color: "var(--text-3)" }}>Registered office </span>
+                              {verified.registry.legalAddress}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 pt-1">
+                            {verified.registry.entityStatus && (
+                              <TBadge
+                                role={verified.registry.entityStatus === "ACTIVE" ? "ok" : "warn"}
+                                glyph={verified.registry.entityStatus === "ACTIVE" ? "\u2713" : "\u25B3"}
+                                title="Entity status as held by the register"
+                              >
+                                {verified.registry.entityStatus}
+                              </TBadge>
+                            )}
+                            {verified.registry.corroborationLevel && (
+                              <TBadge
+                                ghost
+                                role="muted"
+                                glyph="\u25C8"
+                                title="How thoroughly the register corroborated this record against the national source"
+                              >
+                                {verified.registry.corroborationLevel.replace(/_/g, " ").toLowerCase()}
+                              </TBadge>
+                            )}
+                          </div>
+                          {verified.registry.lastUpdated && (
+                            <p className="text-[8px] pt-1" style={{ color: "var(--text-3)" }}>
+                              Register last updated this record on {verified.registry.lastUpdated}. We read it, we do not maintain it.
+                            </p>
+                          )}
+                          {verified.registry.attribution && (
+                            <p className="text-[8px] break-words" style={{ color: "var(--text-3)" }}>
+                              {verified.registry.attribution}
+                            </p>
+                          )}
+                        </div>
                       </div>
                     )}
 

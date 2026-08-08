@@ -1433,3 +1433,13 @@ long extraction is at least as exposed there.
 - [x] Document which passes need an LLM vs pure deterministic parsing, with measured evidence
 - [ ] Zauba adapter — deferred: 403 blocks direct fetch and Jina returns a JS shell
 - [ ] IndiaMART/Justdial adapters — deferred: no measured contacts absent from first-party pages
+
+## Officer provenance surfaced in the UI
+- [x] Show officer evidence tier badge (registry filing / own page / page text / AI-asserted) on each person row
+- [x] Show dated provenance line ("As filed at MCA, retrieved <date>") instead of an undated claim
+- [x] Restrict "current as filed" wording to the registry-filed tier; weaker tiers read "as published"
+- [x] Render the registered identity block (LEI, register no., legal form, registered office, status)
+- [x] Carry evidence tier + DIN into the clipboard export so pasted rows keep their provenance
+- [x] Correct empty-state copy that claimed registry records were checked when none were reachable
+- [ ] Purge stale pre-fix stored contacts — several leads still show harvested timestamps as phone numbers (boAt row shows 1705399424, which is 2024-01-16 as a Unix timestamp)
+- [ ] Add a "re-extract" bulk action so leads processed under the old pipeline can be refreshed
