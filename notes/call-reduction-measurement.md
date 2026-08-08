@@ -210,3 +210,86 @@ The gate's substitution block maps `preHarvest.emails` / `preHarvest.phones` int
 
 Tests: `elfCodes.test.ts` (9) + `callReduction.test.ts` (10, incl. two new
 regression cases). 19 pass.
+
+## Nykaa + boAt re-validation (08 Aug) — both LLM passes 429'd, deterministic held
+
+Both runs hit OpenRouter 429 through all three backoff waits (Groq "could not
+serve" first). So this is a **degraded-path** validation, not a clean comparison —
+but it is the more informative one, because it shows what the deterministic layers
+deliver with no model at all.
+
+### Nykaa (870006) — clear improvement
+
+| Field | BEFORE (stored) | AFTER (deterministic only) |
+|---|---|---|
+| legalName | Nykaa E-Retail Private Limited | NYKAA E- RETAIL LIMITED (registry) |
+| registry | (none) | GLEIF LEI=335800V3PC35565LR714, CIN U74999MH2017PLC291558, form=**Public Limited Company** |
+| people | 0 | **6** incl. 4 with DIN (Falguni Nayar 00003633, Anchit Nayar 08351358, ...) |
+| phones | (none) | 1800-267-4444, 1800-266-3333 |
+| industry/location/companySize | E-retail / India / Private limited company | **empty** |
+
+Two things to note. The ELF fix works end to end — `form=Public Limited Company`,
+not `DDKQ`. And the stored legal form was *wrong*: it said "Private limited company"
+while the register says public. The rename (E-Retail Private -> E- RETAIL LIMITED)
+is exactly the staleness the registry layer exists to catch.
+
+### boAt (870009) — improvement, but the old artefacts are still stored
+
+| Field | BEFORE (stored) | AFTER |
+|---|---|---|
+| people | 0 | **8** filed directors |
+| phones | **1705399424, 7-9083-510** | (none) |
+| registry | (none) | (none) — GLEIF miss under this name |
+
+The two stored boAt phones are precisely the artefacts the harvester now rejects: a
+Unix epoch and a truncated fragment. Confirms the guards work and confirms the
+stored rows are stale.
+
+## DEFECT 3: degraded runs blank fields that were previously populated
+
+When the profile pass 429s and the gate did NOT fire, `industry`, `location` and
+`companySize` come back **empty** — overwriting values the stored extract already
+had ("E-retail", "India"). Degradation should never be a regression: if the model is
+unavailable, the previously known value is better than nothing. The fallback needs to
+carry `lead.industry` / `lead.location` / `lead.companySize` through, exactly as the
+gate path already does.
+
+## DEFECT 4 — NOT A DEFECT: my harness read the wrong field name
+
+Every person printed `-` for the tier, but the field on `VerifiedPerson` is
+`evidence` (values `registry_filing` | `first_party_page` | `page_text` | `model`),
+declared at verifiedExtraction.ts:246. My harness read `q.evidenceTier`, which does
+not exist, so it printed the fallback dash for every row regardless of the real
+value. The tier IS set — line 1286 assigns `evidence: "registry_filing"` when a filed
+officer is added, and 1263 upgrades an existing person's tier on match.
+
+No code change needed. Recorded because "the badge is broken" and "my probe was
+broken" look identical in output and only one of them is worth fixing.
+
+Also: 113s (Nykaa) and 221s (boAt) per run, almost entirely the 70s of 429 backoff
+per pass. Two passes both backing off serially = 140s of pure waiting.
+
+## Measured before/after (final)
+
+Calls per lead, counted from the distinct `llm_usage.label` values the pipeline emits:
+
+| | Before | After |
+|---|---|---|
+| research & score | 1 | 1 |
+| contactEnrichment (combined path) | 1 | **0** — deterministicOnly mode |
+| verifiedExtraction.people | 1 | 1 |
+| verifiedExtraction.profile | 1 | **0 or 1** — gated |
+| **total** | **4** | **2–3** |
+
+Leads/day at Groq's ~200k token/day ceiling: **~17 → ~34** in the fully-gated case,
+~22 when the profile pass still runs. The reduction is multiplicative with any added
+rung, so adding Gemini later compounds rather than competes.
+
+Not counted as a win: the standalone "Find contact info" button still makes its
+enrichment LLM call, and should — a user pressing it explicitly wants the model's
+reading. Only the combined extract path skips it, because there the extraction pass
+immediately re-derives the same facts.
+
+Test state: 1449 pass, 94 files, tsc clean. One transient
+`UND_ERR_CONNECT_TIMEOUT` on the first run of the suite (a live-network spec);
+re-ran clean, so it is sandbox network flakiness, not a regression.

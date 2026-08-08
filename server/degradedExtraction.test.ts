@@ -110,4 +110,32 @@ describe("extraction degrades instead of failing when a model pass is rate-limit
     const result = await extractVerifiedInfo(lead, null);
     expect(result.degraded).toBeUndefined();
   });
+
+  /**
+   * Measured on Nykaa: the profile pass 429'd and the extract came back with empty
+   * industry and location, overwriting the "E-retail" / "India" the lead already
+   * carried. Losing known data because a model was busy is a worse outcome than not
+   * running at all, so the fallback must preserve rather than blank.
+   */
+  it("preserves the lead's known profile fields when the profile pass is rate-limited", async () => {
+    providerJsonCall.mockRejectedValue(new Error("OpenRouter rate-limited (429) after 3 retries"));
+    const { extractVerifiedInfo } = await import("./verifiedExtraction");
+    const lead = {
+      id: 1,
+      userId: 1,
+      companyName: "Example Limited",
+      website: "https://example.com",
+      industry: "E-retail",
+      location: "Bengaluru, India",
+      companySize: "Private limited company",
+    } as never;
+
+    const result = await extractVerifiedInfo(lead, null);
+
+    expect(result.degraded).toContain("429");
+    // Not blanked by the failure.
+    expect(result.profile.industry).toBe("E-retail");
+    expect(result.profile.location).toBe("Bengaluru, India");
+    expect(result.profile.companySize).toBe("Private limited company");
+  });
 });

@@ -1059,13 +1059,18 @@ ${evidence}`;
       };
     },
   }), {
-    companyDomain: "",
-    legalName: "",
-    industry: "",
-    location: "",
-    companySize: "",
-    companyEmails: [] as { value: string; source: string }[],
-    companyPhones: [] as { value: string; source: string }[],
+    // Degradation must not be a regression. An empty fallback here overwrote fields
+    // the lead already carried — a rate-limited model turned a populated "E-retail /
+    // India" into blanks, which is worse than the pre-extraction state. Fall back to
+    // what is already known: registry first (citable), then the lead's own stored
+    // values, then the deterministic harvest for contacts.
+    companyDomain: leadDomain,
+    legalName: registryEarly?.legalName ?? "",
+    industry: (lead.industry || "").trim(),
+    location: registryEarly?.legalAddress ?? (lead.location || "").trim(),
+    companySize: displayLegalForm(registryEarly?.legalForm) || (lead.companySize || "").trim(),
+    companyEmails: preHarvest.emails.map(e => ({ value: e.value, source: e.source })),
+    companyPhones: preHarvest.phones.map(p => ({ value: p.value, source: p.source })),
     summary: "",
   }, "profile pass");
 
