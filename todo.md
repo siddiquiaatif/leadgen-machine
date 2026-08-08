@@ -1395,10 +1395,41 @@ long extraction is at least as exposed there.
 ## Hybrid extraction pipeline (steps 1-5: deterministic retrieval, LLM as judge)
 - [x] Step 2 — sitemap page discovery: read robots.txt, follow sitemap index, rank real page URLs by contact-likelihood
 - [x] Step 2 — drop locale-duplicate pages (/en-my/, /en-sg/) so fetch slots are not wasted on stubs
-- [ ] Step 1 — GLEIF identity resolution called before the LLM pass; LEI/CIN/legal name/registered address as authoritative
-- [ ] Step 1 — registryIdentity block added to VerifiedExtract so identifiers have somewhere to land
+- [x] Step 1 — GLEIF identity resolution called before the LLM pass; LEI/CIN/legal name/registered address as authoritative
+- [x] Step 1 — registryIdentity block added to VerifiedExtract so identifiers have somewhere to land
+- [x] Step 1 — normalise free-text country hints to ISO codes (GLEIF silently returns zero records for "Mumbai, India")
 - [x] Step 4 — harvest runs on FULL fetched text; truncation applies only to the model prompt
-- [ ] Step 5 — MX-based domain grading: classify candidate email domains as live/dead mail before presenting
+- [x] Step 5 — MX-based domain grading: classify candidate email domains as live/dead mail before presenting
 - [x] Precision guard: reject Unix-timestamp and date-like digit runs that regex mistakes for phone numbers
 - [x] Precision guard: separate own-domain contacts from third-party/partner domains in harvest output
-- [ ] Validate the wired pipeline end-to-end on a company other than boAt
+- [x] Validate the wired pipeline end-to-end on a company other than boAt (Nykaa + Zoho)
+- [x] Precision guard: phone matcher must not span newlines (IR table cells were joined into fake numbers)
+- [x] Precision guard: reject fiscal-year labels (2025-26) that pass every structural phone test
+- [x] Capture GSTIN as a registry identifier (printed beside the CIN on IR pages)
+- [x] Exclude product-documentation trees (/kb/x/, /help/x/) from discovery ranking
+- [x] Merge seeds with sitemap hits by score so a high-scoring /contact-us outranks a product support page
+
+## Management/officer extraction (names + titles, kept current)
+- [x] Reject soft-404 pages via the Jina `Title:` line (boAt returns 28.7KB "404 Not Found" bodies that pass the 400-char guard)
+- [x] Seed officer/board page paths in discovery (/board-of-directors, /leadership, /our-team, /management)
+- [x] Deterministic officer harvester: Name + closed-vocabulary title on board pages, recall-only
+- [x] Record retrievedAt + source per person; only claim "current" from a registry with cessation dates
+- [ ] Surface officer currency honestly in the UI rather than implying live registry verification
+## Parallel multi-source grounding (directories + registries)
+- [x] Probe Zauba, Tofler, MCA, IndiaMART, Justdial for live fetchability and data shape before building adapters
+- [x] Fix anchored heading regex in searchViaJina so numbered-list Bing results parse (silent recall loss today)
+- [x] Make search return a discriminated result so "no results" is distinguishable from "parser failed"
+- [x] Stop truncating search-result pages — results sit mid-body and were being cut out entirely
+- [x] Fix base64 padding in the Bing redirect unwrapper; treat relative Bing paths as chrome
+- [x] Build the Tofler adapter: CIN in, filed officers + registered details out, no API key
+- [x] Scope registered-details parsing to its own block (page-wide labels collided with table headers)
+- [x] Anchor the details block by label density rather than first occurrence
+- [x] Reject source-truncated emails (require a 2+ char TLD)
+- [x] Wire MCA filing data into extraction, chained off the CIN GLEIF returns
+- [x] Add a `registry_filing` evidence tier and `din` field to VerifiedPerson
+- [x] Merge filed officers into the people list, upgrading weaker tiers for the same person
+- [x] Restrict "current" role claims to registry-filed officers only
+- [x] Validate live: Nykaa 13 officers, boAt 10 officers, both with DINs and designations
+- [x] Document which passes need an LLM vs pure deterministic parsing, with measured evidence
+- [ ] Zauba adapter — deferred: 403 blocks direct fetch and Jina returns a JS shell
+- [ ] IndiaMART/Justdial adapters — deferred: no measured contacts absent from first-party pages

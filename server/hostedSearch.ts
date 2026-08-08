@@ -71,6 +71,30 @@ const TAIL_BUDGET = 2600;
 const MIN_USEFUL_PAGE = 400;
 
 /**
+ * Titles that mean "this page does not exist" despite an HTTP 200 and a large body.
+ *
+ * Size alone cannot detect these. Measured on boat-lifestyle.com, every guessed path
+ * (`/leadership`, `/board-of-directors`, `/team`, ...) returns roughly 28,700 bytes
+ * with `Title: 404 Not Found` — seventy times the MIN_USEFUL_PAGE floor, because the
+ * body is a full storefront shell wrapped around a "not found" message. Left
+ * unchecked, each one occupies a fetch slot AND injects an entire navigation menu
+ * into the grounding set, where a model may read shop categories as company facts.
+ *
+ * Jina surfaces the document title on its first line, which is the cheapest reliable
+ * signal available: the site itself is declaring the page missing.
+ */
+const SOFT_404_TITLE_RE =
+  /^\s*(?:404|error\s*404)\b|\b(?:page\s+not\s+found|not\s+found|page\s+doesn'?t\s+exist|page\s+unavailable|we\s+can'?t\s+seem\s+to\s+find)\b/i;
+
+/**
+ * True when Jina's `Title:` line declares the page missing.
+ * Exported for tests; the live false-positive class this closes is boAt's.
+ */
+export function isSoft404Title(title: string): boolean {
+  return SOFT_404_TITLE_RE.test(title.trim());
+}
+
+/**
  * How many sitemap-discovered pages may enter the candidate list.
  *
  * Five is chosen against the fetch ceiling below rather than by taste: enough to
@@ -92,6 +116,14 @@ const CONTACT_PATHS = [
   "/contact/",
   "/about",
   "/about-us",
+  // Officer/board pages. Named people are a first-class extraction target, and these
+  // are the only first-party pages that carry a CURRENT board — a company removes a
+  // departed director from its own board page, whereas a news article never updates.
+  // Verified live: nykaa.com/board-of-directors lists all 11 directors with exact
+  // titles. Each costs one fetch slot, and soft-404s are now rejected, so sites that
+  // lack these pages pay only the request.
+  "/board-of-directors",
+  "/leadership",
   "/imprint",
   "/impressum",
   "/legal",
@@ -112,7 +144,7 @@ function headAndTail(text: string): string {
  * Fetch one URL through Jina Reader and return it as a `SearchResult`.
  * Returns `null` on any failure so the caller can skip it silently.
  */
-async function jinaFetch(url: string): Promise<SearchResult | null> {
+async function jinaFetch(url: string, opts?: { fullBody?: boolean }): Promise<SearchResult | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), JINA_TIMEOUT_MS);
   try {
@@ -131,11 +163,20 @@ async function jinaFetch(url: string): Promise<SearchResult | null> {
     // Extract title from the first "Title: ..." line Jina inserts
     const titleMatch = /^Title:\s*(.+)$/m.exec(text);
     const title = titleMatch ? titleMatch[1].trim() : url;
+    // A site declaring its own page missing is authoritative — drop it even though the
+    // body is large enough to pass the size floor.
+    if (isSoft404Title(title)) return null;
     // Strip Jina metadata header lines to get clean content
     const content = text
       .replace(/^(Title|URL Source|Published Time|Markdown Content):[^\n]*\n/gm, "")
       .trim();
-    return { title, url, content: headAndTail(content) };
+    // Search-engine result pages must not be head/tail truncated. Bing puts ~2,700
+    // characters of navigation chrome before the first organic result, so a
+    // 2,600-char head budget cut the body off immediately before the results and
+    // the tail landed in the footer — the parser then saw a page with links but no
+    // headings and reported zero. Content pages still get truncated, because there
+    // the goal is token economy rather than completeness.
+    return { title, url, content: opts?.fullBody ? content : headAndTail(content) };
   } catch {
     return null;
   } finally {
@@ -305,58 +346,130 @@ async function fetchFirstLive(urls: string[], want: number): Promise<SearchResul
  *
  * Returns SearchResult[] in the same shape as Jina Reader returns.
  */
-export async function searchViaJina(query: string): Promise<SearchResult[]> {
-  const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
-  const result = await jinaFetch(bingUrl);
-  if (!result) return [];
 
-  // Parse the markdown to extract individual search results
-  // Bing via Jina returns lines like: ## [Title](url)\nSnippet text
-  const lines = result.content.split("\n");
-  const results: SearchResult[] = [];
-  let i = 0;
-  while (i < lines.length && results.length < RESULTS_PER_QUERY) {
-    const line = lines[i].trim();
-    // Match markdown link headings: ## [Title](url) or ## [**Title**](url)
-    const headingMatch = /^#{1,3}\s+\[([^\]]+)\]\(([^)]+)\)/.exec(line);
-    if (headingMatch) {
-      const rawTitle = headingMatch[1].replace(/\*\*/g, "").trim();
-      const rawUrl = headingMatch[2];
-      // Skip Bing tracking URLs and ads
-      if (rawUrl.startsWith("https://www.bing.com/ck/") || rawUrl.startsWith("http://www.bing.com/ck/")) {
-        // Extract the real URL from the Bing redirect if possible
-        const uParam = /[?&]u=a1([A-Za-z0-9+/=]+)/.exec(rawUrl);
-        let realUrl = rawUrl;
-        if (uParam) {
-          try {
-            realUrl = Buffer.from(uParam[1], "base64").toString("utf-8");
-          } catch { /* keep rawUrl */ }
-        }
-        // Collect snippet from next non-empty line
-        let snippet = "";
-        let j = i + 1;
-        while (j < lines.length && !lines[j].trim().startsWith("#")) {
-          const t = lines[j].trim();
-          if (t && !t.startsWith("[") && !t.startsWith("!")) { snippet = t; break; }
-          j++;
-        }
-        if (rawTitle && snippet) {
-          results.push({ title: rawTitle, url: realUrl, content: snippet });
-        }
-      } else if (rawUrl.startsWith("http")) {
-        let snippet = "";
-        let j = i + 1;
-        while (j < lines.length && !lines[j].trim().startsWith("#")) {
-          const t = lines[j].trim();
-          if (t && !t.startsWith("[") && !t.startsWith("!")) { snippet = t; break; }
-          j++;
-        }
-        if (rawTitle && snippet) {
-          results.push({ title: rawTitle, url: rawUrl, content: snippet });
-        }
-      }
-    }
-    i++;
+/**
+ * Outcome of a search attempt.
+ *
+ * The previous signature returned `SearchResult[]`, which collapsed three very
+ * different situations into the same empty array: the fetch failed, the page had
+ * no results, or the page had results the parser could not read. That third case
+ * was live in production — Bing sometimes renders results as a numbered list
+ * (`2.   ## [Title](url)`), and the parser's `^#{1,3}` anchor discarded every one
+ * of them while reporting a clean zero.
+ *
+ * `status` makes the difference legible so a parser regression shows up in logs
+ * instead of looking like a company with no web presence.
+ */
+export type SearchOutcome =
+  | { status: "ok"; results: SearchResult[] }
+  | { status: "empty"; results: [] }
+  | { status: "unreadable"; results: []; linkCount: number }
+  | { status: "fetch_failed"; results: [] };
+
+/** Decode a Bing `/ck/a?...&u=a1<base64>` redirect back to the real target. */
+function unwrapBingRedirect(rawUrl: string): string {
+  if (!/^https?:\/\/www\.bing\.com\/ck\//.test(rawUrl)) return rawUrl;
+  const uParam = /[?&]u=a1([A-Za-z0-9+/=_-]+)/.exec(rawUrl);
+  if (!uParam) return rawUrl;
+  try {
+    // Bing uses URL-safe base64 with the padding stripped. Node's Buffer is
+    // lenient about a missing final group but silently truncates the last
+    // characters, which mangled every decoded URL — so pad explicitly.
+    const b64 = uParam[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = Buffer.from(padded, "base64").toString("utf-8");
+    // Bing's own nav links decode to site-relative paths ("/images/search?...").
+    // Only absolute results are real destinations.
+    return /^https?:\/\//.test(decoded) ? decoded : "";
+  } catch {
+    return rawUrl;
   }
-  return results;
+}
+
+/**
+ * Parse Bing-via-Jina markdown into results.
+ *
+ * Exported for tests: the parser is the fragile part of this path, so it is
+ * verified against captured real-world response shapes rather than only through
+ * a live call.
+ *
+ * Deliberately tolerant about where the heading sits on the line. Bing has been
+ * observed emitting both `## [Title](url)` and `2.   ## [Title](url)`, and the
+ * list-prefixed form is not an edge case — it appeared on a routine query.
+ */
+export function parseBingMarkdown(markdown: string, limit = RESULTS_PER_QUERY): SearchOutcome {
+  const lines = markdown.split("\n");
+  const results: SearchResult[] = [];
+  const seenUrls = new Set<string>();
+
+  // Heading may be preceded by list numbering/bullets and whitespace.
+  const HEADING = /^(?:\s*(?:\d+\.|[-*+]))?\s*#{1,3}\s+\[([^\]]+)\]\(([^)]+)\)/;
+
+  for (let i = 0; i < lines.length && results.length < limit; i++) {
+    const m = HEADING.exec(lines[i]);
+    if (!m) continue;
+
+    const title = m[1].replace(/\*\*/g, "").trim();
+    const url = unwrapBingRedirect(m[2]);
+    if (!title || !/^https?:\/\//.test(url)) continue;
+
+    // Drop Bing's own chrome and any redirect we failed to unwrap: a tracking
+    // URL is useless downstream because nothing can fetch or cite it.
+    if (/^https?:\/\/(?:www\.)?bing\.com\//.test(url)) continue;
+
+    const key = url.replace(/\/+$/, "");
+    if (seenUrls.has(key)) continue;
+
+    // Snippet is the first prose line before the next heading. Skip image and
+    // link-only lines, which carry no descriptive text.
+    let snippet = "";
+    for (let j = i + 1; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (HEADING.test(lines[j])) break;
+      if (!t || t.startsWith("[") || t.startsWith("!") || t.startsWith("*")) continue;
+      snippet = t;
+      break;
+    }
+
+    seenUrls.add(key);
+    // A result with no snippet is still worth keeping: the URL alone is
+    // fetchable, and retrieval matters more than the summary line.
+    results.push({ title, url, content: snippet });
+  }
+
+  if (results.length > 0) return { status: "ok", results };
+
+  // Nothing parsed. Decide whether the page genuinely had no results or the
+  // parser failed, by counting markdown links that look like real destinations.
+  const linkCount = (markdown.match(/\]\(https?:\/\//g) || []).length;
+  const nonBingLinks = (markdown.match(/\]\((?!https?:\/\/(?:www\.)?bing\.com)https?:\/\//g) || []).length;
+  if (nonBingLinks >= 3) return { status: "unreadable", results: [], linkCount };
+  return { status: "empty", results: [] };
+}
+
+/**
+ * Search the web and report how it went.
+ *
+ * Kept separate from `searchViaJina` so existing array-returning callers do not
+ * have to change, while new code can inspect the outcome.
+ */
+export async function searchViaJinaDetailed(query: string): Promise<SearchOutcome> {
+  const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
+  const result = await jinaFetch(bingUrl, { fullBody: true });
+  if (!result) return { status: "fetch_failed", results: [] };
+
+  const outcome = parseBingMarkdown(result.content);
+  if (outcome.status === "unreadable") {
+    // Loud on purpose: this means the upstream markup changed and recall is
+    // silently dropping. Without this line the failure is invisible.
+    console.warn(
+      `[search] Bing markdown unreadable for "${query}" — ${outcome.linkCount} link(s) present but 0 parsed. Parser likely stale.`,
+    );
+  }
+  return outcome;
+}
+
+export async function searchViaJina(query: string): Promise<SearchResult[]> {
+  const outcome = await searchViaJinaDetailed(query);
+  return outcome.results;
 }

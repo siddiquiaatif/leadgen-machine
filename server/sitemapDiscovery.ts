@@ -68,6 +68,19 @@ const RANK_RULES: Array<[RegExp, number]> = [
   [/\/contact(-?us|-?info)?\/?$/i, 100],
   [/\/(contact|contact-us|contactus)(\/|\?|$)/i, 100],
   [/\/[^/]*investor[^/]*(\/|\?|$)/i, 95],
+  /**
+   * Board and leadership pages, ranked just below investor pages.
+   *
+   * These are the highest-value source for named officers, because a company edits
+   * its own board page when a director leaves — no other free source is self-updating
+   * in that way. Verified live: nykaa.com/board-of-directors carries all 11 directors
+   * with their exact titles, matching its FY26 filings.
+   *
+   * `\b` around `board` prevents matching `keyboard`, `surfboard`, `snowboard` —
+   * a real risk on retail sitemaps.
+   */
+  [/\/[^/]*\b(board[-_]?of[-_]?directors|board[-_]?members)\b[^/]*(\/|\?|$)/i, 94],
+  [/\/[^/]*(leadership|key[-_]?managerial|management[-_]?team|our[-_]?team|senior[-_]?management)[^/]*(\/|\?|$)/i, 84],
   [/\/[^/]*(grievance|nodal[-_]?officer)[^/]*(\/|\?|$)/i, 92],
   [/\/[^/]*(corporate|company[-_]?info)[^/]*(\/|\?|$)/i, 88],
   [/\/[^/]*(imprint|impressum|mentions[-_]?legales)[^/]*(\/|\?|$)/i, 86],
@@ -353,6 +366,11 @@ export async function discoverContactPages(website: string, limit = 8): Promise<
 export const CORPORATE_SEED_PATHS: readonly string[] = [
   "/contact-us", "/contact", "/pages/contact-us", "/pages/contact",
   "/investor-relations", "/pages/investor-relations", "/investors",
+  // Officer pages: one seed slot for the whole "people" meaning, tried in the order
+  // sites actually use. Listed companies favour /board-of-directors; private ones
+  // favour /leadership or /our-team.
+  "/board-of-directors", "/investor-relations/board-of-directors",
+  "/leadership", "/our-team", "/management", "/pages/leadership",
   "/about-us", "/about", "/pages/about-us", "/company/about-us",
   "/terms-conditions", "/terms-and-conditions", "/terms",
   "/privacy-policy", "/pages/privacy-policy",
@@ -449,6 +467,14 @@ export function withCorporateSeeds(
 function seedMeaning(path: string): string {
   const p = path.toLowerCase().replace(/^\/pages\//, "/").replace(/^\/company\//, "/");
   if (/contact|customer-care|support/.test(p)) return "contact";
+  // All officer-page spellings collapse to one meaning. Six seeds compete for a
+  // single slot, so a site that names it /leadership is covered without six dead
+  // requests being spent on a site that names it /board-of-directors.
+  // NOTE: this must precede the /investor/ test — /investor-relations/board-of-directors
+  // is an officer page, not a second investor page.
+  if (/board-of-directors|board-members|leadership|our-team|management|key-managerial/.test(p)) {
+    return "officers";
+  }
   if (/investor/.test(p)) return "investor";
   if (/about/.test(p)) return "about";
   if (/terms/.test(p)) return "terms";

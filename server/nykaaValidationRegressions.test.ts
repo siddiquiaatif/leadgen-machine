@@ -97,10 +97,23 @@ describe("corporate seeds are capped and de-duplicated by meaning", () => {
     expect(seeds.length).toBeLessThanOrEqual(4);
   });
 
-  it("keeps sitemap-confirmed pages ahead of guessed seeds", () => {
+  it("breaks a score tie toward the sitemap-confirmed page", () => {
+    // Provenance is the tie-breaker, not the primary sort key. Seeds also carry a -5
+    // penalty, so an identically-named confirmed page always wins.
+    const sitemapHits = [{ url: "https://www.nykaa.com/contact-us", score: 95 }];
+    const seeded = withCorporateSeeds("https://www.nykaa.com", sitemapHits, 6);
+    expect(seeded[0].url).toBe("https://www.nykaa.com/contact-us");
+  });
+
+  it("lets a high-scoring corporate seed outrank an unrelated confirmed page", () => {
+    // The Zoho lesson as an expectation: /real-page exists but scores 0 for contact
+    // likelihood, so it must not consume the first fetch slot ahead of /contact-us.
+    // Ordering by provenance instead of score spent Zoho's whole budget on product
+    // documentation before reaching any corporate page.
     const sitemapHits = [{ url: "https://www.nykaa.com/real-page", score: 20 }];
     const seeded = withCorporateSeeds("https://www.nykaa.com", sitemapHits, 6);
-    expect(seeded[0].url).toBe("https://www.nykaa.com/real-page");
+    expect(seeded[0].url).toMatch(/contact/);
+    expect(seeded.some(p => p.url === "https://www.nykaa.com/real-page")).toBe(true);
   });
 
   it("does not duplicate a path already found in the sitemap", () => {

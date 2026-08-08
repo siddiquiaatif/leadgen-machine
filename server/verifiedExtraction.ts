@@ -6,6 +6,8 @@ import { getOrAssess } from "./deliverabilityStore";
 import { providerJsonCall } from "./aiProvider";
 import { asArray, asString, asValueSource, groundWithPages } from "./localAiJson";
 import { harvestContacts } from "./contactHarvest";
+import { harvestOfficers } from "./officerHarvest";
+import { fetchToflerByCin, isValidCin, type ToflerOfficer } from "./toflerAdapter";
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 import { resolveViaGleif } from "./registry/gleif";
 
@@ -99,7 +101,7 @@ export async function resolveRegistryIdentity(
     const res = await resolveViaGleif(name, hint ? { country: hint } : {});
     if (res.outcome !== "resolved" || !res.record) return undefined;
     const r = res.record;
-    return {
+    const identity: RegistryIdentity = {
       lei: r.lei,
       legalName: r.legalName,
       country: r.country,
@@ -113,6 +115,35 @@ export async function resolveRegistryIdentity(
       source: "GLEIF",
       attribution: res.attribution,
     };
+
+    /**
+     * Second hop: GLEIF gives the CIN but not the board. MCA filing data does, keyed
+     * by exactly that CIN — so the two chain into a deterministic name-to-officers
+     * path with no search engine and no model involved.
+     *
+     * Deliberately sequential rather than parallel: the CIN is the input, so there is
+     * nothing to look up until GLEIF answers. Guarded so an unreachable source leaves
+     * the GLEIF identity intact instead of losing it.
+     */
+    if (identity.registeredAs && isValidCin(identity.registeredAs)) {
+      try {
+        const filed = await fetchToflerByCin(identity.registeredAs);
+        if (filed.status === "ok" && filed.record.officers.length > 0) {
+          identity.filedOfficers = filed.record.officers.map((o: ToflerOfficer) => ({
+            name: o.name,
+            designation: o.designation,
+            din: o.din,
+            tenure: o.tenure,
+          }));
+          identity.filedOfficersSource = filed.record.sourceUrl;
+          identity.filedOfficersRetrievedAt = filed.record.retrievedAt;
+        }
+      } catch {
+        // Filing source unavailable: keep the GLEIF identity, drop the officers.
+      }
+    }
+
+    return identity;
   } catch {
     return undefined;
   }
@@ -173,6 +204,45 @@ export interface VerifiedPerson {
   phones: VerifiedPhone[];
   linkedinUrl: string;
   source: string;
+  /**
+   * How this person's name and title were obtained.
+   *
+   * This distinction is the whole basis for trusting the record:
+   *   "registry_filing" — filed with the national register, carrying a DIN. The
+   *                        strongest tier: a statutory filing, not a web page. Only
+   *                        source that can support a currency claim, because the
+   *                        register records cessation as well as appointment.
+   *   "first_party_page" — read verbatim off a page on the company's own domain
+   *                        (a board or leadership page). Self-updating: a company
+   *                        removes a departed director from its own board page.
+   *   "page_text"        — read verbatim off some other fetched page (About, news,
+   *                        aggregator). Literally present, but the page may be old.
+   *   "model"            — asserted by the LLM. May be correct, may be from an
+   *                        unrelated company on a contaminated aggregator page.
+   */
+  evidence?: "registry_filing" | "first_party_page" | "page_text" | "model";
+  /**
+   * Director Identification Number, present only for `registry_filing` people.
+   *
+   * This is what makes a filed officer verifiable independently of us: a DIN
+   * resolves to one natural person in the register, so two directors sharing a
+   * common name remain distinguishable.
+   */
+  din?: string;
+  /**
+   * URL the name/title pair was literally read from. Absent for `evidence: "model"`,
+   * which is exactly the point — an unciteable person is visibly unciteable.
+   */
+  evidenceUrl?: string;
+  /**
+   * When the evidence page was retrieved (epoch ms).
+   *
+   * Officer data has no expiry we can observe: a board page fetched today reflects
+   * the board today, but nothing tells us when it will next change. Recording the
+   * retrieval time lets the UI say "as published on <date>" instead of implying a
+   * live registry check that never happened.
+   */
+  retrievedAt?: number;
 }
 
 export interface VerifiedEmail {
@@ -314,6 +384,23 @@ export interface RegistryIdentity {
    * being extracted by `harvestContacts` and then silently discarded.
    */
   harvestedIds?: { value: string; source: string }[];
+  /**
+   * Officers as filed with the national register, sourced from MCA filing data.
+   *
+   * Separate from the `people` list because this is a filing-derived claim with a
+   * DIN behind each name, not a name a model read off a web page. Populated only
+   * for Indian companies, and only when a CIN is known.
+   */
+  filedOfficers?: {
+    name: string;
+    designation: string;
+    din?: string;
+    tenure?: string;
+  }[];
+  /** Which source supplied `filedOfficers`, for display and audit. */
+  filedOfficersSource?: string;
+  /** When `filedOfficers` was retrieved, so staleness is visible rather than assumed. */
+  filedOfficersRetrievedAt?: string;
 }
 
 interface RawExtract {
@@ -881,10 +968,148 @@ ${evidence}`;
       phones,
       linkedinUrl: /^https?:\/\/(www\.)?linkedin\.com\//i.test((p.linkedinUrl || "").trim()) ? p.linkedinUrl.trim() : "",
       source: (p.source || "leadership research").slice(0, 300),
+      // Everything from the LLM pass is marked `model` up front. Anything the
+      // deterministic harvester can corroborate is upgraded below.
+      evidence: "model",
     });
   }
 
-  const dedupedPeople = dedupePeople(people).sort((a, b) => rolePriority(a.role) - rolePriority(b.role));
+  // ---------------------------------------------------------------------------
+  // Deterministic officer harvest.
+  //
+  // Same rationale as the contact harvester: the model is a recall bottleneck. On a
+  // board page listing eleven directors it typically names three or four. Regex has
+  // perfect recall over literal text, so every (name, title) pair visibly present on
+  // a fetched page reaches the list.
+  //
+  // It also supplies the provenance the model cannot: each harvested pair carries the
+  // URL it was read from. That is what separates "Nykaa publishes this director on its
+  // own board page" from "a model asserted this director", which previously looked
+  // identical in the output.
+  //
+  // Harvest runs on fullText for the same reason as contacts — the eleventh director
+  // is routinely past any prompt-sized window.
+  const officerCandidates = harvestOfficers(
+    (grounding?.pages ?? []).map(pb => ({ url: pb.url, text: pb.fullText || pb.text })),
+  );
+  const retrievedAt = Date.now();
+
+  // Upgrade model-asserted people that the harvester independently corroborates, then
+  // append the ones the model missed entirely.
+  const nameKey = (n: string) => n.toLowerCase().replace(/[^a-z]/g, "");
+  const byName = new Map(people.map(p => [nameKey(p.name), p]));
+
+  for (const cand of officerCandidates) {
+    if (!isValidName(cand.name)) continue;
+    const key = nameKey(cand.name);
+    const existing = byName.get(key);
+    if (existing) {
+      // Corroboration: the model named this person AND they appear verbatim on a
+      // fetched page. Attach the citation and upgrade the evidence tier.
+      if (existing.evidence === "model") {
+        existing.evidence = cand.fromOfficerPage ? "first_party_page" : "page_text";
+        existing.evidenceUrl = cand.source;
+        existing.retrievedAt = retrievedAt;
+        // Prefer the published title over the model's paraphrase — the page is the
+        // company's own wording, which matters for titles like "CEO Designate".
+        if (cand.title) existing.title = cand.title.slice(0, 200);
+      }
+      continue;
+    }
+    // A person the model omitted. Contacts are left empty rather than guessed: the
+    // harvester found a name and title, not an inbox.
+    const person: VerifiedPerson = {
+      name: cand.name.trim(),
+      title: cand.title.slice(0, 200),
+      // Deliberately NOT "current". A name on a page proves publication, not tenure.
+      // Only a register with cessation dates can support a currency claim, and the
+      // GLEIF path does not carry officers.
+      role: normalizeRole(""),
+      since: "",
+      emails: [],
+      phones: [],
+      linkedinUrl: "",
+      source: cand.source.slice(0, 300),
+      evidence: cand.fromOfficerPage ? "first_party_page" : "page_text",
+      evidenceUrl: cand.source,
+      retrievedAt,
+    };
+    byName.set(key, person);
+    people.push(person);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Registry-filed officers.
+  //
+  // Highest tier, and the only one that can honestly support a currency claim: the
+  // register records cessation as well as appointment, so a name still present in
+  // filing data is a name that has not been filed as resigned. A board page can be
+  // stale; a statutory filing carries a date and a DIN.
+  //
+  // Merged last so it can overwrite weaker tiers for the same person. Deliberately
+  // NOT capped by the model's list — a director the model never mentioned is exactly
+  // the recall gap this exists to close.
+  //
+  // The registry promise is settled HERE rather than after verification because the
+  // people list is assembled at this point. It was started before grounding, so by
+  // now it has almost always already resolved and this await costs nothing.
+  const registryBase = await registryPromise;
+  const filedOfficers = registryBase?.filedOfficers ?? [];
+  const filedAt = registryBase?.filedOfficersRetrievedAt
+    ? Date.parse(registryBase.filedOfficersRetrievedAt)
+    : retrievedAt;
+  for (const off of filedOfficers) {
+    if (!isValidName(off.name)) continue;
+    const key = nameKey(off.name);
+    const existing = byName.get(key);
+    if (existing) {
+      // Upgrade: same person, better evidence. The filed designation replaces a
+      // model paraphrase or a page heading because it is the statutory wording.
+      existing.evidence = "registry_filing";
+      existing.evidenceUrl = registryBase?.filedOfficersSource;
+      existing.retrievedAt = Number.isFinite(filedAt) ? filedAt : retrievedAt;
+      existing.title = off.designation.slice(0, 200);
+      existing.din = off.din;
+      // A filed officer without a recorded cessation is current — the one place a
+      // currency claim is defensible.
+      existing.role = "current";
+      if (off.tenure && !existing.since) existing.since = off.tenure;
+      continue;
+    }
+    people.push({
+      name: off.name.trim(),
+      title: off.designation.slice(0, 200),
+      role: "current",
+      since: off.tenure ?? "",
+      emails: [],
+      phones: [],
+      linkedinUrl: "",
+      source: (registryBase?.filedOfficersSource ?? "registry filing").slice(0, 300),
+      evidence: "registry_filing",
+      evidenceUrl: registryBase?.filedOfficersSource,
+      retrievedAt: Number.isFinite(filedAt) ? filedAt : retrievedAt,
+      din: off.din,
+    });
+    byName.set(key, people[people.length - 1]);
+  }
+
+  const dedupedPeople = dedupePeople(people)
+    .sort((a, b) => {
+      // Cited people first: a director published on the company's own board page is
+      // better evidence than one the model merely asserted, regardless of role.
+      const tier = (p: VerifiedPerson) =>
+        p.evidence === "registry_filing"
+          ? 0
+          : p.evidence === "first_party_page"
+            ? 1
+            : p.evidence === "page_text"
+              ? 2
+              : 3;
+      const byTier = tier(a) - tier(b);
+      if (byTier !== 0) return byTier;
+      return rolePriority(a.role) - rolePriority(b.role);
+    })
+    .slice(0, 25);
 
   // Verify company-level channels, folding in anything already enriched so
   // nothing genuine is lost (the user asked to keep multiple data points).
@@ -974,8 +1199,6 @@ ${evidence}`;
   const allPhones = [...dedupedPeople.flatMap(p => p.phones), ...companyPhones];
   mark("verify", verifyStart);
 
-  // Settle the registry lookup started before grounding. It cannot reject.
-  const registryBase = await registryPromise;
   // Fold in harvested identifiers. Previously `harvested.registryIds` was computed
   // and thrown away, so a CIN sitting in a page footer was found and then lost.
   const harvestedIds = harvested.registryIds.map(r => ({ value: r.value, source: r.source }));
