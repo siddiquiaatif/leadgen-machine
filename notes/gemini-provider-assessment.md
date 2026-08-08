@@ -406,3 +406,56 @@ Fix: stub `geminiAi` in `aiProvider.test.ts` the same way `groqAi` is stubbed (p
 `importOriginal`, so the real error classes remain), and drive the Gemini rung explicitly per test.
 Live Gemini behaviour stays covered by `geminiRung.test.ts`, `geminiModelRetirement.test.ts`,
 `geminiRateLimitWalk.test.ts` and `geminiKeyValidation.test.ts`, which are written for it.
+## "Test Gemini" button fails while the rung works — root cause measured (09 Aug)
+
+Reported from the published site: Settings -> Test Gemini returns "The Gemini model replied but
+produced no usable answer." Meanwhile the rung serves the real pipeline correctly (verified
+provider=gemini, fellBack=false). So the fault is in the PROBE, not the client or the ladder.
+
+Cause: `testGemini` passes `maxTokens: 16`. Measured against gemini-3.1-flash-lite, same prompt,
+only the budget varied:
+
+| maxOutputTokens | finishReason | returned text |
+|---|---|---|
+| 16 | MAX_TOKENS | `{"` |
+| 64 | STOP | `{\n  "ok": true\n}` |
+| 256 | STOP | `{"ok": true}` |
+
+At 16 tokens the model emits ONE token and is cut off mid-literal, so the parse legitimately
+fails and `GeminiEmptyAnswerError` is correct — the answer really was unusable. The bug is that
+16 tokens cannot express the answer being demanded.
+
+Why 16 was chosen: copied from the Groq/OpenRouter probes, where it is fine. Gemini differs
+because it pretty-prints JSON when `responseMimeType: application/json` is set (note the `\n  `
+indentation at 64), so the same payload costs more tokens here than on the other rungs. A budget
+that is generous on one provider is not transferable to another.
+
+Also worth noting: `finishReason: MAX_TOKENS` was available in the response and would have named
+this precisely, but the client discards it and reports the generic "no usable answer". A truncation
+is a different fault from a model rambling non-JSON, and the remedies differ (raise the budget vs
+fix the prompt), so it should be surfaced.
+
+Fix: raise the probe budget well clear of the measured floor, and have the client distinguish a
+MAX_TOKENS truncation from an unparseable answer in its message.
+
+### Verified fixed (09 Aug)
+
+Live, same key, only the budget varied — the old and new probe budgets side by side:
+
+```
+budget=16  -> GeminiEmptyAnswerError: "The Gemini reply was cut off by the response token limit
+              before it formed valid JSON. Raise the token budget for this call."
+              detail: gemini-3.1-flash-lite reply was truncated ... (last reply 2 chars)
+budget=128 -> OK {"ok":true}
+```
+
+So the probe now succeeds, and the 16-token case — which is what the user hit — reports the
+actual cause instead of blaming the model. The two-character reply confirms the diagnosis
+exactly: one token emitted, then the ceiling.
+
+`finishReason` is now carried out of the OpenAI-compatible envelope (`finish_reason`) into
+`GeminiAttemptResult`, and `isGeminiTruncated` accepts both that spelling and the native
+endpoint's `MAX_TOKENS`, because the client uses one door and the probes used the other.
+
+The repair retry also no longer claims a truncation "will be retried" in the log — the budget is
+the constraint, so a retry is deterministic and saying otherwise misdirects whoever reads it.

@@ -1409,7 +1409,15 @@ export const leadgenRouter = router({
       try {
         await geminiJsonCall<{ ok: boolean }>({
           label: "geminiProbe",
-          maxTokens: 16,
+          // 16 was copied from the Groq/OpenRouter probes and is too small HERE.
+          // Measured against gemini-3.1-flash-lite with only the budget varied: at 16
+          // the reply comes back finish_reason=length having emitted a single token
+          // (`{"`), so the probe reported a broken key on a key that works; 64 and 256
+          // both return valid JSON. Gemini pretty-prints under
+          // responseMimeType=application/json, so the same `{"ok": true}` costs more
+          // tokens here than on the other rungs. 128 clears the measured floor with
+          // room for the indentation.
+          maxTokens: 128,
           system: `Reply with {"ok": true}.`,
           user: "ping",
           userId: ctx.user.id,

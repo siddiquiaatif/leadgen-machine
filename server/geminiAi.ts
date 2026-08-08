@@ -115,6 +115,31 @@ export const GEMINI_NO_ANSWER =
   "The Gemini model replied but produced no usable answer. Try again, or switch the AI provider in Settings.";
 
 /**
+ * User-facing copy when the reply was cut off by the token budget.
+ *
+ * Kept separate from `GEMINI_NO_ANSWER` because the two faults need opposite
+ * remedies: a truncated reply means the budget was too small for the answer being
+ * asked for, whereas an unparseable reply means the model did not follow the
+ * prompt. Reporting both as "no usable answer" sends the user to retry something
+ * that will fail identically every time.
+ */
+export const GEMINI_TRUNCATED =
+  "The Gemini reply was cut off by the response token limit before it formed valid JSON. Raise the token budget for this call.";
+
+/**
+ * True when the reply stopped because it hit the output token ceiling.
+ *
+ * Gemini reports this as `MAX_TOKENS` on the choice/candidate; the
+ * OpenAI-compatible envelope surfaces the same condition as `finish_reason:
+ * "length"`. Both spellings are accepted because this client talks to the
+ * compatible endpoint while the native endpoint is used for probing.
+ */
+export function isGeminiTruncated(finishReason: string | null | undefined): boolean {
+  if (!finishReason) return false;
+  return /^(length|MAX_TOKENS)$/i.test(finishReason);
+}
+
+/**
  * Raised when Gemini returns a reply we cannot use.
  *
  * Extends `LocalAiEmptyAnswerError` for the same reason the Groq and built-in
@@ -122,11 +147,15 @@ export const GEMINI_NO_ANSWER =
  * overridden so the user is not told to restart infrastructure never involved.
  */
 export class GeminiEmptyAnswerError extends LocalAiEmptyAnswerError {
-  constructor(detail: string) {
+  constructor(detail: string, truncated = false) {
     super(detail);
     this.name = "GeminiEmptyAnswerError";
-    this.message = GEMINI_NO_ANSWER;
+    this.message = truncated ? GEMINI_TRUNCATED : GEMINI_NO_ANSWER;
+    this.truncated = truncated;
   }
+
+  /** Whether the unusable reply was a token-budget truncation rather than a bad answer. */
+  readonly truncated: boolean = false;
 }
 
 /**
@@ -245,6 +274,13 @@ interface GeminiAttemptResult {
   schemaRejected: boolean;
   /** Set when this model name has been retired, so the caller advances to the next. */
   modelRetired: boolean;
+  /**
+   * Why the model stopped, when it said. Carried out of the envelope rather than
+   * discarded because `length` (the reply was cut off) and a malformed reply are
+   * different faults with opposite remedies, and only the envelope knows which
+   * one happened.
+   */
+  finishReason?: string;
 }
 
 /** One HTTP round trip. Separated so the schema-degrade retry stays readable. */
@@ -313,13 +349,17 @@ async function geminiAttempt<T>(
   }
 
   let content = "";
+  let finishReason: string | undefined;
   try {
-    const parsed = JSON.parse(text) as { choices?: { message?: { content?: string } }[] };
+    const parsed = JSON.parse(text) as {
+      choices?: { message?: { content?: string }; finish_reason?: string }[];
+    };
     content = parsed.choices?.[0]?.message?.content ?? "";
+    finishReason = parsed.choices?.[0]?.finish_reason;
   } catch {
     throw new GeminiUnavailableError(`${opts.label}: Gemini returned unparseable envelope`);
   }
-  return { raw: content, schemaRejected: false, modelRetired: false };
+  return { raw: content, schemaRejected: false, modelRetired: false, finishReason };
 }
 
 /**
@@ -339,6 +379,7 @@ async function geminiModelCall<T>(
   useSchema: boolean,
 ): Promise<{ value: T } | "schema-rejected" | "model-retired" | "model-rate-limited"> {
   let lastRaw = "";
+  let lastTruncated = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     let result: Awaited<ReturnType<typeof geminiAttempt>>;
@@ -356,20 +397,33 @@ async function geminiModelCall<T>(
     if (result.schemaRejected) return "schema-rejected";
     if (result.modelRetired) return "model-retired";
     lastRaw = result.raw;
+    lastTruncated = isGeminiTruncated(result.finishReason);
     const parsed = parseLocalAiJson<unknown>(result.raw);
     if (parsed !== null) {
       const validated = opts.validate(parsed);
       if (validated !== null) return { value: validated };
     }
     if (attempt === 0) {
+      // A truncation will repeat identically on a retry — the budget is the
+      // constraint, not the sampling — so name it rather than implying the retry
+      // might behave differently.
+      if (lastTruncated) {
+        console.warn(
+          `[${opts.label}] Gemini ${model} reply was cut off at the token limit (${result.raw.length} chars) — the budget is too small for this prompt`,
+        );
+      } else {
       console.warn(
         `[${opts.label}] Gemini ${model} reply failed JSON validation (${result.raw.length} chars) — retrying once`,
       );
+      }
     }
   }
 
   throw new GeminiEmptyAnswerError(
-    `${opts.label}: Gemini ${model} returned no usable JSON after a repair retry (last reply ${lastRaw.length} chars)`,
+    lastTruncated
+      ? `${opts.label}: Gemini ${model} reply was truncated by the token budget before valid JSON (last reply ${lastRaw.length} chars, finish_reason=length)`
+      : `${opts.label}: Gemini ${model} returned no usable JSON after a repair retry (last reply ${lastRaw.length} chars)`,
+    lastTruncated,
   );
 }
 
