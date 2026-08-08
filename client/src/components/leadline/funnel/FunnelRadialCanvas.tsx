@@ -20,6 +20,15 @@ function rnd2(seed: number, salt: number): number {
   return Math.round((x - Math.floor(x)) * 10000) / 10000;
 }
 
+/**
+ * Stable per-lead seed — see the twin helper in FunnelFlowCanvas. Placement must
+ * not depend on array position: `listLeads` orders by `updatedAt` and extraction
+ * bumps it, so the same lead set arrives reordered on every poll.
+ */
+function seedOf(id: number): number {
+  return (id * 2654435761) % 100000;
+}
+
 function easeInOut(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c < 0.5 ? 2 * c * c : -1 + (4 - 2 * c) * c;
@@ -42,6 +51,13 @@ function orbitSpreadFactor(clusterCount: number): number {
   return Math.min(2.2, Math.max(1, Math.sqrt(clusterCount / 12)));
 }
 
+/**
+ * Upper bound on a spiral entry's duration (delay + stagger spread + the longest
+ * hop/dwell chain). Backdating a lead's origin by this much guarantees
+ * spiralEntry() returns null so the node renders already in its ring.
+ */
+const ENTRY_WINDOW_MS = ENTER_DELAY + 340 * 12 + HOP_MS * 12;
+
 function relativeTime(lastTouchMs: number): string {
   const diff = Date.now() - lastTouchMs;
   const mins = Math.floor(diff / 60_000);
@@ -54,27 +70,31 @@ function relativeTime(lastTouchMs: number): string {
 
 function radialOrbitTarget(
   j: FunnelJourney,
-  idx: number,
+  seed: number,
   elapsedMs: number,
   spread: number,
 ): { r: number; a: number } {
   const ring = RING[j.hub] ?? RING[0];
-  const speed = (0.00006 + rnd2(idx, 2) * 0.00008) * (rnd2(idx, 3) > 0.5 ? 1 : -1);
-  const a = idx * GOLDEN + rnd2(idx, 4) * 0.5 + elapsedMs * speed;
-  const rOff = ((1 - j.likelihood / 100) * 14 + rnd2(idx, 1) * 6) * spread;
+  const speed = (0.00006 + rnd2(seed, 2) * 0.00008) * (rnd2(seed, 3) > 0.5 ? 1 : -1);
+  const a = seed * GOLDEN + rnd2(seed, 4) * 0.5 + elapsedMs * speed;
+  const rOff = ((1 - j.likelihood / 100) * 14 + rnd2(seed, 1) * 6) * spread;
   return { r: ring + rOff, a };
 }
 
+/**
+ * `elapsedMs` is measured from when this specific lead first appeared, so entry
+ * plays once per new lead rather than replaying for everyone on every refetch.
+ */
 function spiralEntry(
   j: FunnelJourney,
-  idx: number,
+  seed: number,
   elapsedMs: number,
   stagger: number,
 ): { r: number; a: number } | null {
-  let t = elapsedMs - (ENTER_DELAY + idx * stagger);
+  let t = elapsedMs - (ENTER_DELAY + (seed % 12) * stagger);
   if (t <= 0) {
-    const outerR = (RING[0] ?? 288) + 60 + rnd2(idx, 5) * 30;
-    return { r: outerR, a: idx * GOLDEN + rnd2(idx, 6) * 0.5 };
+    const outerR = (RING[0] ?? 288) + 60 + rnd2(seed, 5) * 30;
+    return { r: outerR, a: seed * GOLDEN + rnd2(seed, 6) * 0.5 };
   }
   const visitedRings: number[] = [];
   const stageOrder = ["imported", "researched", "contacts_found", "verified", "hot"];
@@ -85,7 +105,7 @@ function spiralEntry(
   if (visitedRings.length === 0) visitedRings.push(j.hub);
   if (visitedRings[visitedRings.length - 1] !== j.hub) visitedRings.push(j.hub);
 
-  const startA = idx * GOLDEN + rnd2(idx, 6) * 0.5;
+  const startA = seed * GOLDEN + rnd2(seed, 6) * 0.5;
   for (let leg = 0; leg < visitedRings.length - 1; leg++) {
     if (t < HOP_MS) {
       const u = easeInOut(t / HOP_MS);
@@ -126,24 +146,42 @@ export function FunnelRadialCanvas({ journeys, isLive, onNodeClick }: Props) {
   const rafRef = React.useRef<number | null>(null);
   const polarRef = React.useRef<Map<number, NodePolar>>(new Map());
 
+  /** Latest journeys, read from inside the rAF loop without becoming a dep. */
+  const journeysRef = React.useRef<FunnelJourney[]>(journeys);
+  journeysRef.current = journeys;
+
+  /** When each lead id was first seen (performance.now() ms). */
+  const firstSeenRef = React.useRef<Map<number, number>>(new Map());
+  const didMountRef = React.useRef(false);
+
   const reducedMotion = React.useMemo(
     () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     [],
   );
 
-  // Seed polarRef immediately so nodes show on first render
+  // Register newly-arrived leads and seed their polar position so they render on
+  // the first frame. Existing entries are left alone so positions persist.
   React.useEffect(() => {
+    const now = performance.now();
     const byHub = new Map<number, number>();
     journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
-    journeys.forEach((j, idx) => {
+    journeys.forEach(j => {
+      if (!firstSeenRef.current.has(j.id)) {
+        firstSeenRef.current.set(j.id, didMountRef.current ? now : now - ENTRY_WINDOW_MS);
+      }
       if (!polarRef.current.has(j.id)) {
         const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-        polarRef.current.set(j.id, radialOrbitTarget(j, idx, 0, spread));
+        polarRef.current.set(j.id, radialOrbitTarget(j, seedOf(j.id), 0, spread));
       }
     });
+    didMountRef.current = true;
+
+    const live = new Set(journeys.map(j => j.id));
+    polarRef.current.forEach((_, id) => { if (!live.has(id)) polarRef.current.delete(id); });
+    firstSeenRef.current.forEach((_, id) => { if (!live.has(id)) firstSeenRef.current.delete(id); });
   }, [journeys]);
 
-  // rAF loop
+  // rAF loop — mounted once; reads journeysRef so polls never reset the clock.
   React.useEffect(() => {
     if (reducedMotion) return;
     startMs.current = performance.now();
@@ -155,13 +193,16 @@ export function FunnelRadialCanvas({ journeys, isLive, onNodeClick }: Props) {
       const elapsed = ts - startMs.current;
       setElapsedMs(elapsed);
 
-      const sg = staggerMs(journeys.length);
+      const current = journeysRef.current;
+      const sg = staggerMs(current.length);
       const byHub = new Map<number, number>();
-      journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
-      journeys.forEach((j, idx) => {
+      current.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
+      current.forEach(j => {
+        const seed = seedOf(j.id);
         const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-        const spiral = spiralEntry(j, idx, elapsed, sg);
-        const target = spiral ?? radialOrbitTarget(j, idx, elapsed, spread);
+        const age = ts - (firstSeenRef.current.get(j.id) ?? ts);
+        const spiral = spiralEntry(j, seed, age, sg);
+        const target = spiral ?? radialOrbitTarget(j, seed, elapsed, spread);
         const prev = polarRef.current.get(j.id) ?? target;
         const da = coreDelta(prev.a, target.a);
         polarRef.current.set(j.id, {
@@ -173,16 +214,16 @@ export function FunnelRadialCanvas({ journeys, isLive, onNodeClick }: Props) {
     }
     rafRef.current = requestAnimationFrame(frame);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [journeys, reducedMotion]);
+  }, [reducedMotion]);
 
   // Static placement for reduced motion
   React.useEffect(() => {
     if (!reducedMotion) return;
     const byHub = new Map<number, number>();
     journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
-    journeys.forEach((j, idx) => {
+    journeys.forEach(j => {
       const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-      polarRef.current.set(j.id, radialOrbitTarget(j, idx, 0, spread));
+      polarRef.current.set(j.id, radialOrbitTarget(j, seedOf(j.id), 0, spread));
     });
   }, [journeys, reducedMotion]);
 
@@ -266,12 +307,13 @@ export function FunnelRadialCanvas({ journeys, isLive, onNodeClick }: Props) {
         <text x={RADIAL_CX} y={RADIAL_CY + 4} textAnchor="middle" fontSize={10} fill="var(--text-2)" style={{ userSelect: "none" }}>{journeys.length}</text>
         <text x={RADIAL_CX} y={RADIAL_CY + 16} textAnchor="middle" fontSize={7.5} fill="var(--text-3)" style={{ userSelect: "none", textTransform: "uppercase", letterSpacing: "0.1em" }}>leads</text>
         {/* Nodes */}
-        {journeys.map((j, idx) => {
+        {journeys.map(j => {
+          const seed = seedOf(j.id);
           const byHub = new Map<number, number>();
           journeys.forEach(jj => { byHub.set(jj.hub, (byHub.get(jj.hub) ?? 0) + 1); });
           const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-          const polar = polarRef.current.get(j.id) ?? radialOrbitTarget(j, idx, elapsedMs, spread);
-          const { r: pr, a: pa } = reducedMotion ? radialOrbitTarget(j, idx, 0, spread) : polar;
+          const polar = polarRef.current.get(j.id) ?? radialOrbitTarget(j, seed, elapsedMs, spread);
+          const { r: pr, a: pa } = reducedMotion ? radialOrbitTarget(j, seed, 0, spread) : polar;
           const x = RADIAL_CX + Math.cos(pa) * pr;
           const y = RADIAL_CY + Math.sin(pa) * pr;
           const nr = nodeRadius(j.likelihood);
@@ -289,7 +331,7 @@ export function FunnelRadialCanvas({ journeys, isLive, onNodeClick }: Props) {
           return (
             <g key={j.id} style={{ cursor: "pointer" }} onClick={() => onNodeClick?.(j)} onMouseEnter={() => setHovered(j.id)} onMouseLeave={() => setHovered(null)}>
               {pulses && !reducedMotion && (
-                <circle cx={x} cy={y} r={nr + 3} fill="none" stroke={isConverted ? "var(--ok)" : "var(--funnel-hot)"} strokeWidth={1} className="funnel-halo" style={{ animationDelay: `${(idx % 6) * 0.4}s`, animationDuration: isConverted ? "3.4s" : "2.6s" }} />
+                <circle cx={x} cy={y} r={nr + 3} fill="none" stroke={isConverted ? "var(--ok)" : "var(--funnel-hot)"} strokeWidth={1} className="funnel-halo" style={{ animationDelay: `${(seed % 6) * 0.4}s`, animationDuration: isConverted ? "3.4s" : "2.6s" }} />
               )}
               <circle cx={x} cy={y} r={nr + 2.5} fill="none" stroke={segColor} strokeWidth={0.7} opacity={isHov ? 0.8 : 0.3 * Math.max(0, 1 - j.decayFactor)} />
               {(() => {

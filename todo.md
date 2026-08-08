@@ -1376,3 +1376,9 @@ long extraction is at least as exposed there.
 - [x] Change Save key flow to validate the typed key first and refuse to save an invalid key
 - [x] Surface quota-exhausted state on lead rows with an inline "Add your API key" link to Settings
 - [x] Write vitest coverage for getMyUsage tenant scoping and the validate procedures
+
+## Bug: funnel canvas animation resets every poll
+- [x] Flow canvas: nodes teleport back to the entry pile roughly every 5s instead of holding their settled orbit positions
+- [x] Flow canvas: nodes start overlapping in a dense pile at the left edge rather than spread across their stage
+- [x] Radial canvas: check and fix the same reset/pile behaviour on the concentric-ring projection
+- [x] Replay the entry trajectory only for genuinely new leads, not for every lead on every refetch

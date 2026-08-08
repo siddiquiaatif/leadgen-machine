@@ -30,6 +30,18 @@ function rnd(seed: number, salt: number): number {
   return Math.round((x - Math.floor(x)) * 10000) / 10000;
 }
 
+/**
+ * Stable per-lead seed.
+ *
+ * Placement math must never depend on a lead's position in the `journeys`
+ * array: `listLeads` orders by `updatedAt`, and extraction bumps that column,
+ * so the same lead set arrives in a different order on every 3s poll. Seeding
+ * from the immutable lead id keeps each node's orbit fixed regardless of order.
+ */
+function seedOf(id: number): number {
+  return (id * 2654435761) % 100000;
+}
+
 function easeInOut(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c < 0.5 ? 2 * c * c : -1 + (4 - 2 * c) * c;
@@ -48,6 +60,14 @@ function staggerMs(count: number): number {
   return Math.min(340, 5000 / Math.max(1, count));
 }
 
+/**
+ * Upper bound on how long an entry trajectory can run (delay + stagger spread +
+ * the longest possible hop/dwell chain across all five hubs). Backdating a
+ * lead's origin by this much guarantees replayPos() has already returned null,
+ * so pre-existing leads render in orbit instead of replaying entry.
+ */
+const ENTRY_WINDOW_MS = ENTER_DELAY + 340 * 12 + (HOP_MS + DWELL_MS) * 6;
+
 function relativeTime(lastTouchMs: number): string {
   const diff = Date.now() - lastTouchMs;
   const mins = Math.floor(diff / 60_000);
@@ -61,34 +81,42 @@ function relativeTime(lastTouchMs: number): string {
 // ─── Orbit target ─────────────────────────────────────────────────────────────
 function orbitTarget(
   j: FunnelJourney,
-  idx: number,
+  seed: number,
   elapsedMs: number,
   spread: number,
 ): { x: number; y: number } {
   const hub = j.hub;
   const hR = HUB_RADII[hub] ?? 24;
-  const speed = (0.0001 + rnd(idx, 2) * 0.00012) * (rnd(idx, 3) > 0.5 ? 1 : -1);
-  const a = idx * GOLDEN + rnd(idx, 4) * 0.5 + elapsedMs * speed;
-  const r = hR + 5 + ((1 - j.likelihood / 100) * 20 + rnd(idx, 1) * 7) * spread;
+  const speed = (0.0001 + rnd(seed, 2) * 0.00012) * (rnd(seed, 3) > 0.5 ? 1 : -1);
+  const a = seed * GOLDEN + rnd(seed, 4) * 0.5 + elapsedMs * speed;
+  const r = hR + 5 + ((1 - j.likelihood / 100) * 20 + rnd(seed, 1) * 7) * spread;
   const yFlat = 0.85 / Math.sqrt(spread);
   return {
-    x: hubX(hub) + Math.cos(a) * r + Math.sin(elapsedMs * 0.0007 + idx * 2.1) * 1.6,
-    y: FLOW_CY + Math.sin(a) * r * yFlat + Math.sin(elapsedMs * 0.0009 + idx * 1.3) * 2.2,
+    x: hubX(hub) + Math.cos(a) * r + Math.sin(elapsedMs * 0.0007 + seed * 2.1) * 1.6,
+    y: FLOW_CY + Math.sin(a) * r * yFlat + Math.sin(elapsedMs * 0.0009 + seed * 1.3) * 2.2,
   };
 }
 
 // ─── Entry replay ─────────────────────────────────────────────────────────────
+/**
+ * Returns the node's position along its entry trajectory, or null once the
+ * trajectory has completed and the node should settle into its stage orbit.
+ *
+ * `elapsedMs` here is measured from the moment this specific lead was first
+ * seen — not from canvas mount — so entry plays once per new lead instead of
+ * replaying for every lead on every refetch.
+ */
 function replayPos(
   j: FunnelJourney,
-  idx: number,
+  seed: number,
   elapsedMs: number,
   stagger: number,
 ): { x: number; y: number } | null {
-  let t = elapsedMs - (ENTER_DELAY + idx * stagger);
+  let t = elapsedMs - (ENTER_DELAY + (seed % 12) * stagger);
   if (t <= 0) {
     return {
-      x: hubX(0) - 60 - rnd(idx, 5) * 30,
-      y: FLOW_CY + (rnd(idx, 6) - 0.5) * 80,
+      x: hubX(0) - 60 - rnd(seed, 5) * 30,
+      y: FLOW_CY + (rnd(seed, 6) - 0.5) * 80,
     };
   }
   const stageOrder = ["imported", "researched", "contacts_found", "verified", "hot"];
@@ -103,10 +131,10 @@ function replayPos(
       const u = easeInOut(t / HOP_MS);
       const x0 = hubX(hubs[leg]);
       const x1 = hubX(hubs[leg + 1]);
-      const arcDir = rnd(idx, 8) > 0.5 ? 1 : -1;
+      const arcDir = rnd(seed, 8) > 0.5 ? 1 : -1;
       return {
         x: x0 + (x1 - x0) * u,
-        y: FLOW_CY - Math.sin(u * Math.PI) * (18 + rnd(idx, 7) * 22) * arcDir,
+        y: FLOW_CY - Math.sin(u * Math.PI) * (18 + rnd(seed, 7) * 22) * arcDir,
       };
     }
     t -= HOP_MS;
@@ -142,24 +170,56 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
   const rafRef = React.useRef<number | null>(null);
   const posRef = React.useRef<Map<number, NodePos>>(new Map());
 
+  /**
+   * Latest journeys, readable from inside the rAF loop without making the loop
+   * depend on the array identity. Every poll produces a new array; if the loop
+   * depended on it the effect would tear down and restart the clock ~every 3s.
+   */
+  const journeysRef = React.useRef<FunnelJourney[]>(journeys);
+  journeysRef.current = journeys;
+
+  /**
+   * When each lead id was first seen, in performance.now() ms. Entry replay is
+   * driven off this per-lead origin so a new lead animates in while already
+   * settled nodes stay put. Ids present at mount are backdated past the entry
+   * window so the canvas opens with nodes in orbit rather than piled at entry.
+   */
+  const firstSeenRef = React.useRef<Map<number, number>>(new Map());
+  const didMountRef = React.useRef(false);
+
   const reducedMotion = React.useMemo(
     () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     [],
   );
 
-  // Seed posRef with static positions immediately so nodes show on first render
+  // Register newly-arrived leads and seed their position so they render on the
+  // very first frame. Existing entries are left untouched so positions persist.
   React.useEffect(() => {
+    const now = performance.now();
     const byHub = new Map<number, number>();
     journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
-    journeys.forEach((j, idx) => {
+    journeys.forEach(j => {
+      if (!firstSeenRef.current.has(j.id)) {
+        // On the first data arrival, treat everything as pre-existing: backdate
+        // the origin so replayPos() returns null and nodes settle into orbit.
+        firstSeenRef.current.set(j.id, didMountRef.current ? now : now - ENTRY_WINDOW_MS);
+      }
       if (!posRef.current.has(j.id)) {
         const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-        posRef.current.set(j.id, orbitTarget(j, idx, 0, spread));
+        posRef.current.set(j.id, orbitTarget(j, seedOf(j.id), 0, spread));
       }
     });
+    didMountRef.current = true;
+
+    // Drop bookkeeping for leads that have left the filtered set.
+    const live = new Set(journeys.map(j => j.id));
+    posRef.current.forEach((_, id) => { if (!live.has(id)) posRef.current.delete(id); });
+    firstSeenRef.current.forEach((_, id) => { if (!live.has(id)) firstSeenRef.current.delete(id); });
   }, [journeys]);
 
-  // rAF loop — uses performance.now()-based timestamps throughout
+  // rAF loop — mounted once for the component's lifetime. It deliberately does
+  // NOT depend on `journeys`: it reads the latest set through journeysRef so
+  // incoming polls never reset the clock or replay entry motion.
   React.useEffect(() => {
     if (reducedMotion) return;
     startMs.current = performance.now();
@@ -171,13 +231,17 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
       const elapsed = ts - startMs.current;
       setElapsedMs(elapsed);
 
-      const sg = staggerMs(journeys.length);
+      const current = journeysRef.current;
+      const sg = staggerMs(current.length);
       const byHub = new Map<number, number>();
-      journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
-      journeys.forEach((j, idx) => {
+      current.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
+      current.forEach(j => {
+        const seed = seedOf(j.id);
         const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-        const replay = replayPos(j, idx, elapsed, sg);
-        const target = replay ?? orbitTarget(j, idx, elapsed, spread);
+        // Entry progress is measured from when THIS lead appeared.
+        const age = ts - (firstSeenRef.current.get(j.id) ?? ts);
+        const replay = replayPos(j, seed, age, sg);
+        const target = replay ?? orbitTarget(j, seed, elapsed, spread);
         const prev = posRef.current.get(j.id) ?? target;
         posRef.current.set(j.id, {
           x: lerpK(prev.x, target.x, dtMs),
@@ -188,16 +252,16 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
     }
     rafRef.current = requestAnimationFrame(frame);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [journeys, reducedMotion]);
+  }, [reducedMotion]);
 
   // Static placement for reduced motion
   React.useEffect(() => {
     if (!reducedMotion) return;
     const byHub = new Map<number, number>();
     journeys.forEach(j => { byHub.set(j.hub, (byHub.get(j.hub) ?? 0) + 1); });
-    journeys.forEach((j, idx) => {
+    journeys.forEach(j => {
       const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-      posRef.current.set(j.id, orbitTarget(j, idx, 0, spread));
+      posRef.current.set(j.id, orbitTarget(j, seedOf(j.id), 0, spread));
     });
   }, [journeys, reducedMotion]);
 
@@ -301,12 +365,13 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
           );
         })}
         {/* Nodes */}
-        {journeys.map((j, idx) => {
+        {journeys.map(j => {
+          const seed = seedOf(j.id);
           const byHub = new Map<number, number>();
           journeys.forEach(jj => { byHub.set(jj.hub, (byHub.get(jj.hub) ?? 0) + 1); });
           const spread = orbitSpreadFactor(byHub.get(j.hub) ?? 1);
-          const pos = posRef.current.get(j.id) ?? orbitTarget(j, idx, elapsedMs, spread);
-          const { x, y } = reducedMotion ? orbitTarget(j, idx, 0, spread) : pos;
+          const pos = posRef.current.get(j.id) ?? orbitTarget(j, seed, elapsedMs, spread);
+          const { x, y } = reducedMotion ? orbitTarget(j, seed, 0, spread) : pos;
           const r = nodeRadius(j.likelihood);
           const color = decayedColor(j.relationship, j.decayFactor);
           const opacity = Math.max(0.12, 1 - j.decayFactor * 0.88);
@@ -321,7 +386,7 @@ export function FunnelFlowCanvas({ journeys, isLive, onNodeClick }: Props) {
           return (
             <g key={j.id} style={{ cursor: "pointer" }} onClick={() => onNodeClick?.(j)} onMouseEnter={() => setHovered(j.id)} onMouseLeave={() => setHovered(null)}>
               {pulses && !reducedMotion && (
-                <circle cx={x} cy={y} r={r + 3} fill="none" stroke={isConverted ? "var(--ok)" : "var(--funnel-hot)"} strokeWidth={1} className="funnel-halo" style={{ animationDelay: `${(idx % 6) * 0.4}s`, animationDuration: isConverted ? "3.4s" : "2.6s" }} />
+                <circle cx={x} cy={y} r={r + 3} fill="none" stroke={isConverted ? "var(--ok)" : "var(--funnel-hot)"} strokeWidth={1} className="funnel-halo" style={{ animationDelay: `${(seed % 6) * 0.4}s`, animationDuration: isConverted ? "3.4s" : "2.6s" }} />
               )}
               <circle cx={x} cy={y} r={r + 2.5} fill="none" stroke={j.relationship === "hot" ? "var(--funnel-hot)" : j.relationship === "warm" ? "var(--funnel-warm)" : "var(--text-3)"} strokeWidth={0.8} strokeDasharray={j.relationship === "cold" ? "2 3" : undefined} opacity={isHov ? 0.9 : 0.35 * Math.max(0, 1 - j.decayFactor)} />
               {j.relationship === "hot" && (
