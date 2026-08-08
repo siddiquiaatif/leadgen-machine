@@ -1454,3 +1454,10 @@ long extraction is at least as exposed there.
 - [x] Never accept phones from Wikipedia citation fragments — positional guard rejects digit runs embedded in URLs and citation identifiers; removed all four Zomato false positives (0013-0389, 75219105, etc.)
 - [x] Chain a page-harvested CIN into the Tofler officer pass when GLEIF returns nothing under the stored name — plus fixed the label-prefix defect where the harvester emits "CIN L930..." and validation was run on the prefixed string
 - [x] Re-extract Zomato and verify against measured ground truth — CIN fallback resolved the entity and returned filed officers with DIN and tenure
+
+## Ather/Zomato re-extract — GLEIF name resolution and stranded runs
+- [x] Diagnose why the two re-runs sat at "extracting" — a dev-server restart killed the in-process async work mid-extraction. Single-lead extraction has no durable queue row, so nothing remained to fail the status columns and they stayed `running` indefinitely.
+- [x] Reset both stranded rows to `verifiedExtractionStatus = 'none'` so they can be retriggered cleanly
+- [x] Add a suffix-stripped GLEIF retry — an exact-name search returns zero records when the stored name carries a legal-form suffix the register renders differently, so the retry strips "Limited / Private Limited / Ltd / Pvt Ltd / Inc / Corp / LLP" and searches again. Validated live: Ather Energy now resolves via GLEIF where the unstripped name found nothing.
+- [x] Confirm the stale-run reaper is genuinely scheduled rather than adding a second one — `sweepStaleJobs()` runs at the top of the bulk-actions drain, and `manus-heartbeat list` confirms that job fires every minute (`0 * * * * *`, last run 21s before the check). It already covers single-lead runs because it clears the status columns regardless of whether a bulk job row exists. No new schedule and no new code were needed; the duplicate helper started in staleJobs.ts was reverted.
+- [ ] User to retrigger Ather and Zomato from the lead detail page and confirm the fields against measured ground truth (notes/ather-zomato-ground-truth.md)

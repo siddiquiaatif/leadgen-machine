@@ -293,6 +293,42 @@ export async function resolveViaGleif(
     return { ...base(), outcome: "no_lei", explanation: "No company name was given." };
   }
 
+  const first = await resolveExact(query, opts);
+
+  // A miss may only mean the stored name carries a stale legal form. Retry once
+  // on the base name before concluding the entity has no LEI. "ambiguous" is
+  // deliberately not retried: stripping a suffix widens the search, so it can
+  // only make an already-crowded result set worse.
+  if (first.outcome === "no_lei") {
+    const stripped = stripLegalForm(query);
+    if (stripped && stripped.toLowerCase() !== query.toLowerCase()) {
+      const second = await resolveExact(stripped, opts);
+      if (second.outcome === "resolved") {
+        return {
+          ...second,
+          explanation:
+            `${second.explanation} Matched on "${stripped}" after setting aside the ` +
+            `legal form in "${query}", which the register does not carry under that exact name.`,
+        };
+      }
+      // Surface the wider candidate list if the retry found contenders; a
+      // shortlist the user can pick from beats a flat "no LEI".
+      if (second.outcome === "ambiguous") return second;
+    }
+  }
+
+  return first;
+}
+
+/**
+ * One exact-name GLEIF lookup. Split out of resolveViaGleif so the
+ * suffix-stripped retry reuses the same scoring and ambiguity rules rather
+ * than duplicating them.
+ */
+async function resolveExact(
+  query: string,
+  opts: { country?: string },
+): Promise<GleifResolution> {
   let payload: unknown;
   try {
     payload = await gleifGet(buildUrl(query, opts.country));
@@ -358,4 +394,94 @@ export async function resolveViaGleif(
     record: best,
     candidates: records.slice(0, 8),
   };
+}
+/**
+ * Legal-form suffixes, longest first so "Private Limited" is stripped whole
+ * rather than leaving a dangling "Private".
+ *
+ * Why this exists: GLEIF's legalName filter is effectively exact, and a stored
+ * lead name often carries the legal form the company had when it was first
+ * captured. Ather Energy converted from "Private Limited" to "Limited" at its
+ * 2025 IPO, so the stored "Ather Energy Private Limited" matched nothing while
+ * "Ather Energy" matched immediately. The base name is stable; only the legal
+ * form drifts. Stripping it recovers the match without guessing at renames.
+ */
+const LEGAL_FORM_SUFFIXES = [
+  "private limited company",
+  "public limited company",
+  "private limited",
+  "pvt limited",
+  "pvt ltd",
+  "pte ltd",
+  "p limited",
+  "limited liability partnership",
+  "limited liability company",
+  "incorporated",
+  "corporation",
+  "company",
+  "limited",
+  "holdings",
+  "gmbh",
+  "aktiengesellschaft",
+  "llp",
+  "llc",
+  "ltd",
+  "inc",
+  "corp",
+  "plc",
+  "nv",
+  "bv",
+  "sa",
+  "ag",
+  "as",
+  "oy",
+  "ab",
+  "spa",
+  "srl",
+  "sas",
+  "kk",
+];
+
+/**
+ * Strip trailing legal-form words. Applied repeatedly so compound tails like
+ * "Holdings Private Limited" reduce to the trading name.
+ *
+ * Returns undefined when nothing was stripped, or when stripping would leave
+ * too little to search on — a bare "Tata" would match hundreds of entities and
+ * the ambiguity guard would reject it anyway, so the retry is not worth a call.
+ */
+export function stripLegalForm(name: string): string | undefined {
+  let current = (name || "").trim();
+  let changed = false;
+
+  // Repeat because suffixes stack ("... Holdings Private Limited").
+  for (let pass = 0; pass < 4; pass += 1) {
+    const lower = current.toLowerCase();
+    let strippedThisPass = false;
+
+    for (const suffix of LEGAL_FORM_SUFFIXES) {
+      // Require a word boundary so "Limitless" is never read as "Limited".
+      if (lower.endsWith(` ${suffix}`)) {
+        current = current.slice(0, current.length - suffix.length - 1).trim();
+        changed = true;
+        strippedThisPass = true;
+        break;
+      }
+    }
+
+    // Drop a trailing comma/period left behind by "Acme, Inc."
+    const tidied = current.replace(/[,.\s]+$/, "").trim();
+    if (tidied !== current) {
+      current = tidied;
+      changed = true;
+    }
+
+    if (!strippedThisPass) break;
+  }
+
+  if (!changed) return undefined;
+  // Two characters cannot identify a company; one token may still be a real
+  // trading name ("Zomato", "Nykaa"), so only length is gated here.
+  if (current.length < 3) return undefined;
+  return current;
 }
