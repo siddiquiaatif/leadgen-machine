@@ -276,6 +276,7 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
 
   const raw = await providerJsonCall<RawEnrichment>({
     label: "contactEnrichment",
+    userId: lead.userId,
     maxTokens: 2500,
     // Same class of call as verified extraction — many keys, many snippets — so it
     // gets the same raised ceiling rather than the product-details default.

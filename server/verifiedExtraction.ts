@@ -589,6 +589,7 @@ ${evidence}`;
    * ----------------------------------------------------------------- */
   const peopleRaw = await providerJsonCall<{ people: RawPerson[] }>({
     label: "verifiedExtraction.people",
+    userId: lead.userId,
     maxTokens: 4000,
     timeoutMs: EXTRACTION_TIMEOUT_MS,
     schema: PEOPLE_PASS_SCHEMA,
@@ -636,6 +637,7 @@ ${evidence}`;
    * ----------------------------------------------------------------- */
   const profileRawResult = await providerJsonCall<Omit<RawExtract, "people">>({
     label: "verifiedExtraction.profile",
+    userId: lead.userId,
     maxTokens: 4000,
     timeoutMs: EXTRACTION_TIMEOUT_MS,
     schema: PROFILE_PASS_SCHEMA,

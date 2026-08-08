@@ -253,11 +253,12 @@ async function runRung<T>(
   model: ModelRef,
   label: string,
   fn: () => Promise<T>,
+  userId?: number | null,
 ): Promise<T> {
   const started = Date.now();
   try {
     const data = await fn();
-    await audit({ provider, model: resolveModel(model), label, ok: true, ms: Date.now() - started });
+    await audit({ provider, model: resolveModel(model), label, ok: true, ms: Date.now() - started, userId });
     return data;
   } catch (err) {
     await audit({
@@ -268,6 +269,7 @@ async function runRung<T>(
       outcome: usageOutcome(err),
       detail: err instanceof Error ? err.message : String(err),
       ms: Date.now() - started,
+      userId,
     });
     throw err;
   }
@@ -310,6 +312,7 @@ function runGroqRung<T>(requested: string | undefined, opts: ProviderJsonOptions
           answered = model;
         },
       }),
+    opts.userId,
   );
 }
 
@@ -322,6 +325,7 @@ function runOpenRouterRung<T>(opts: ProviderJsonOptions<T>): Promise<T> {
     OPENROUTER_FREE_MODEL,
     opts.label,
     () => openRouterJsonCall<T>(opts, opts.timeoutMs),
+    opts.userId,
   );
 }
 
@@ -374,8 +378,12 @@ export async function providerJsonCallWithMeta<T>(
 
   if (provider === "builtin") {
     try {
-      const data = await runRung("builtin", opts.builtinModel ?? DEFAULT_BUILTIN_MODEL, opts.label, () =>
-        builtinJsonCall<T>(opts),
+      const data = await runRung(
+        "builtin",
+        opts.builtinModel ?? DEFAULT_BUILTIN_MODEL,
+        opts.label,
+        () => builtinJsonCall<T>(opts),
+        opts.userId,
       );
       return { data, provider: "builtin", fellBack: false };
     } catch (err) {
@@ -392,7 +400,7 @@ export async function providerJsonCallWithMeta<T>(
             console.warn(`[${opts.label}] Groq could not serve — falling back to OpenRouter`);
           }
         }
-        if (isOpenRouterConfigured()) {
+        if (await isOpenRouterConfigured(opts.userId)) {
           const data = await runOpenRouterRung(opts);
           return { data, provider: "openrouter", fellBack: true };
         }
@@ -409,7 +417,7 @@ export async function providerJsonCallWithMeta<T>(
     } catch (err) {
       if (err instanceof GroqQuotaExhaustedError || err instanceof GroqUnavailableError) {
         console.warn(`[${opts.label}] Groq could not serve — falling back to OpenRouter`);
-        if (isOpenRouterConfigured()) {
+        if (await isOpenRouterConfigured(opts.userId)) {
           const data = await runOpenRouterRung(opts);
           return { data, provider: "openrouter", fellBack: true };
         }

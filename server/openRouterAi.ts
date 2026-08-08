@@ -32,8 +32,48 @@ export class OpenRouterEmptyAnswerError extends Error {
   }
 }
 
-export function isOpenRouterConfigured(): boolean {
-  return (process.env.OPENROUTER_API_KEY ?? "").trim().length > 0;
+/**
+ * DB setting key for a tenant-supplied OpenRouter API key.
+ *
+ * Mirrors GROQ_KEY_SETTING: a per-user row wins over the platform-wide row,
+ * which in turn wins over the OPENROUTER_API_KEY env var. This is what lets a
+ * user who has exhausted the shared free tier keep working by pasting their own
+ * key, without any infra change.
+ */
+export const OPENROUTER_KEY_SETTING = "openrouter_api_key";
+
+/**
+ * Resolves the active OpenRouter key for a tenant.
+ *
+ * Priority: this tenant's own key → platform-wide DB key → env var. Stored
+ * values are decrypted; pre-encryption plaintext rows pass through unchanged.
+ */
+export async function getOpenRouterKey(userId?: number | null): Promise<string> {
+  try {
+    const { getUserSetting } = await import("./db");
+    const { decryptSecret } = await import("./secretCrypto");
+    const row = await getUserSetting(userId, OPENROUTER_KEY_SETTING);
+    const stored = row?.settingValue?.trim();
+    if (stored) {
+      const plain = decryptSecret(stored).trim();
+      if (plain) return plain;
+    }
+  } catch {
+    // DB unavailable — fall through to env
+  }
+  return (process.env.OPENROUTER_API_KEY ?? "").trim();
+}
+
+/**
+ * Whether OpenRouter can run for this tenant.
+ *
+ * Deliberately async and tenant-scoped: before per-tenant keys existed this only
+ * read the env var, which meant a self-funded user who pasted their own key was
+ * still reported as "not configured" and the rung was skipped entirely. Passing
+ * no `userId` keeps the old platform-wide behaviour.
+ */
+export async function isOpenRouterConfigured(userId?: number | null): Promise<boolean> {
+  return (await getOpenRouterKey(userId)).length > 0;
 }
 
 /**
@@ -47,7 +87,7 @@ export async function openRouterJsonCall<T>(
   opts: LocalJsonOptions<T>,
   timeoutMs = 120_000,
 ): Promise<T> {
-  const key = (process.env.OPENROUTER_API_KEY ?? "").trim();
+  const key = await getOpenRouterKey(opts.userId);
   if (!key) throw new OpenRouterUnavailableError(`${opts.label}: OPENROUTER_API_KEY is not set`);
 
   const system = `${opts.system}\n\n${JSON_CONTRACT}`;
@@ -155,8 +195,9 @@ export async function openRouterTextCall(
   label: string,
   maxTokens = 1200,
   timeoutMs = 60_000,
+  userId?: number | null,
 ): Promise<string> {
-  const key = (process.env.OPENROUTER_API_KEY ?? "").trim();
+  const key = await getOpenRouterKey(userId);
   if (!key) throw new OpenRouterUnavailableError(`${label}: OPENROUTER_API_KEY is not set`);
 
   const controller = new AbortController();

@@ -1,4 +1,4 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -230,14 +230,18 @@ export type InsertEmailTemplate = typeof emailTemplates.$inferInsert;
 /** App-level settings, e.g. cron task uid */
 export const appSettings = mysqlTable("app_settings", {
   id: int("id").autoincrement().primaryKey(),
-  settingKey: varchar("settingKey", { length: 100 }).notNull().unique(),
+  settingKey: varchar("settingKey", { length: 100 }).notNull(),
   settingValue: text("settingValue"),
+  userId: int("userId"), // NULL = global setting, non-null = per-user override
   scheduleCronTaskUid: varchar("schedule_cron_task_uid", { length: 65 }),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+}, (table) => ({
+  settingUserUnique: uniqueIndex("uk_setting_user").on(table.settingKey, table.userId),
+}));
 
 export type AppSetting = typeof appSettings.$inferSelect;
+export type InsertAppSetting = typeof appSettings.$inferInsert;
 
 /**
  * Feature 28 — bulk company-name import jobs.
@@ -561,6 +565,11 @@ export type InsertResearchCache = typeof researchCache.$inferInsert;
  */
 export const llmUsage = mysqlTable("llm_usage", {
   id: int("id").autoincrement().primaryKey(),
+  /**
+   * User who triggered the call. Nullable because system/cron paths and legacy
+   * rows have no owning user; per-user metering treats NULL as unattributed.
+   */
+  userId: int("userId"),
   /** Rung identity: "builtin" | "groq" | "selfhosted". */
   provider: varchar("provider", { length: 32 }).notNull(),
   /** Model actually asked, so cost/quality can be attributed within a provider. */
@@ -586,7 +595,9 @@ export const llmUsage = mysqlTable("llm_usage", {
    */
   day: varchar("day", { length: 10 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, (table) => ({
+  userDayIdx: index("idx_user_day").on(table.userId, table.day),
+}));
 
 export type LlmUsage = typeof llmUsage.$inferSelect;
 export type InsertLlmUsage = typeof llmUsage.$inferInsert;

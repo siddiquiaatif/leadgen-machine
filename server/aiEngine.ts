@@ -119,8 +119,15 @@ const PRODUCT_FIELDS_SCHEMA = {
  * feature: whichever provider Settings selects is the one that runs, and a local
  * failure NEVER escalates to metered inference — only built-in quota exhaustion
  * moves the other way.
+ *
+ * `userId` is optional because this runs BEFORE a product row exists, so there is
+ * no product row to read a tenant from — the router passes `ctx.user.id` instead.
  */
-export async function generateProductDetails(productName: string, hints?: string): Promise<GeneratedProductDetails> {
+export async function generateProductDetails(
+  productName: string,
+  hints?: string,
+  userId?: number | null,
+): Promise<GeneratedProductDetails> {
   // Step 1: grounding. Jina Reader returns link + snippet only; there is no scraper,
   // so the snippets plus the user's own hints are the whole evidence base.
   // Only the best 6 go to the model (own-domain hits first). Three queries could
@@ -136,6 +143,7 @@ export async function generateProductDetails(productName: string, hints?: string
   // was measurably ignored anyway.
   const fields = await providerJsonCall<ProductFields>({
     label: "generateProductDetails",
+    userId,
     maxTokens: 2000,
     schema: PRODUCT_FIELDS_SCHEMA,
     system: `You are a B2B go-to-market strategist. Using ONLY the web search results provided, produce concise fields for a lead-generation tool.
@@ -207,6 +215,7 @@ export async function discoverLeads(product: Product, query: string, count: numb
 
   const parsed = await providerJsonCall<{ leads: DiscoveredLead[] }>({
     label: "discoverLeads",
+    userId: product.userId,
     maxTokens: 3000,
     // Same 3000-token budget as verified extraction, so the same measured overrun
     // applies: the default 120s ceiling would abort a working call mid-generation.
@@ -299,6 +308,7 @@ export async function researchAndScoreLead(product: Product, lead: Lead): Promis
 
   const result = await providerJsonCall<ResearchResult>({
     label: "researchAndScoreLead",
+    userId: lead.userId,
     maxTokens: 2000,
     system: `You are an AI lead research and scoring engine. Analyze the lead against the product's ideal customer profile. Return these keys:
 1. companyBackground — a concise 2-3 sentence company background based on available info and reasonable inference.
@@ -366,6 +376,7 @@ export async function generateOutreach(product: Product, lead: Lead): Promise<Ou
   // the lead are the evidence. Only the transport changes here.
   return await providerJsonCall<OutreachResult>({
     label: "generateOutreach",
+    userId: lead.userId,
     maxTokens: 2000,
     system: `You are an AI outreach copywriter. Write personalized cold outreach for the lead below, grounded in their research data and the product's value proposition. Return keys "email" (object with "subject" and "body"), "linkedin" (object with "body"), and "sms" (object with "body"). Rules:
 - email: subject line under 60 chars; body 90-140 words, personalized opener referencing the company's situation, one clear pain point, one value statement, single soft CTA. Plain text, no placeholders like [Name] — use the actual contact name or a natural greeting.
@@ -407,6 +418,7 @@ export interface FollowUpResult {
 export async function generateFollowUps(product: Product, lead: Lead, firstTouch: string): Promise<FollowUpResult> {
   return await providerJsonCall<FollowUpResult>({
     label: "generateFollowUps",
+    userId: lead.userId,
     maxTokens: 1800,
     system: `You are an AI follow-up sequence writer. Given the first outreach message, write two follow-up emails. Return {"steps": [{"dayLabel","subject","body"}, {"dayLabel","subject","body"}]}:
 - "Day 3": a short, polite bump (40-70 words) referencing the first message, adding one new angle.
@@ -449,15 +461,15 @@ export async function generateMeetingRequest(product: Product, lead: Lead): Prom
 
   // Try Groq first (fast, free), fall back to OpenRouter
   try {
-    const text = await groqTextCall(systemPrompt, userPrompt, label, 1200);
+    const text = await groqTextCall(systemPrompt, userPrompt, label, 1200, 60_000, lead.userId);
     if (text.trim()) return text.trim();
   } catch (err) {
     if (!(err instanceof GroqUnavailableError) && !(err instanceof GroqQuotaExhaustedError)) throw err;
     console.warn(`[${label}] Groq unavailable for text call — falling back to OpenRouter`);
   }
 
-  if (isOpenRouterConfigured()) {
-    const text = await openRouterTextCall(systemPrompt, userPrompt, label, 1200);
+  if (await isOpenRouterConfigured(lead.userId)) {
+    const text = await openRouterTextCall(systemPrompt, userPrompt, label, 1200, 60_000, lead.userId);
     if (text.trim()) return text.trim();
   }
 
@@ -478,6 +490,7 @@ export async function generateReplySuggestion(product: Product, lead: Lead, repl
 
   return await providerJsonCall<ReplySuggestion>({
     label: "generateReplySuggestion",
+    userId: lead.userId,
     maxTokens: 1500,
     system: `You are an AI sales assistant. A B2B lead has replied to our outreach. Analyze their reply and draft the ideal next response. Return exactly two keys, "sentiment" and "suggestedResponse".
 Rules:

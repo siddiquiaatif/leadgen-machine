@@ -1344,14 +1344,26 @@ long extraction is at least as exposed there.
 - [x] bulkQueue extract: run Research & Score first if lead has never been researched (prevents raw CSV data being echoed as verified info)
 
 ## Feature: Groq API key in Settings
-- [ ] Add GROQ_KEY_SETTING constant and getGroqKey() helper in groqAi.ts (reads DB setting, falls back to env)
-- [ ] Update isGroqConfigured(), groqAttempt(), and groqTextCall() to use getGroqKey()
-- [ ] Add getGroqKey / setGroqKey tRPC procedures in leadgenRouter.ts (settings namespace)
-- [ ] Add Groq API key panel to SettingsPage.tsx with masked input, save/clear button, and test button
-- [ ] Write vitest for getGroqKey DB setting fallback
-## Feature: Groq API key in Settings
 - [x] Add GROQ_KEY_SETTING constant and getGroqKey() helper in groqAi.ts (reads DB setting, falls back to env)
 - [x] Update isGroqConfigured(), groqAttempt(), and groqTextCall() to use getGroqKey()
 - [x] Add getGroqKey / setGroqKey / testGroq tRPC procedures in leadgenRouter.ts (settings namespace)
 - [x] Add Groq API key panel to SettingsPage.tsx with masked input, save/clear button, and test button
 - [x] Write vitest for getGroqKey DB setting fallback (6 tests pass)
+
+## Feature: Per-tenant tokenization (BYOK)
+- [x] Add userId column to app_settings with unique index (settingKey, userId)
+- [x] Add userId column to llm_usage with index (userId, day)
+- [x] Generate and apply Drizzle migration SQL
+- [x] Create server/secretCrypto.ts with AES-256-CBC encrypt/decrypt helpers
+- [x] Add getUserSetting / setUserSetting helpers in db.ts (per-user then global fallback)
+- [x] Add OPENROUTER_KEY_SETTING constant and getOpenRouterKey() in openRouterAi.ts
+- [x] Update getGroqKey() to accept optional userId and decrypt
+- [x] Thread userId through aiProvider ladder into groq/openrouter calls
+- [x] Record userId on every llm_usage row
+- [x] Add OpenRouter API key panel to SettingsPage.tsx (mirrors Groq panel)
+- [x] Add getOpenRouterKey/setOpenRouterKey/testOpenRouter tRPC procedures
+- [x] Thread tenant userId into every providerJsonCall site (aiEngine, contactEnrichment, verifiedExtraction)
+- [x] Make isOpenRouterConfigured tenant-aware so a user-supplied key counts as configured
+- [x] Write vitest coverage for per-tenant key isolation and encryption round-trip
+- [x] Make Groq key procedures per-user instead of global
+- [x] Write vitest for encryption round-trip and per-user key resolution

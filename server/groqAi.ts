@@ -46,18 +46,30 @@ export const GROQ_KEY_SETTING = "groq_api_key";
 /**
  * Resolves the active Groq API key.
  *
- * Priority: DB setting (user-supplied) → GROQ_API_KEY env var.
+ * Priority: this tenant's own key → platform-wide DB key → GROQ_API_KEY env var.
  * Returns an empty string when neither is set.
+ *
+ * The `userId` argument is what makes Groq usage per-tenant: each user's key
+ * lives in its own `app_settings` row, so one tenant exhausting their Groq quota
+ * cannot affect another. Calls with no owning user (cron, system paths) pass
+ * `undefined` and resolve against the shared platform key as before.
+ *
+ * Stored values are decrypted here; keys written before encryption existed are
+ * plaintext and pass through `decryptSecret` unchanged.
  *
  * Async because the DB read is async; callers that already have the key cached
  * (e.g. tests) can pass it directly to groqAttempt instead.
  */
-export async function getGroqKey(): Promise<string> {
+export async function getGroqKey(userId?: number | null): Promise<string> {
   try {
-    const { getSetting } = await import("./db");
-    const row = await getSetting(GROQ_KEY_SETTING);
+    const { getUserSetting } = await import("./db");
+    const { decryptSecret } = await import("./secretCrypto");
+    const row = await getUserSetting(userId, GROQ_KEY_SETTING);
     const stored = row?.settingValue?.trim();
-    if (stored) return stored;
+    if (stored) {
+      const plain = decryptSecret(stored).trim();
+      if (plain) return plain;
+    }
   } catch {
     // DB unavailable — fall through to env
   }
@@ -222,7 +234,7 @@ async function groqAttempt<T>(
   timeoutMs: number,
   model: string,
 ): Promise<GroqAttemptResult> {
-  const key = await getGroqKey();
+  const key = await getGroqKey(opts.userId);
   if (!key) throw new GroqUnavailableError(`${opts.label}: GROQ_API_KEY is not set`);
 
   const body: Record<string, unknown> = {
@@ -408,8 +420,9 @@ export async function groqTextCall(
   label: string,
   maxTokens = 1200,
   timeoutMs = 60_000,
+  userId?: number | null,
 ): Promise<string> {
-  const key = await getGroqKey();
+  const key = await getGroqKey(userId);
   if (!key) throw new GroqUnavailableError(`${label}: GROQ_API_KEY is not set`);
 
   const controller = new AbortController();

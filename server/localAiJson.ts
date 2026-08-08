@@ -77,6 +77,16 @@ export interface LocalJsonOptions<T> {
   timeoutMs?: number;
   /** Used only in log lines, to make a failure attributable to a feature. */
   label: string;
+  /**
+   * Tenant this call is being made on behalf of.
+   *
+   * Threaded through every rung so provider keys resolve per-tenant (the user's
+   * own Groq/OpenRouter key when they supplied one) and so each usage row can be
+   * attributed to the account that caused it. Optional because system paths —
+   * cron jobs, health probes — have no owning user and legitimately fall back to
+   * the platform key.
+   */
+  userId?: number | null;
 }
 
 /**

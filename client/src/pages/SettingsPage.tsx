@@ -248,6 +248,37 @@ export default function SettingsPage() {
   });
   const groqReport = testGroq.data;
 
+  // OpenRouter API key — same shape as the Groq panel above, because both are
+  // the same user question ("whose quota does this run on?") asked per provider.
+  const { data: openRouterKeyData, refetch: refetchOpenRouterKey } =
+    trpc.leadgen.settings.getOpenRouterKey.useQuery();
+  const [openRouterKeyInput, setOpenRouterKeyInput] = useState("");
+  const [openRouterKeyInputDirty, setOpenRouterKeyInputDirty] = useState(false);
+  const saveOpenRouterKey = trpc.leadgen.settings.setOpenRouterKey.useMutation({
+    onSuccess: result => {
+      setOpenRouterKeyInput("");
+      setOpenRouterKeyInputDirty(false);
+      refetchOpenRouterKey();
+      toast.success(result.configured ? "OpenRouter API key saved" : "OpenRouter API key cleared");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const clearOpenRouterKey = trpc.leadgen.settings.setOpenRouterKey.useMutation({
+    onSuccess: () => {
+      refetchOpenRouterKey();
+      toast.success("OpenRouter API key cleared");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const testOpenRouter = trpc.leadgen.settings.testOpenRouter.useMutation({
+    onSuccess: result => {
+      if (result.status === "ready") toast.success("OpenRouter responded normally");
+      else toast.error(result.message);
+    },
+    onError: err => toast.error(err.message),
+  });
+  const openRouterReport = testOpenRouter.data;
+
   const provider = data?.provider;
 
   const capNumber = Number(dailyCap);
@@ -406,7 +437,7 @@ export default function SettingsPage() {
                   className="text-[10px] uppercase tracking-[0.16em] press-t"
                   style={{ color: "var(--err)" }}
                 >
-                  {clearGroqKey.isPending ? "Clearing\u2026" : "Clear"}
+                  {clearGroqKey.isPending ? "Clearing…" : "Clear"}
                 </button>
               </div>
             ) : (
@@ -417,7 +448,7 @@ export default function SettingsPage() {
             <div className="flex gap-2">
               <input
                 type="password"
-                placeholder="gsk_\u2026"
+                placeholder="gsk_…"
                 value={groqKeyInput}
                 onChange={e => { setGroqKeyInput(e.target.value); setGroqKeyInputDirty(true); }}
                 autoComplete="new-password"
@@ -430,7 +461,7 @@ export default function SettingsPage() {
                 disabled={saveGroqKey.isPending || !groqKeyInputDirty || !groqKeyInput.trim()}
                 className="h-9 text-[10px] uppercase tracking-[0.18em]"
               >
-                {saveGroqKey.isPending ? "Saving\u2026" : "Save key"}
+                {saveGroqKey.isPending ? "Saving…" : "Save key"}
               </Button>
             </div>
             <div className="flex items-center gap-3">
@@ -440,7 +471,7 @@ export default function SettingsPage() {
                 disabled={testGroq.isPending}
                 className="h-8 text-[10px] uppercase tracking-[0.18em]"
               >
-                {testGroq.isPending ? "Testing\u2026" : "Test Groq"}
+                {testGroq.isPending ? "Testing…" : "Test Groq"}
               </Button>
             </div>
             {groqReport ? (
@@ -456,7 +487,7 @@ export default function SettingsPage() {
                   style={{ color: "var(--text)" }}
                 >
                   <Dot state={groqReport.status === "ready" ? "ok" : groqReport.status === "quota_exhausted" ? "warn" : "err"} />
-                  Groq \u00b7{" "}
+                  Groq ·{" "}
                   <Badge
                     role={groqReport.status === "ready" ? "ok" : groqReport.status === "quota_exhausted" ? "warn" : "err"}
                   >
@@ -478,6 +509,102 @@ export default function SettingsPage() {
                 console.groq.com
               </a>
               . The key is stored in your account settings and never shared.
+            </p>
+          </div>
+        </SettingsPanel>
+
+        <SettingsPanel
+          label="OpenRouter API key"
+          description="Enter your own OpenRouter key so the fallback rung runs on your quota instead of the shared platform key. Get a free key at openrouter.ai."
+        >
+          <div className="space-y-4">
+            {openRouterKeyData?.configured ? (
+              <div
+                className="flex items-center justify-between gap-3 px-3 py-2"
+                style={{ border: "1px solid var(--border-t)", borderLeft: "3px solid var(--ok)" }}
+              >
+                <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
+                  {openRouterKeyData.masked}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => clearOpenRouterKey.mutate({ key: "" })}
+                  disabled={clearOpenRouterKey.isPending}
+                  className="text-[10px] uppercase tracking-[0.16em] press-t"
+                  style={{ color: "var(--err)" }}
+                >
+                  {clearOpenRouterKey.isPending ? "Clearing…" : "Clear"}
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+                No OpenRouter API key saved. The ladder will use the shared platform key if one is set, or skip OpenRouter entirely.
+              </p>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="password"
+                placeholder="sk-or-v1-…"
+                value={openRouterKeyInput}
+                onChange={e => { setOpenRouterKeyInput(e.target.value); setOpenRouterKeyInputDirty(true); }}
+                autoComplete="new-password"
+                spellCheck={false}
+                className="flex-1 h-9 px-3 text-sm font-mono bg-transparent"
+                style={{ border: "1px solid var(--border-t)", color: "var(--text)" }}
+              />
+              <Button
+                onClick={() => saveOpenRouterKey.mutate({ key: openRouterKeyInput.trim() })}
+                disabled={saveOpenRouterKey.isPending || !openRouterKeyInputDirty || !openRouterKeyInput.trim()}
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
+              >
+                {saveOpenRouterKey.isPending ? "Saving…" : "Save key"}
+              </Button>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                onClick={() => testOpenRouter.mutate()}
+                disabled={testOpenRouter.isPending}
+                className="h-8 text-[10px] uppercase tracking-[0.18em]"
+              >
+                {testOpenRouter.isPending ? "Testing…" : "Test OpenRouter"}
+              </Button>
+            </div>
+            {openRouterReport ? (
+              <div
+                className="p-3 space-y-1"
+                style={{
+                  border: "1px solid var(--border-t)",
+                  borderLeft: `3px solid ${openRouterReport.status === "ready" ? "var(--ok)" : openRouterReport.status === "quota_exhausted" ? "var(--warn)" : "var(--err)"}`,
+                }}
+              >
+                <span
+                  className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-2"
+                  style={{ color: "var(--text)" }}
+                >
+                  <Dot state={openRouterReport.status === "ready" ? "ok" : openRouterReport.status === "quota_exhausted" ? "warn" : "err"} />
+                  OpenRouter ·{" "}
+                  <Badge
+                    role={openRouterReport.status === "ready" ? "ok" : openRouterReport.status === "quota_exhausted" ? "warn" : "err"}
+                  >
+                    {openRouterReport.status === "ready"
+                      ? "Ready"
+                      : openRouterReport.status === "quota_exhausted"
+                        ? "Rate limited"
+                        : openRouterReport.status === "no_key"
+                          ? "No key"
+                          : "Error"}
+                  </Badge>
+                </span>
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>{openRouterReport.message}</p>
+              </div>
+            ) : null}
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              Get a free OpenRouter API key at{" "}
+              <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="underline" style={{ color: "var(--text-2)" }}>
+                openrouter.ai/keys
+              </a>
+              . The key is encrypted, scoped to your account, and never shared with other users.
             </p>
           </div>
         </SettingsPanel>

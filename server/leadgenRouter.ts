@@ -36,6 +36,12 @@ import {
   groqJsonCall,
 } from "./groqAi";
 import {
+  OPENROUTER_KEY_SETTING,
+  getOpenRouterKey,
+  openRouterJsonCall,
+} from "./openRouterAi";
+import { encryptSecret } from "./secretCrypto";
+import {
   DEFAULT_FOLLOWUP_DAILY_CAP,
   DEFAULT_PUBLIC_BASE_URL,
   describeBaseUrlDrift,
@@ -53,6 +59,17 @@ import { smtpEgressStatus } from "./smtpProbe";
 import { registryAvailability } from "./registry";
 import { listHeartbeatJobs } from "./_core/heartbeat";
 import { COOKIE_NAME } from "@shared/const";
+
+/**
+ * Masks a provider key for display: only the last 4 characters stay readable.
+ *
+ * The UI never needs the real value back — it only needs to answer "is a key
+ * saved, and is it the one I think it is?" — so the plaintext key never leaves
+ * the server.
+ */
+function maskSecret(key: string): string {
+  return key.length > 8 ? `${"•".repeat(Math.min(key.length - 4, 24))}${key.slice(-4)}` : "•".repeat(key.length);
+}
 
 const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]);
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
@@ -513,7 +530,7 @@ export const leadgenRouter = router({
       name: z.string().min(1).max(255),
       hints: z.string().max(2000).optional(),
     })).mutation(async ({ ctx, input }) => {
-      const details = await ai.generateProductDetails(input.name, input.hints);
+      const details = await ai.generateProductDetails(input.name, input.hints, ctx.user.id);
       await db.logActivity({ userId: ctx.user.id, type: "product_ai_generated", detail: `AI generated details for product: ${input.name}${details.foundOnWeb ? " (web research found)" : " (inferred from name)"}` });
       return details;
     }),
@@ -1286,13 +1303,14 @@ export const leadgenRouter = router({
 
   /* ---------- Self-hosted AI stack settings ---------- */
   settings: router({
-    getAiConfig: protectedProcedure.query(async () => {
+    getAiConfig: protectedProcedure.query(async ({ ctx }) => {
       const config = await getAiConfig();
       const provider = await getAiProvider();
       return {
         ...config,
         provider,
-        groqKeyConfigured: (await getGroqKey()).length > 0,
+        groqKeyConfigured: (await getGroqKey(ctx.user.id)).length > 0,
+        openRouterKeyConfigured: (await getOpenRouterKey(ctx.user.id)).length > 0,
         defaults: {
           baseUrl: DEFAULT_AI_BASE_URL,
           model: DEFAULT_AI_MODEL,
@@ -1320,34 +1338,46 @@ export const leadgenRouter = router({
         return { provider: input.provider };
       }),
     /** Returns whether a Groq key is configured and the masked form of it. */
-    getGroqKey: protectedProcedure.query(async () => {
-      const key = await getGroqKey();
+    /**
+     * Whether *this tenant* has a usable Groq key, and its masked form.
+     *
+     * Resolution is per-user with a platform fallback, so `configured: true` can
+     * mean either "my own key" or "the shared platform key" — which is the right
+     * signal for the UI, whose question is "will AI calls work for me?".
+     */
+    getGroqKey: protectedProcedure.query(async ({ ctx }) => {
+      const key = await getGroqKey(ctx.user.id);
       if (!key) return { configured: false, masked: null as string | null };
-      const masked = key.length > 8
-        ? `${"•".repeat(key.length - 4)}${key.slice(-4)}`
-        : "•".repeat(key.length);
-      return { configured: true, masked };
+      return { configured: true, masked: maskSecret(key) };
     }),
-    /** Saves (or clears) the user-supplied Groq API key in the settings table. */
+    /**
+     * Saves (or clears) this tenant's own Groq API key, encrypted at rest.
+     *
+     * Written to the user-scoped row only: clearing it falls back to the platform
+     * key rather than removing AI access, and never touches other tenants' keys.
+     */
     setGroqKey: protectedProcedure
       .input(z.object({ key: z.string().trim().max(200) }))
       .mutation(async ({ ctx, input }) => {
-        await db.setSetting(GROQ_KEY_SETTING, input.key || null);
+        await db.setUserSetting(
+          ctx.user.id,
+          GROQ_KEY_SETTING,
+          input.key ? encryptSecret(input.key) : null,
+        );
         await db.logActivity({
           userId: ctx.user.id,
           type: "ai_settings_updated",
           detail: input.key ? "Groq API key saved" : "Groq API key cleared",
         });
-        const key = input.key;
-        if (!key) return { configured: false, masked: null as string | null };
-        const masked = key.length > 8
-          ? `${"•".repeat(key.length - 4)}${key.slice(-4)}`
-          : "•".repeat(key.length);
-        return { configured: true, masked };
+        // Re-resolve rather than echoing the input: after clearing, the honest
+        // answer is whatever the fallback now provides, not "not configured".
+        const effective = await getGroqKey(ctx.user.id);
+        if (!effective) return { configured: false, masked: null as string | null };
+        return { configured: true, masked: maskSecret(effective) };
       }),
     /** Probes the Groq rung with a minimal completion. Never throws. */
-    testGroq: protectedProcedure.mutation(async () => {
-      const key = await getGroqKey();
+    testGroq: protectedProcedure.mutation(async ({ ctx }) => {
+      const key = await getGroqKey(ctx.user.id);
       if (!key) return { status: "no_key" as const, message: "No Groq API key configured. Add one below." };
       try {
         await groqJsonCall<{ ok: boolean }>({
@@ -1355,6 +1385,7 @@ export const leadgenRouter = router({
           maxTokens: 16,
           system: `Reply with {"ok": true}.`,
           user: "ping",
+          userId: ctx.user.id,
           validate: parsed =>
             parsed && typeof parsed === "object" ? { ok: true } : null,
         });
@@ -1367,6 +1398,55 @@ export const leadgenRouter = router({
           return { status: "error" as const, message: (err as GroqUnavailableError).detail ?? "Groq is unreachable. Check the API key and try again." };
         }
         return { status: "error" as const, message: err instanceof Error ? err.message : "Groq call failed." };
+      }
+    }),
+    /** Whether this tenant has a usable OpenRouter key, and its masked form. */
+    getOpenRouterKey: protectedProcedure.query(async ({ ctx }) => {
+      const key = await getOpenRouterKey(ctx.user.id);
+      if (!key) return { configured: false, masked: null as string | null };
+      return { configured: true, masked: maskSecret(key) };
+    }),
+    /** Saves (or clears) this tenant's own OpenRouter API key, encrypted at rest. */
+    setOpenRouterKey: protectedProcedure
+      .input(z.object({ key: z.string().trim().max(200) }))
+      .mutation(async ({ ctx, input }) => {
+        await db.setUserSetting(
+          ctx.user.id,
+          OPENROUTER_KEY_SETTING,
+          input.key ? encryptSecret(input.key) : null,
+        );
+        await db.logActivity({
+          userId: ctx.user.id,
+          type: "ai_settings_updated",
+          detail: input.key ? "OpenRouter API key saved" : "OpenRouter API key cleared",
+        });
+        const effective = await getOpenRouterKey(ctx.user.id);
+        if (!effective) return { configured: false, masked: null as string | null };
+        return { configured: true, masked: maskSecret(effective) };
+      }),
+    /** Probes the OpenRouter rung with a minimal completion. Never throws. */
+    testOpenRouter: protectedProcedure.mutation(async ({ ctx }) => {
+      const key = await getOpenRouterKey(ctx.user.id);
+      if (!key) return { status: "no_key" as const, message: "No OpenRouter API key configured. Add one below." };
+      try {
+        await openRouterJsonCall<{ ok: boolean }>({
+          label: "openRouterProbe",
+          maxTokens: 16,
+          system: `Reply with {"ok": true}.`,
+          user: "ping",
+          userId: ctx.user.id,
+          validate: parsed => (parsed && typeof parsed === "object" ? { ok: true } : null),
+        });
+        return { status: "ready" as const, message: "OpenRouter responded normally." };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "OpenRouter call failed.";
+        // 429 survives the in-call backoff only when the limit is sustained, so
+        // surfacing it as its own status (not a generic error) tells the user to
+        // wait rather than to re-check their key.
+        if (/429|rate.?limit/i.test(msg)) {
+          return { status: "quota_exhausted" as const, message: "OpenRouter is rate-limiting this key. Wait a few minutes, or add your own key below." };
+        }
+        return { status: "error" as const, message: msg };
       }
     }),
     /**

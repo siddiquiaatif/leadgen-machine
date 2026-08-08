@@ -674,6 +674,8 @@ export async function recordLlmUsage(row: {
   outcome?: string | null;
   detail?: string | null;
   ms?: number;
+  /** Tenant the call was made for; null for system/cron paths. */
+  userId?: number | null;
 }): Promise<void> {
   try {
     const db = await getDb();
@@ -683,6 +685,7 @@ export async function recordLlmUsage(row: {
     const now = new Date();
     const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     await db.insert(llmUsage).values({
+      userId: row.userId ?? null,
       provider: row.provider.slice(0, 32),
       model: row.model ? row.model.slice(0, 128) : null,
       label: row.label ? row.label.slice(0, 96) : null,
@@ -727,7 +730,11 @@ export async function getRecentLlmUsage(limit = 20) {
 
 export async function getSetting(key: string) {
   const db = await requireDb();
-  const rows = await db.select().from(appSettings).where(eq(appSettings.settingKey, key)).limit(1);
+  const rows = await db
+    .select()
+    .from(appSettings)
+    .where(and(eq(appSettings.settingKey, key), isNull(appSettings.userId)))
+    .limit(1);
   return rows[0];
 }
 
@@ -738,13 +745,57 @@ export async function setSetting(key: string, value: string | null, cronTaskUid?
     await db.update(appSettings).set({
       settingValue: value,
       ...(cronTaskUid !== undefined ? { scheduleCronTaskUid: cronTaskUid } : {}),
-    }).where(eq(appSettings.settingKey, key));
+    }).where(and(eq(appSettings.settingKey, key), isNull(appSettings.userId)));
   } else {
     await db.insert(appSettings).values({
       settingKey: key,
       settingValue: value,
       scheduleCronTaskUid: cronTaskUid ?? null,
     });
+  }
+}
+
+/**
+ * Per-tenant setting read with global fallback.
+ *
+ * Resolution order is deliberate: a tenant's own value wins, otherwise the
+ * platform-wide row (`userId IS NULL`) applies. That ordering is what lets one
+ * user paste their own provider key without disturbing anyone else, while users
+ * who have not supplied one keep working off the shared default.
+ *
+ * Passing `userId = null` reads only the global row, which is what background
+ * jobs with no owning user want.
+ */
+export async function getUserSetting(userId: number | null | undefined, key: string) {
+  const db = await requireDb();
+  if (userId != null) {
+    const own = await db
+      .select()
+      .from(appSettings)
+      .where(and(eq(appSettings.settingKey, key), eq(appSettings.userId, userId)))
+      .limit(1);
+    // An explicitly blank value is a real answer ("I cleared my key"), but it
+    // should not shadow the global default, so only a non-empty value wins here.
+    if (own[0]?.settingValue) return own[0];
+  }
+  return getSetting(key);
+}
+
+/** Write (or clear) a setting owned by one tenant, leaving the global row alone. */
+export async function setUserSetting(userId: number, key: string, value: string | null) {
+  const db = await requireDb();
+  const existing = await db
+    .select()
+    .from(appSettings)
+    .where(and(eq(appSettings.settingKey, key), eq(appSettings.userId, userId)))
+    .limit(1);
+  if (existing[0]) {
+    await db
+      .update(appSettings)
+      .set({ settingValue: value })
+      .where(and(eq(appSettings.settingKey, key), eq(appSettings.userId, userId)));
+  } else {
+    await db.insert(appSettings).values({ settingKey: key, settingValue: value, userId });
   }
 }
 
