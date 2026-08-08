@@ -64,6 +64,57 @@ describe("harvestContacts — timestamp rejection in context", () => {
 });
 
 describe("harvestContacts — own-domain classification", () => {
+  it("rejects source-truncated fragments whose leading group is a single digit", () => {
+    /**
+     * `7-9083-510` is the value the pre-fix pipeline actually stored as boAt's
+     * phone number. It survives every other guard — it carries grouping, sits in
+     * the accepted digit band, and is not a timestamp — so it needs its own rule.
+     */
+    const { phones } = harvestContacts([
+      { url: "https://boat-lifestyle.com/contact", content: "Phone: 7-9083-510 for support" },
+    ]);
+    expect(phones.map(p => p.value)).toEqual([]);
+  });
+
+  it("keeps a grouped landline, so the truncation rule does not over-reject", () => {
+    const { phones } = harvestContacts([
+      { url: "https://boat-lifestyle.com/contact", content: "Tel: 022-6210-2400 (Mumbai)" },
+    ]);
+    expect(phones.map(p => p.value.replace(/\D/g, ""))).toContain("02262102400");
+  });
+
+  it("harvests US dot-notation numbers published on a company contact page", () => {
+    /**
+     * Rasmussen Group writes its numbers as `515.266.5173`. The IPv4 guard was
+     * discarding both of its published lines — a silent recall loss on any US site
+     * using this common notation.
+     */
+    const { phones } = harvestContacts([
+      {
+        url: "https://www.rasmussengroup.com/contact-us/",
+        content: "Phone: 515.266.5173 | Fax: 515.266.9857",
+      },
+    ]);
+    const digits = phones.map(p => p.value.replace(/\D/g, ""));
+    expect(digits).toContain("5152665173");
+    expect(digits).toContain("5152669857");
+  });
+
+  it("still rejects IPv4 addresses, which dot notation must not readmit", () => {
+    // No IPv4 address can match the 3-3-4 shape: octets cap at three digits.
+    const { phones } = harvestContacts([
+      { url: "https://acme.com/status", content: "Server at 34.34.225.1 and 192.168.100.1 responded" },
+    ]);
+    expect(phones.map(p => p.value)).toEqual([]);
+  });
+
+  it("does not admit a dotted epoch value", () => {
+    const { phones } = harvestContacts([
+      { url: "https://acme.com/x", content: "Phone: 170.539.9424 recorded" },
+    ]);
+    expect(phones.map(p => p.value.replace(/\D/g, ""))).not.toContain("1705399424");
+  });
+
   const warranty = {
     url: "https://www.boat-lifestyle.com/pages/warranty",
     content:

@@ -1441,5 +1441,9 @@ long extraction is at least as exposed there.
 - [x] Render the registered identity block (LEI, register no., legal form, registered office, status)
 - [x] Carry evidence tier + DIN into the clipboard export so pasted rows keep their provenance
 - [x] Correct empty-state copy that claimed registry records were checked when none were reachable
-- [ ] Purge stale pre-fix stored contacts — several leads still show harvested timestamps as phone numbers (boAt row shows 1705399424, which is 2024-01-16 as a Unix timestamp)
+- [x] Audit all 14 stored lead phones against the current guards — 12 survive, 2 rejected
+- [x] Purge the one genuine artefact (lead 870009 boAt: 1705399424 = 2024-01-16 epoch second)
+- [x] Keep Rasmussen's 515.266.5173 — verified live on its own contact page; purging on the reject list alone would have deleted real data
+- [x] Fix the false rejection the audit exposed: the IPv4 guard was discarding US dot notation, so PHONE_DOTTED_RE now admits the strict 3-3-4 shape (no IPv4 octet can be 4 digits)
+- [x] Reject source-truncated fragments whose leading group is a single digit (7-9083-510)
 - [ ] Add a "re-extract" bulk action so leads processed under the old pipeline can be refreshed

@@ -130,6 +130,20 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g;
 const PHONE_RE = /(?:^|[^\d+])(\+?\d[\d \t()-]{6,18}\d)(?!\d)/g;
 
 /**
+ * US-style dot-separated numbers: `515.266.5173`.
+ *
+ * A separate pattern because `PHONE_RE` deliberately excludes dots — an IPv4
+ * address reads as a grouped number once dots count as separators, so admitting
+ * them wholesale reintroduces that false positive. This pattern instead demands
+ * the exact NANP shape (3-3-4 digits), which no IPv4 address can satisfy: every
+ * octet is capped at three digits, so a four-digit final group is impossible.
+ *
+ * Measured need: Rasmussen Group publishes `515.266.5173` and `515.266.9857` on
+ * its own contact page in this notation, and the harvester was discarding both.
+ */
+const PHONE_DOTTED_RE = /(?:^|[^\d.])(\d{3}\.\d{3}\.\d{4})(?!\d)/g;
+
+/**
  * Contact-intent words. A number appearing near one of these is far more likely
  * to be a real phone line than an identifier that merely looks like one.
  */
@@ -305,6 +319,19 @@ function isUsefulPhone(raw: string, hasContext: boolean): boolean {
     if (groups.length >= 3 && groups[0].length <= 2 && groups.some(g => g.length >= 6)) {
       return false;
     }
+    /**
+     * A leading group of exactly one digit is not a dialling plan under any national
+     * scheme: real numbers open with a country code, a trunk prefix or an area code,
+     * never a lone digit. This shape is the signature of SOURCE TRUNCATION, where a
+     * longer run lost its head during rendering.
+     *
+     * Measured: the pre-fix pipeline stored `7-9083-510` as boAt's phone number. It
+     * is not dialable, and it survived every other guard — it carries grouping, sits
+     * in the accepted length band, and is not a timestamp. The check is deliberately
+     * independent of `hasContext`, because such fragments are usually harvested from
+     * exactly the contact pages where intent words are densest.
+     */
+    if (groups.length >= 2 && groups[0].length === 1) return false;
   }
   return true;
 }
@@ -409,6 +436,25 @@ export function harvestContacts(pages: HarvestInput[], opts: HarvestOptions = {}
       // Key on digits so "+91 7676600900" and "+917676600900" collapse.
       const key = value.replace(/\D/g, "");
       if (seenPhone.has(key)) continue;
+      seenPhone.add(key);
+      phones.push({ value, source, ...(assessed ? { ownDomain: pageIsOwn } : {}) });
+      pagePhones++;
+    }
+
+    /**
+     * Second pass for US dot notation, which `PHONE_RE` cannot match because dots
+     * are excluded from its separator class to keep IPv4 addresses out. The strict
+     * 3-3-4 shape is what makes this safe: an IPv4 address cannot end in a
+     * four-digit group, so no address can satisfy it.
+     */
+    for (const match of allMatches(text, PHONE_DOTTED_RE)) {
+      if (pagePhones >= PER_PAGE_PHONES || phones.length >= TOTAL_PHONES) break;
+      const value = tidyPhone(match[1]);
+      const key = value.replace(/\D/g, "");
+      if (seenPhone.has(key)) continue;
+      // Still subject to the numeric guards: a 10-digit run inside the epoch band
+      // must not slip through merely because it was written with dots.
+      if (looksLikeTimestampOrDate(key)) continue;
       seenPhone.add(key);
       phones.push({ value, source, ...(assessed ? { ownDomain: pageIsOwn } : {}) });
       pagePhones++;
