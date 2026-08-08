@@ -46,6 +46,7 @@ function SettingsPanel({
 /** Provider keys the ladder can report, in ladder order, with display names. */
 const PROVIDER_LABELS: Record<string, string> = {
   builtin: "Manus built-in",
+  gemini: "Gemini (free)",
   groq: "Groq (free)",
   openrouter: "OpenRouter (free)",
 };
@@ -202,9 +203,11 @@ export default function SettingsPage() {
       toast.success(
         provider === "builtin"
           ? "AI provider set to the Manus built-in model"
-          : provider === "groq"
-            ? "AI provider set to Groq (free)"
-            : "AI provider set to OpenRouter (free)",
+          : provider === "gemini"
+            ? "AI provider set to Google AI Studio / Gemini (free)"
+            : provider === "groq"
+              ? "AI provider set to Groq (free)"
+              : "AI provider set to OpenRouter (free)",
       );
     },
     onError: err => toast.error(err.message),
@@ -279,6 +282,40 @@ export default function SettingsPage() {
   });
   const openRouterReport = testOpenRouter.data;
 
+  // Gemini API key — same shape as the two panels above. Gemini sits at the top of
+  // the free rungs because its free tier meters REQUESTS/day with tokens free,
+  // whereas Groq meters TOKENS/day, and this app's calls are few but token-heavy.
+  const { data: geminiKeyData, refetch: refetchGeminiKey } =
+    trpc.leadgen.settings.getGeminiKey.useQuery();
+  const [geminiKeyInput, setGeminiKeyInput] = useState("");
+  const [geminiKeyInputDirty, setGeminiKeyInputDirty] = useState(false);
+  const saveGeminiKey = trpc.leadgen.settings.setGeminiKey.useMutation({
+    onSuccess: result => {
+      setGeminiKeyInput("");
+      setGeminiKeyInputDirty(false);
+      refetchGeminiKey();
+      utils.leadgen.settings.getAiConfig.invalidate();
+      toast.success(result.configured ? "Gemini API key saved" : "Gemini API key cleared");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const clearGeminiKey = trpc.leadgen.settings.setGeminiKey.useMutation({
+    onSuccess: () => {
+      refetchGeminiKey();
+      utils.leadgen.settings.getAiConfig.invalidate();
+      toast.success("Gemini API key cleared");
+    },
+    onError: err => toast.error(err.message),
+  });
+  const testGemini = trpc.leadgen.settings.testGemini.useMutation({
+    onSuccess: result => {
+      if (result.status === "ready") toast.success("Gemini responded normally");
+      else toast.error(result.message);
+    },
+    onError: err => toast.error(err.message),
+  });
+  const geminiReport = testGemini.data;
+
   // Per-tenant usage meter. Polls slowly: this answers "how much have I used
   // today?", a question whose answer changes on the scale of minutes, so a tight
   // interval would spend quota-adjacent DB reads to show the user nothing new.
@@ -290,7 +327,7 @@ export default function SettingsPage() {
   // cannot answer "is the key I just pasted good?", so saving routes through
   // this first and only persists when the provider accepts the candidate.
   const validateKey = trpc.leadgen.settings.validateProviderKey.useMutation();
-  const [validating, setValidating] = useState<null | "groq" | "openrouter">(null);
+  const [validating, setValidating] = useState<null | "gemini" | "groq" | "openrouter">(null);
 
   /**
    * Validates a typed key, then saves it only if the provider accepted it.
@@ -300,7 +337,7 @@ export default function SettingsPage() {
    * rather than refusing, otherwise a user at their daily cap could never store
    * the key that will work tomorrow.
    */
-  const validateThenSave = async (target: "groq" | "openrouter", key: string) => {
+  const validateThenSave = async (target: "gemini" | "groq" | "openrouter", key: string) => {
     setValidating(target);
     try {
       const verdict = await validateKey.mutateAsync({ provider: target, key });
@@ -309,7 +346,8 @@ export default function SettingsPage() {
         return;
       }
       if (verdict.status === "quota_exhausted") toast.warning(verdict.message);
-      if (target === "groq") saveGroqKey.mutate({ key });
+      if (target === "gemini") saveGeminiKey.mutate({ key });
+      else if (target === "groq") saveGroqKey.mutate({ key });
       else saveOpenRouterKey.mutate({ key });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not validate the key.");
@@ -338,7 +376,7 @@ export default function SettingsPage() {
         Leadline's AI features run on whichever provider is available, in a fixed order:
         the setting below chooses the starting point, and a call that cannot be served
         steps down the ladder rather than failing. No local model or tunnel required —
-        Groq and OpenRouter are both free hosted providers.
+        Gemini, Groq and OpenRouter are all free hosted providers.
       </p>
 
       <div className="space-y-4">
@@ -368,6 +406,11 @@ export default function SettingsPage() {
                       key: "groq" as const,
                       title: "Groq (free)",
                       body: "Free hosted AI — fast, no setup required. Falls back to OpenRouter automatically when unavailable. Recommended default for most users.",
+                    },
+                    {
+                      key: "gemini" as const,
+                      title: "Gemini (free)",
+                      body: "Google AI Studio's free tier. Meters requests per day with tokens free of charge, so it handles this app's large evidence payloads far better than a token-capped tier. Needs a key from a project with no billing account attached.",
                     },
                   ]
                 ).map(option => {
@@ -444,10 +487,10 @@ export default function SettingsPage() {
                 </div>
               ) : null}
               <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
-                If the built-in provider runs out of credits mid-run, Leadline steps down
-                to the next free provider for that call rather than failing the action:
-                Groq, then OpenRouter. No local model or tunnel required. The ladder only
-                ever moves in that direction — a free provider being unavailable will not
+                If a provider cannot serve a call, Leadline steps down to the next free
+                provider for that call rather than failing the action: Gemini, then Groq,
+                then OpenRouter. No local model or tunnel required. The ladder only ever
+                moves in that direction — a free provider being unavailable will not
                 silently start spending credits.
               </p>
             </>
@@ -455,6 +498,109 @@ export default function SettingsPage() {
           </div>
         </SettingsPanel>
 
+        <SettingsPanel
+          label="Gemini API key"
+          description="Enter a Google AI Studio key to run the top free rung on your own quota. Its free tier meters requests per day rather than tokens, which suits this app's large evidence payloads."
+        >
+          <div className="space-y-4">
+            {geminiKeyData?.configured ? (
+              <div
+                className="flex items-center justify-between gap-3 px-3 py-2"
+                style={{ border: "1px solid var(--border-t)", borderLeft: "3px solid var(--ok)" }}
+              >
+                <span className="text-[11px] font-mono" style={{ color: "var(--text-2)" }}>
+                  {geminiKeyData.masked}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => clearGeminiKey.mutate({ key: "" })}
+                  disabled={clearGeminiKey.isPending}
+                  className="text-[10px] uppercase tracking-[0.16em] press-t"
+                  style={{ color: "var(--err)" }}
+                >
+                  {clearGeminiKey.isPending ? "Clearing…" : "Clear"}
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+                No Gemini API key saved. The ladder will use the environment key if one is set, or skip Gemini entirely.
+              </p>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="password"
+                placeholder="AIza…"
+                value={geminiKeyInput}
+                onChange={e => { setGeminiKeyInput(e.target.value); setGeminiKeyInputDirty(true); }}
+                autoComplete="new-password"
+                spellCheck={false}
+                className="flex-1 h-9 px-3 text-sm font-mono bg-transparent"
+                style={{ border: "1px solid var(--border-t)", color: "var(--text)" }}
+              />
+              <Button
+                onClick={() => validateThenSave("gemini", geminiKeyInput.trim())}
+                disabled={saveGeminiKey.isPending || validating === "gemini" || !geminiKeyInputDirty || !geminiKeyInput.trim()}
+                className="h-9 text-[10px] uppercase tracking-[0.18em]"
+              >
+                {validating === "gemini" ? "Verifying…" : saveGeminiKey.isPending ? "Saving…" : "Verify & save"}
+              </Button>
+            </div>
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              The key is probed with a real completion before it is stored, not just a
+              model list — a key can list models successfully and still be unable to
+              answer a single request, so only a completion proves it works.
+            </p>
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                onClick={() => testGemini.mutate()}
+                disabled={testGemini.isPending}
+                className="h-8 text-[10px] uppercase tracking-[0.18em]"
+              >
+                {testGemini.isPending ? "Testing…" : "Test Gemini"}
+              </Button>
+            </div>
+            {geminiReport ? (
+              <div
+                className="p-3 space-y-1"
+                style={{
+                  border: "1px solid var(--border-t)",
+                  borderLeft: `3px solid ${geminiReport.status === "ready" ? "var(--ok)" : geminiReport.status === "quota_exhausted" ? "var(--warn)" : "var(--err)"}`,
+                }}
+              >
+                <span
+                  className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-2"
+                  style={{ color: "var(--text)" }}
+                >
+                  <Dot state={geminiReport.status === "ready" ? "ok" : geminiReport.status === "quota_exhausted" ? "warn" : "err"} />
+                  Gemini ·{" "}
+                  <Badge
+                    role={geminiReport.status === "ready" ? "ok" : geminiReport.status === "quota_exhausted" ? "warn" : "err"}
+                  >
+                    {geminiReport.status === "ready"
+                      ? "Ready"
+                      : geminiReport.status === "quota_exhausted"
+                        ? "Quota exhausted"
+                        : geminiReport.status === "no_key"
+                          ? "No key"
+                          : "Error"}
+                  </Badge>
+                </span>
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-2)" }}>{geminiReport.message}</p>
+              </div>
+            ) : null}
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              Get a free key at{" "}
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="underline" style={{ color: "var(--text-2)" }}>
+                aistudio.google.com/apikey
+              </a>
+              . Create it on a project with no billing account attached — a project on
+              prepaid billing with no credits refuses every request, and that refusal
+              does not reset with the daily clock. Web-search grounding is deliberately
+              not enabled, since it is metered and Leadline already retrieves pages free.
+            </p>
+          </div>
+        </SettingsPanel>
 
         <SettingsPanel
           label="Groq API key"

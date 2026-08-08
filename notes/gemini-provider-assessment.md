@@ -160,3 +160,60 @@ Two paths, and the choice is the user's because one may cost money:
 
 Implementation is otherwise ready to proceed: the endpoint shape is confirmed and
 `openRouterAi.ts` is the template.
+
+## Implementation landed (09 Aug 2026) — rung wired, key still the blocker
+
+External facts recorded verbatim so they survive context loss:
+
+- OpenAI-compatible base URL used by `geminiAi.ts`:
+  `https://generativelanguage.googleapis.com/v1beta/openai` (chat at `/chat/completions`).
+- Native surface used for raw probes:
+  `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`
+  with header `x-goog-api-key: <key>`.
+- Free-key signup: https://aistudio.google.com/apikey — must be created on a project
+  with NO billing account attached to land on the free tier.
+- Rate limits: https://ai.google.dev/gemini-api/docs/rate-limits
+- Grounding pricing (deliberately not enabled): https://ai.google.dev/gemini-api/docs/pricing
+- Prepay billing docs cited in Google's own error text:
+  https://ai.google.dev/gemini-api/docs/billing#prepay and https://ai.studio/projects
+
+What was built:
+
+- `server/geminiAi.ts` — OpenAI-compatible client mirroring `groqAi`/`openRouterAi`:
+  same options in, validated `T` out, same error family. Two-model internal ladder
+  (`gemini-2.5-flash` then `gemini-2.5-flash-lite`). Sends no `tools` array at all,
+  pinned by a test, so Google Search grounding can never be billed.
+- `server/aiProvider.ts` — Gemini inserted as the TOP rung: Gemini -> Groq ->
+  OpenRouter, descent one-directional, so the ladder still cannot escalate into
+  metered spend. Quota and outage refusals descend; an unusable answer does not.
+- `server/leadgenRouter.ts` + `SettingsPage.tsx` — per-tenant Gemini key panel with
+  validate-before-save, mirroring the Groq/OpenRouter panels. Key stored encrypted;
+  resolution is tenant row -> global row -> `GEMINI_API_KEY` env.
+
+Live probe of the wired rung returned `GeminiQuotaExhaustedError` (the typed error,
+not a generic failure), which is exactly what the ladder needs in order to descend.
+So the rung is correctly wired and only the key's project is unusable.
+
+Re-probed the raw endpoint: still `429 RESOURCE_EXHAUSTED` / "Your prepayment credits
+are depleted". Unchanged from the 08 Aug finding.
+
+### One correction this exposed in my own copy
+
+`GEMINI_QUOTA_EXHAUSTED` told the user their "free allowance is used up", which for
+THIS key is wrong and actively misleading: a free-tier cap clears at midnight US
+Pacific, whereas depleted prepay credits never clear with the clock. Both arrive as
+an identical 429 RESOURCE_EXHAUSTED. Added `GEMINI_PREPAY_DEPLETED` plus
+`isGeminiPrepayDepleted(body)`, and the error class now picks its message from the
+response body — so every surface showing `err.message` reports the remedy that
+actually applies without re-deriving it.
+
+### Two ladder tests changed, and why it was the tests that were wrong
+
+Adding a rung broke `aiProvider.test.ts` ("expected 3 rows, got 4") and
+`generateProductDetails.test.ts`. Both asserted a hard-coded rung list, so they were
+testing the ladder's current *membership* rather than its *invariants* — a shape that
+fails on every future rung addition regardless of correctness. Rewritten to assert
+what actually matters: every attempted rung leaves an audit row, rungs appear in
+descent order and are never revisited, only the final row succeeds, and an exhausted
+paid provider does not fail the user's click. `happyPath()` also now serves the
+Gemini host, since that rung is genuinely attempted first now.

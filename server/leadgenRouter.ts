@@ -40,6 +40,13 @@ import {
   getOpenRouterKey,
   openRouterJsonCall,
 } from "./openRouterAi";
+import {
+  GEMINI_KEY_SETTING,
+  GeminiQuotaExhaustedError,
+  GeminiUnavailableError,
+  geminiJsonCall,
+  getGeminiKey,
+} from "./geminiAi";
 import { encryptSecret } from "./secretCrypto";
 import {
   DEFAULT_FOLLOWUP_DAILY_CAP,
@@ -1320,6 +1327,7 @@ export const leadgenRouter = router({
         provider,
         groqKeyConfigured: (await getGroqKey(ctx.user.id)).length > 0,
         openRouterKeyConfigured: (await getOpenRouterKey(ctx.user.id)).length > 0,
+        geminiKeyConfigured: (await getGeminiKey(ctx.user.id)).length > 0,
         defaults: {
           baseUrl: DEFAULT_AI_BASE_URL,
           model: DEFAULT_AI_MODEL,
@@ -1336,16 +1344,104 @@ export const leadgenRouter = router({
      * re-submit a tunnel URL just to switch to the built-in provider.
      */
     setAiProvider: protectedProcedure
-      .input(z.object({ provider: z.enum(["builtin", "groq", "openrouter"]) }))
+      .input(z.object({ provider: z.enum(["builtin", "gemini", "groq", "openrouter"]) }))
       .mutation(async ({ ctx, input }) => {
         await db.setSetting(AI_PROVIDER_SETTING, input.provider);
+        const providerLabel =
+          input.provider === "builtin"
+            ? "Manus built-in model"
+            : input.provider === "gemini"
+              ? "Google AI Studio / Gemini (free)"
+              : input.provider === "groq"
+                ? "Groq (free)"
+                : "OpenRouter (free)";
         await db.logActivity({
           userId: ctx.user.id,
           type: "ai_settings_updated",
-          detail: `AI provider switched to ${input.provider === "builtin" ? "Manus built-in model" : input.provider === "groq" ? "Groq (free)" : "OpenRouter (free)"}`,
+          detail: `AI provider switched to ${providerLabel}`,
         });
         return { provider: input.provider };
       }),
+    /**
+     * Whether *this tenant* has a usable Gemini key, and its masked form.
+     *
+     * Same per-user-then-platform resolution as the Groq and OpenRouter panels, so
+     * `configured: true` answers the UI's real question ("will AI calls work for
+     * me?") rather than "did I personally paste a key?".
+     */
+    getGeminiKey: protectedProcedure.query(async ({ ctx }) => {
+      const key = await getGeminiKey(ctx.user.id);
+      if (!key) return { configured: false, masked: null as string | null };
+      return { configured: true, masked: maskSecret(key) };
+    }),
+    /** Saves (or clears) this tenant's own Gemini API key, encrypted at rest. */
+    setGeminiKey: protectedProcedure
+      .input(z.object({ key: z.string().trim().max(200) }))
+      .mutation(async ({ ctx, input }) => {
+        await db.setUserSetting(
+          ctx.user.id,
+          GEMINI_KEY_SETTING,
+          input.key ? encryptSecret(input.key) : null,
+        );
+        await db.logActivity({
+          userId: ctx.user.id,
+          type: "ai_settings_updated",
+          detail: input.key ? "Gemini API key saved" : "Gemini API key cleared",
+        });
+        const effective = await getGeminiKey(ctx.user.id);
+        if (!effective) return { configured: false, masked: null as string | null };
+        return { configured: true, masked: maskSecret(effective) };
+      }),
+    /**
+     * Probes the Gemini rung with a minimal completion. Never throws.
+     *
+     * A completion rather than a `GET /models` call, and the distinction is not
+     * academic: measured against a real key, `/models` returned 200 with a full
+     * catalog while every completion was refused with 429 "prepayment credits are
+     * depleted". Listing models proves the credential parses; only a completion
+     * proves the project can actually serve traffic.
+     */
+    testGemini: protectedProcedure.mutation(async ({ ctx }) => {
+      const key = await getGeminiKey(ctx.user.id);
+      if (!key) {
+        return { status: "no_key" as const, message: "No Gemini API key configured. Add one below." };
+      }
+      try {
+        await geminiJsonCall<{ ok: boolean }>({
+          label: "geminiProbe",
+          maxTokens: 16,
+          system: `Reply with {"ok": true}.`,
+          user: "ping",
+          userId: ctx.user.id,
+          validate: parsed => (parsed && typeof parsed === "object" ? { ok: true } : null),
+        });
+        return { status: "ready" as const, message: "Gemini responded normally." };
+      } catch (err) {
+        if (err instanceof GeminiQuotaExhaustedError) {
+          const detail = err.detail ?? "";
+          // Distinguish the two 429s, because the remedies are opposite: a free-tier
+          // cap clears at midnight Pacific on its own, whereas depleted prepay
+          // credits never clear with the clock and need a different project or a
+          // top-up. Reporting both as "try again later" would send the user to wait
+          // out a reset that is never going to happen.
+          if (/prepayment credits|billing/i.test(detail)) {
+            return {
+              status: "error" as const,
+              message:
+                "This key's Google Cloud project is on prepaid billing with no credits left, so it cannot serve requests. Create a key on a project with no billing account attached to use the free tier.",
+            };
+          }
+          return {
+            status: "quota_exhausted" as const,
+            message: "Gemini's free allowance for this key is used up for now. It resets daily (midnight US Pacific).",
+          };
+        }
+        if (err instanceof GeminiUnavailableError) {
+          return { status: "error" as const, message: err.detail ?? "Gemini is unreachable. Check the API key and try again." };
+        }
+        return { status: "error" as const, message: err instanceof Error ? err.message : "Gemini call failed." };
+      }
+    }),
     /** Returns whether a Groq key is configured and the masked form of it. */
     /**
      * Whether *this tenant* has a usable Groq key, and its masked form.
@@ -1539,12 +1635,21 @@ export const leadgenRouter = router({
      */
     validateProviderKey: protectedProcedure
       .input(z.object({
-        provider: z.enum(["groq", "openrouter"]),
+        provider: z.enum(["gemini", "groq", "openrouter"]),
         key: z.string().trim().min(1).max(200),
       }))
       .mutation(async ({ input }) => {
         try {
-          if (input.provider === "groq") {
+          if (input.provider === "gemini") {
+            await geminiJsonCall<{ ok: boolean }>({
+              label: "geminiKeyValidate",
+              maxTokens: 16,
+              system: `Reply with {"ok": true}.`,
+              user: "ping",
+              apiKey: input.key,
+              validate: parsed => (parsed && typeof parsed === "object" ? { ok: true } : null),
+            });
+          } else if (input.provider === "groq") {
             await groqJsonCall<{ ok: boolean }>({
               label: "groqKeyValidate",
               maxTokens: 16,
@@ -1566,10 +1671,27 @@ export const leadgenRouter = router({
           return { valid: true as const, status: "ready" as const, message: "Key verified — the provider accepted it." };
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Validation call failed.";
+          // Depleted prepaid credits are checked BEFORE the generic quota branch:
+          // they arrive as a 429 and would otherwise be classified "valid, just
+          // rate-limited", which is misleading. The key is genuine, but the project
+          // behind it cannot serve at all, and saving it silently would produce a
+          // rung that refuses every call while Settings reports it as configured.
+          if (/prepayment credits/i.test(msg)) {
+            return {
+              valid: false as const,
+              status: "invalid" as const,
+              message:
+                "This key is genuine, but its Google Cloud project is on prepaid billing with no credits left. Create a key on a project with no billing account to use the free tier.",
+            };
+          }
           // An exhausted quota still proves the key itself is genuine, so it must
           // not block saving — otherwise a user who hit their daily cap could
           // never store the very key that will work tomorrow.
-          if (err instanceof GroqQuotaExhaustedError || /429|rate.?limit|quota/i.test(msg)) {
+          if (
+            err instanceof GroqQuotaExhaustedError ||
+            err instanceof GeminiQuotaExhaustedError ||
+            /429|rate.?limit|quota|RESOURCE_EXHAUSTED/i.test(msg)
+          ) {
             return {
               valid: true as const,
               status: "quota_exhausted" as const,

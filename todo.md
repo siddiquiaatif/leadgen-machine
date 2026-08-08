@@ -1476,14 +1476,17 @@ fully processed lead costs 4 LLM calls, so Groq's ~200k tokens/day ceiling caps
 throughput near 17 leads/day.
 
 - [x] Request GEMINI_API_KEY via webdev_request_secrets and validate it against the live OpenAI-compatible endpoint before writing client code — key AUTHENTICATES (models list 200) but every generation call returns 429 RESOURCE_EXHAUSTED "prepayment credits are depleted". Reproduced on 2.5-flash, 2.5-flash-lite, 2.0-flash and on both the OpenAI-compatible and native endpoints, so it is neither model- nor route-specific. The project is on prepaid billing with a zero balance, NOT the free tier, so it will not reset at midnight Pacific. geminiKeyValidation.test.ts distinguishes "authenticated" from "can serve" so a capacity refusal is never reported as a bad credential. Details in notes/gemini-provider-assessment.md.
-- [ ] BLOCKED on user: supply a Gemini key from a project with NO billing account attached (free tier by default). Wiring the current key as the top rung would 429 on every call and silently descend to Groq — all of the code, none of the capacity.
-- [ ] Build server/geminiAi.ts as an OpenAI-shaped client against generativelanguage.googleapis.com/v1beta/openai, with per-tenant key resolution (DB key -> platform env key) mirroring groqAi/openRouterAi
-- [ ] Support JSON-schema structured output so Gemini can hold the top rung on shape-enforcement grounds
-- [ ] Do NOT enable Gemini's Google Search grounding tool — it is metered ($35/1,000 grounded prompts) and Jina Reader already does retrieval free. Pin this with a test asserting no tools are sent.
-- [ ] Classify Gemini 429/RESOURCE_EXHAUSTED into a quota error type so the ladder descends rather than surfacing a failure
-- [ ] Insert Gemini as the TOP rung in aiProvider.ts, keeping descent one-directional: gemini -> groq -> openrouter
-- [ ] Add a Gemini API key panel in Settings (save/clear/test, masked last-4) mirroring the Groq and OpenRouter panels
-- [ ] Validate end to end on a real lead and confirm the provider recorded in llm_usage is gemini
+- [ ] BLOCKED on user: supply a Gemini key from a project with NO billing account attached (free tier by default). Everything below is built and tested; only the credential's project is unusable. Decided to build anyway rather than wait, because the client, ladder insertion and Settings panel do not depend on the key working — only the final live validation does.
+- [x] Build server/geminiAi.ts as an OpenAI-shaped client against generativelanguage.googleapis.com/v1beta/openai, with per-tenant key resolution (DB key -> platform env key) mirroring groqAi/openRouterAi. Two-model internal ladder: gemini-2.5-flash then gemini-2.5-flash-lite.
+- [x] Support JSON-schema structured output so Gemini can hold the top rung on shape-enforcement grounds — sends response_format json_schema, pinned by a test on the outgoing body
+- [x] Do NOT enable Gemini's Google Search grounding tool — asserted three ways on the request body (no tools array, no google_search string anywhere in the payload, no tool_config), so a stray grounding key cannot become an invisible bill
+- [x] Classify Gemini 429/RESOURCE_EXHAUSTED into a quota error type so the ladder descends rather than surfacing a failure
+- [x] Insert Gemini as the TOP rung in aiProvider.ts, keeping descent one-directional: gemini -> groq -> openrouter. Live probe of the wired rung raised the typed GeminiQuotaExhaustedError, which is exactly what the ladder needs to descend, so the wiring is confirmed correct despite the unusable key.
+- [x] Add a Gemini API key panel in Settings (save/clear/test, masked last-4) mirroring the Groq and OpenRouter panels, routed through validate-before-save. Verified rendered.
+- [x] Fix my own misleading copy: GEMINI_QUOTA_EXHAUSTED said the "free allowance is used up", which is wrong for a prepay-depleted project — a free cap clears at midnight US Pacific, depleted credits never clear. Both arrive as an identical 429. Added GEMINI_PREPAY_DEPLETED + isGeminiPrepayDepleted so the error picks its message from the response body.
+- [x] Rewrite two ladder tests that asserted a hard-coded rung list. They were testing the ladder's current membership rather than its invariants, so they failed on a correct rung addition. Now assert: every attempted rung leaves an audit row, rungs appear in descent order and are never revisited, only the final row succeeds, and an exhausted provider does not fail the user's click.
+- [x] Correct the Settings ladder description, which still described only Groq and OpenRouter
+- [ ] BLOCKED on the key: validate end to end on a real lead and confirm the provider recorded in llm_usage is gemini
 
 ## Redundant per-lead LLM call reduction (08 Aug 2026)
 

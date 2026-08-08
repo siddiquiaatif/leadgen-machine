@@ -100,6 +100,9 @@ function stubFetch(handler: (url: string, init?: RequestInit) => Promise<Respons
 function happyPath(chatContent = FIELDS) {
   return stubFetch(async url => {
     if (isJinaUrl(url)) return searchBody(["https://rydload.com", "https://play.google.com/rydload"]);
+    // Gemini is the first free rung below built-in. It speaks the OpenAI-compatible
+    // shape, so the same body stub serves it.
+    if (url.includes("generativelanguage.googleapis.com")) return groqBody(chatContent);
     if (url.includes("groq.com")) return groqBody(chatContent);
     if (url.includes("openrouter.ai")) return openRouterBody(chatContent);
     // Fallback for any other URL
@@ -304,8 +307,18 @@ describe("provider selection", () => {
 
     const result = await generateProductDetails("RydLoad");
     expect(result.description).toContain("logistics platform");
-    // A free rung below the built-in provider served it (Groq or OpenRouter).
-    expect(calls.some(c => c.url.includes("groq.com") || c.url.includes("openrouter.ai"))).toBe(true);
+    // A free rung below the built-in provider served it. Asserted as "some free rung"
+    // rather than a named one: the guarantee that matters is that an exhausted paid
+    // provider does not fail the click, and naming the rung would make this test
+    // fail every time the free ladder is reordered — which is not what it is testing.
+    expect(
+      calls.some(
+        c =>
+          c.url.includes("generativelanguage.googleapis.com") ||
+          c.url.includes("groq.com") ||
+          c.url.includes("openrouter.ai"),
+      ),
+    ).toBe(true);
   });
 
   it("never escalates a free-provider failure to the metered built-in model", async () => {

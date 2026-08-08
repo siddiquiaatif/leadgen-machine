@@ -39,23 +39,34 @@ import {
   isOpenRouterConfigured,
   openRouterJsonCall,
 } from "./openRouterAi";
+import {
+  DEFAULT_GEMINI_MODEL,
+  GeminiQuotaExhaustedError,
+  GeminiUnavailableError,
+  geminiJsonCall,
+  isGeminiConfigured,
+} from "./geminiAi";
 
 export const AI_PROVIDER_SETTING = "ai_provider";
 
 /**
- * Provider ladder: builtin → groq → openrouter.
+ * Provider ladder: builtin → gemini → groq → openrouter.
+ *
  * Self-hosted (Ollama) has been removed — the app no longer requires any
  * user-side infrastructure to function.
  */
-export type AiProvider = "builtin" | "groq" | "openrouter";
+export type AiProvider = "builtin" | "gemini" | "groq" | "openrouter";
 
 /**
  * Default provider.
  *
- * `groq` — Groq's free tier answers reliably with the key already in the
- * environment, and falls back to OpenRouter automatically when unavailable.
+ * `gemini` — Google AI Studio's free tier is capped on REQUESTS/day with tokens
+ * free of charge, whereas Groq's free tier is capped on TOKENS/day. This app makes
+ * few calls carrying large evidence payloads, so a token cap binds far earlier than
+ * a request cap: measured on `llm_usage`, Groq refused 236 of 237 failed calls for
+ * quota. Gemini therefore sits above Groq, which remains the automatic fallback.
  */
-export const DEFAULT_AI_PROVIDER: AiProvider = "groq";
+export const DEFAULT_AI_PROVIDER: AiProvider = "gemini";
 
 /**
  * Model used for built-in calls.
@@ -133,7 +144,7 @@ export async function getAiProvider(): Promise<AiProvider> {
   try {
     const row = await getSetting(AI_PROVIDER_SETTING);
     const value = row?.settingValue?.trim();
-    if (value === "builtin" || value === "groq" || value === "openrouter") return value;
+    if (value === "builtin" || value === "gemini" || value === "groq" || value === "openrouter") return value;
     // Legacy "selfhosted" value: treat as groq (the new default)
     if (value === "selfhosted") return "groq";
   } catch {
@@ -156,6 +167,8 @@ export interface ProviderJsonOptions<T> extends LocalJsonOptions<T> {
   builtinModel?: string;
   /** Overrides the Groq model for this call. */
   groqModel?: string;
+  /** Overrides the Gemini model for this call. */
+  geminiModel?: string;
 }
 
 /**
@@ -229,8 +242,20 @@ export interface ProviderCallResult<T> {
  * records. Lives here rather than in each rung so the vocabulary has one owner.
  */
 function usageOutcome(err: unknown): "quota" | "unreachable" | "empty" | "error" {
-  if (err instanceof BuiltinQuotaExhaustedError || err instanceof GroqQuotaExhaustedError) return "quota";
-  if (err instanceof GroqUnavailableError || err instanceof OpenRouterUnavailableError) return "unreachable";
+  if (
+    err instanceof BuiltinQuotaExhaustedError ||
+    err instanceof GroqQuotaExhaustedError ||
+    err instanceof GeminiQuotaExhaustedError
+  ) {
+    return "quota";
+  }
+  if (
+    err instanceof GroqUnavailableError ||
+    err instanceof OpenRouterUnavailableError ||
+    err instanceof GeminiUnavailableError
+  ) {
+    return "unreachable";
+  }
   if (err instanceof OpenRouterEmptyAnswerError) return "empty";
   const msg = err instanceof Error ? err.message : String(err);
   if (/ECONNREFUSED|fetch failed|ENOTFOUND|abort|timeout/i.test(msg)) return "unreachable";
@@ -329,6 +354,60 @@ function runOpenRouterRung<T>(opts: ProviderJsonOptions<T>): Promise<T> {
   );
 }
 
+/**
+ * Runs the Gemini rung, letting it report which of its models answered.
+ *
+ * Mirrors `runGroqRung` because the Gemini rung also walks an internal model list,
+ * so the model is not known until the call returns. Without the thunk the audit row
+ * would name the model that was tried first rather than the one that served.
+ */
+function runGeminiRung<T>(opts: ProviderJsonOptions<T>): Promise<T> {
+  let answered: string | null = opts.geminiModel ?? DEFAULT_GEMINI_MODEL;
+  return runRung(
+    "gemini",
+    () => answered,
+    opts.label,
+    () =>
+      geminiJsonCall<T>({
+        ...opts,
+        onModelResolved: model => {
+          answered = model;
+        },
+      }, opts.timeoutMs),
+    opts.userId,
+  );
+}
+
+/**
+ * Descends from Gemini to the rungs below it.
+ *
+ * Extracted rather than inlined because two paths reach it — Gemini being the chosen
+ * provider, and a future rung above it descending through Gemini — and the spending
+ * guarantee (never escalate, only descend) must be identical on both. Two inline
+ * copies would be two places for that invariant to drift.
+ */
+async function descendBelowGemini<T>(
+  opts: ProviderJsonOptions<T>,
+): Promise<ProviderCallResult<T>> {
+  if (isGroqConfigured()) {
+    console.warn(`[${opts.label}] Gemini could not serve — falling back to Groq`);
+    try {
+      const data = await runGroqRung(opts.groqModel, opts);
+      return { data, provider: "groq", fellBack: true };
+    } catch (groqErr) {
+      if (!(groqErr instanceof GroqQuotaExhaustedError) && !(groqErr instanceof GroqUnavailableError)) {
+        throw groqErr;
+      }
+      console.warn(`[${opts.label}] Groq could not serve — falling back to OpenRouter`);
+    }
+  }
+  if (await isOpenRouterConfigured(opts.userId)) {
+    const data = await runOpenRouterRung(opts);
+    return { data, provider: "openrouter", fellBack: true };
+  }
+  throw new Error(`[${opts.label}] All AI providers exhausted or unavailable`);
+}
+
 const OPENROUTER_FREE_MODEL = "openrouter/free";
 
 /**
@@ -355,11 +434,15 @@ async function audit(row: Parameters<typeof recordLlmUsage>[0]): Promise<void> {
  *
  * Resolves the provider preference, runs the call, and descends the ladder rather
  * than failing the user's click when a rung cannot serve. Rung order is
- * builtin -> groq -> openrouter.
+ * builtin -> gemini -> groq -> openrouter.
  *
  * Descent is strictly one-directional, and that is a spending guarantee, not a
  * stylistic choice: a lower rung is always free-or-cheaper than the one above, so
  * the ladder can never escalate a click into metered spend the user did not choose.
+ *
+ * Gemini sits at the top of the free rungs because its free tier is capped on
+ * requests/day with tokens free of charge, while Groq's is capped on tokens/day —
+ * and this app's calls are few and token-heavy, so the token cap binds first.
  *
  * Groq sits above OpenRouter because it supports `json_schema` enforcement on its
  * gpt-oss models, giving stronger shape guarantees. OpenRouter is the floor: it is
@@ -388,6 +471,21 @@ export async function providerJsonCallWithMeta<T>(
       return { data, provider: "builtin", fellBack: false };
     } catch (err) {
       if (err instanceof BuiltinQuotaExhaustedError) {
+        // Try Gemini before Groq: it is the higher-capacity free rung.
+        if (isGeminiConfigured()) {
+          console.warn(`[${opts.label}] built-in quota exhausted — falling back to Gemini`);
+          try {
+            const data = await runGeminiRung(opts);
+            return { data, provider: "gemini", fellBack: true };
+          } catch (geminiErr) {
+            if (
+              !(geminiErr instanceof GeminiQuotaExhaustedError) &&
+              !(geminiErr instanceof GeminiUnavailableError)
+            ) {
+              throw geminiErr;
+            }
+          }
+        }
         if (isGroqConfigured()) {
           console.warn(`[${opts.label}] built-in quota exhausted — falling back to Groq`);
           try {
@@ -405,6 +503,22 @@ export async function providerJsonCallWithMeta<T>(
           return { data, provider: "openrouter", fellBack: true };
         }
         throw new Error(`[${opts.label}] All AI providers exhausted or unavailable`);
+      }
+      throw err;
+    }
+  }
+
+  if (provider === "gemini") {
+    try {
+      const data = await runGeminiRung(opts);
+      return { data, provider: "gemini", fellBack: false };
+    } catch (err) {
+      // Only a quota refusal or an outage descends. An unusable ANSWER does not:
+      // the rung worked, the model just produced nothing we can validate, and
+      // retrying that same prompt on another provider is more likely to burn a
+      // second rung's quota than to fix a prompt-shaped problem.
+      if (err instanceof GeminiQuotaExhaustedError || err instanceof GeminiUnavailableError) {
+        return await descendBelowGemini(opts);
       }
       throw err;
     }
