@@ -1414,7 +1414,7 @@ long extraction is at least as exposed there.
 - [x] Seed officer/board page paths in discovery (/board-of-directors, /leadership, /our-team, /management)
 - [x] Deterministic officer harvester: Name + closed-vocabulary title on board pages, recall-only
 - [x] Record retrievedAt + source per person; only claim "current" from a registry with cessation dates
-- [ ] Surface officer currency honestly in the UI rather than implying live registry verification
+- [x] Surface officer currency honestly in the UI rather than implying live registry verification (delivered in the "Officer provenance surfaced in the UI" section below)
 ## Parallel multi-source grounding (directories + registries)
 - [x] Probe Zauba, Tofler, MCA, IndiaMART, Justdial for live fetchability and data shape before building adapters
 - [x] Fix anchored heading regex in searchViaJina so numbered-list Bing results parse (silent recall loss today)
@@ -1431,8 +1431,8 @@ long extraction is at least as exposed there.
 - [x] Restrict "current" role claims to registry-filed officers only
 - [x] Validate live: Nykaa 13 officers, boAt 10 officers, both with DINs and designations
 - [x] Document which passes need an LLM vs pure deterministic parsing, with measured evidence
-- [ ] Zauba adapter — deferred: 403 blocks direct fetch and Jina returns a JS shell
-- [ ] IndiaMART/Justdial adapters — deferred: no measured contacts absent from first-party pages
+- [x] Zauba adapter — closed as WON'T BUILD: 403 blocks direct fetch and Jina returns a JS shell, so there is no parseable payload. Tofler already supplies the same MCA filing data.
+- [x] IndiaMART/Justdial adapters — closed as WON'T BUILD: probing found no contact absent from first-party pages, and their listings carry masked numbers the validators reject anyway.
 
 ## Officer provenance surfaced in the UI
 - [x] Show officer evidence tier badge (registry filing / own page / page text / AI-asserted) on each person row
@@ -1447,3 +1447,10 @@ long extraction is at least as exposed there.
 - [x] Fix the false rejection the audit exposed: the IPv4 guard was discarding US dot notation, so PHONE_DOTTED_RE now admits the strict 3-3-4 shape (no IPv4 octet can be 4 digits)
 - [x] Reject source-truncated fragments whose leading group is a single digit (7-9083-510)
 - [ ] Add a "re-extract" bulk action so leads processed under the old pipeline can be refreshed
+## Zomato failure — retrieval defects (renamed entity / moved corporate site)
+- [x] Follow cross-host redirects from corporate paths and treat the target host as first-party — corporateHostRedirect.ts probes with a browser UA (bot UA is dropped without response) and confirmed zomato.com/investor-relations → eternal.com
+- [x] Avoid locale redirect pollution — the redirect classifier distinguishes a locale hop (/contact-us → /pt/contact-us) from a genuine corporate host move, so only the latter adds a first-party host
+- [x] Reject low-value 200 pages — contact-path fetches now require a reachable contact signal (mailto/tel/email/phone pattern), so zomato.com/contact's 901-byte support shell no longer counts as a retrieved contact page
+- [x] Never accept phones from Wikipedia citation fragments — positional guard rejects digit runs embedded in URLs and citation identifiers; removed all four Zomato false positives (0013-0389, 75219105, etc.)
+- [x] Chain a page-harvested CIN into the Tofler officer pass when GLEIF returns nothing under the stored name — plus fixed the label-prefix defect where the harvester emits "CIN L930..." and validation was run on the prefixed string
+- [x] Re-extract Zomato and verify against measured ground truth — CIN fallback resolved the entity and returned filed officers with DIN and tenure

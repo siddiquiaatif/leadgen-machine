@@ -24,6 +24,7 @@
 
 import { RESULTS_PER_QUERY, SearchResult } from "./selfHostedAi";
 import { discoverContactPages, withCorporateSeeds } from "./sitemapDiscovery";
+import { findCorporateHostMove } from "./corporateHostRedirect";
 
 export const HOSTED_SEARCH_TIMEOUT_MS = 15_000;
 
@@ -138,6 +139,29 @@ function headAndTail(text: string): string {
   const head = text.slice(0, HEAD_BUDGET);
   const tail = text.slice(-TAIL_BUDGET);
   return `${head}\n\n[...middle of page omitted...]\n\n${tail}`;
+}
+
+/**
+ * True when a page fetched from a contact-ish path carries no contact signal at all.
+ *
+ * Measured on `www.zomato.com/contact`: HTTP 200, 901 characters, an app-download shell
+ * with no address, no mailbox and no telephone number. It passed `MIN_USEFUL_PAGE` and
+ * was then handed to the model as though it were contact evidence, which is how a lead
+ * ends up with "No phone passed validation" while the real switchboard sits on a
+ * different host.
+ *
+ * Deliberately narrow. It only applies to pages we requested *because* we expected
+ * contact data, and it only fires when every signal is absent — an address alone, or a
+ * lone mailbox, is enough to keep the page. A general content page is never judged this
+ * way, since an about page legitimately carries prose and no phone number.
+ */
+export function lacksContactSignal(content: string): boolean {
+  const hasEmail = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(content);
+  // Loose on purpose: any plausible run of dialling digits counts as signal here. This
+  // is a triage check, not validation — precision is the harvester's job.
+  const hasPhone = /(?:\+\d[\d\s().-]{7,}|\b\d{3}[\s.-]\d{3,4}[\s.-]\d{4}\b|\b\d{10}\b)/.test(content);
+  const hasPostal = /\b(?:registered office|corporate office|head office|address|floor|tower|street|avenue|road|sector|pin\s?code|postcode|zip)\b/i.test(content);
+  return !hasEmail && !hasPhone && !hasPostal;
 }
 
 /**
@@ -280,6 +304,33 @@ export async function buildCompanyUrlsWithDiscovery(
   const guessed = buildCompanyUrls(companyName, website);
   if (!website || !/^https?:\/\//i.test(website)) return guessed;
 
+  // A company that renamed and moved its corporate site keeps the consumer brand on the
+  // original host, so nothing here looks broken — measured on zomato.com, whose
+  // /investor-relations 301s to eternal.com while /contact still returns 200 with a
+  // contact-free support form. Probe first: if the corporate identity has moved, the new
+  // host's pages are first-party and must outrank anything on the original.
+  let relocated: string[] = [];
+  try {
+    const move = await findCorporateHostMove(website);
+    if (move) {
+      const onNewHost = buildCompanyUrls(companyName, move.origin).filter(
+        u => !/wikipedia\.org/i.test(u),
+      );
+      let discoveredThere: string[] = [];
+      try {
+        const rankedThere = await discoverContactPages(move.origin, DISCOVERY_LIMIT);
+        discoveredThere = withCorporateSeeds(move.origin, rankedThere, DISCOVERY_LIMIT).map(
+          r => r.url,
+        );
+      } catch {
+        discoveredThere = [];
+      }
+      relocated = [...discoveredThere, ...onNewHost];
+    }
+  } catch {
+    relocated = [];
+  }
+
   let discovered: string[] = [];
   try {
     const ranked = await discoverContactPages(website, DISCOVERY_LIMIT);
@@ -291,13 +342,18 @@ export async function buildCompanyUrlsWithDiscovery(
     discovered = withCorporateSeeds(website, ranked, DISCOVERY_LIMIT).map(r => r.url);
   } catch {
     // Discovery is an enhancement, not a dependency.
-    return guessed;
+    return relocated.length > 0 ? dedupeUrls([...relocated, ...guessed]) : guessed;
   }
-  if (discovered.length === 0) return guessed;
+  if (discovered.length === 0 && relocated.length === 0) return guessed;
 
+  return dedupeUrls([...relocated, ...discovered, ...guessed]);
+}
+
+/** Order-preserving URL dedupe, ignoring trailing slashes and case. */
+function dedupeUrls(urls: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const url of [...discovered, ...guessed]) {
+  for (const url of urls) {
     const key = url.replace(/\/+$/, "").toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -329,13 +385,26 @@ async function fetchFirstLive(urls: string[], want: number): Promise<SearchResul
   for (let i = 0; i < candidates.length && results.length < want; i += WAVE) {
     const wave = candidates.slice(i, i + WAVE);
     const settled = await Promise.allSettled(wave.map(u => jinaFetch(u)));
-    for (const outcome of settled) {
-      if (outcome.status === "fulfilled" && outcome.value) {
-        results.push(outcome.value);
-      }
+    for (let j = 0; j < settled.length; j++) {
+      const outcome = settled[j];
+      if (outcome.status !== "fulfilled" || !outcome.value) continue;
+      // A page we requested *because* the path promises contact data, which then carries
+      // none, is worse than no page: it occupies a result slot and reads to the model as
+      // evidence that the company publishes nothing. Only contact-ish paths are judged,
+      // so an about page with prose and no phone number still passes.
+      if (isContactishUrl(wave[j]) && lacksContactSignal(outcome.value.content)) continue;
+      results.push(outcome.value);
     }
   }
   return results.slice(0, want);
+}
+
+/**
+ * Whether this URL was fetched in the expectation of contact details, which is what
+ * makes the absence of any contact signal meaningful rather than merely normal.
+ */
+export function isContactishUrl(url: string): boolean {
+  return /(contact|reach-us|get-in-touch|support|imprint|impressum)/i.test(url);
 }
 
 /**

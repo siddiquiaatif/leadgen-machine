@@ -429,6 +429,13 @@ export function harvestContacts(pages: HarvestInput[], opts: HarvestOptions = {}
       // Inspect the text immediately before the match for contact-intent words.
       const at = match.index ?? 0;
       const before = text.slice(Math.max(0, at - PHONE_CONTEXT_WINDOW), at);
+      // Reject anything sitting inside a URL or a citation identifier. Measured on the
+      // Wikipedia article for Zomato, this single check removes all four false
+      // positives that reached the UI as "verified phones": an Economic Times article
+      // id (`75219105`), an ISSN (`0013-0389`), and two Business Today slugs that end
+      // in `-<id>-<date>` (`77553-2017-05-24`). None is distinguishable from a phone
+      // number by shape alone — only position tells them apart.
+      if (isInsideUrlOrCitation(text, at, match[1].length)) continue;
       if (!isUsefulPhone(value, PHONE_CONTEXT_RE.test(before))) continue;
       // An IPv4 address reads as a grouped number once dots are separators, so
       // reject any candidate that was written with dot separators.
@@ -452,6 +459,9 @@ export function harvestContacts(pages: HarvestInput[], opts: HarvestOptions = {}
       const value = tidyPhone(match[1]);
       const key = value.replace(/\D/g, "");
       if (seenPhone.has(key)) continue;
+      // Dot notation appears in URLs too (version strings, tracking ids), so the same
+      // positional guard applies to this pass.
+      if (isInsideUrlOrCitation(text, match.index ?? 0, match[1].length)) continue;
       // Still subject to the numeric guards: a 10-digit run inside the epoch band
       // must not slip through merely because it was written with dots.
       if (looksLikeTimestampOrDate(key)) continue;
@@ -489,4 +499,40 @@ export function harvestContacts(pages: HarvestInput[], opts: HarvestOptions = {}
   }
 
   return { emails, phones, registryIds };
+}
+/**
+ * True when the digit run at `[at, at+len)` sits inside a URL or a citation identifier
+ * rather than in prose where a phone number would live.
+ *
+ * This is a positional test on purpose. Every false positive measured on the Wikipedia
+ * article for Zomato was shape-indistinguishable from a real number — an article id, an
+ * ISSN, two `-<id>-<date>` slugs. No amount of digit-pattern tightening separates those
+ * from a landline; only where they appear does.
+ *
+ * Two signals, both cheap:
+ *  1. The enclosing whitespace-delimited token looks like a URL or Markdown link target.
+ *  2. The run is immediately preceded by an identifier label (ISSN, DOI, ISBN, PMID),
+ *     which is a number that means something else entirely.
+ */
+export function isInsideUrlOrCitation(text: string, at: number, len: number): boolean {
+  // Walk out to whitespace in both directions to recover the enclosing token. Bounded
+  // to keep this O(token) rather than O(page) on minified or link-dense markup.
+  const MAX_TOKEN = 400;
+  let start = at;
+  while (start > 0 && at - start < MAX_TOKEN && !/\s/.test(text[start - 1])) start--;
+  let end = at + len;
+  while (end < text.length && end - (at + len) < MAX_TOKEN && !/\s/.test(text[end])) end++;
+  const token = text.slice(start, end);
+
+  if (/https?:\/\//i.test(token)) return true;
+  // Markdown link targets and bare paths: `](/foo/75219105.cms)`, `www.x.com/a-123-456`.
+  if (/\]\(|^\(?\/|\bwww\./i.test(token)) return true;
+  // A path-like token containing a slash or a file extension is not prose.
+  if (/\/[^\s]*\d/.test(token) || /\.(?:cms|html?|php|aspx?|pdf)\b/i.test(token)) return true;
+
+  // Identifier labels immediately before the run, e.g. `ISSN 0013-0389`, `[0013-0389](`.
+  const before = text.slice(Math.max(0, at - 24), at);
+  if (/\b(?:ISSN|ISBN|DOI|PMID|PMC|OCLC|arXiv|S2CID|JSTOR)\b[\s:.\]([]*$/i.test(before)) return true;
+
+  return false;
 }

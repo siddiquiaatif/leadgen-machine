@@ -89,17 +89,34 @@ export function isoCountryHint(location?: string): string | undefined {
 export async function resolveRegistryIdentity(
   companyName: string,
   countryHint?: string,
+  harvestedCin?: string,
 ): Promise<RegistryIdentity | undefined> {
   const name = (companyName || "").trim();
-  if (!name) return undefined;
+  if (!name && !harvestedCin) return undefined;
   try {
     // Trim before testing: a whitespace-only `location` is truthy, and passing it
     // through would send a blank country filter to the register.
     // Normalised to ISO because GLEIF's filter matches codes only and answers an
     // unmatched name with an empty 200 rather than an error.
     const hint = isoCountryHint(countryHint);
-    const res = await resolveViaGleif(name, hint ? { country: hint } : {});
-    if (res.outcome !== "resolved" || !res.record) return undefined;
+    const res = name
+      ? await resolveViaGleif(name, hint ? { country: hint } : {})
+      : undefined;
+    /**
+     * GLEIF is name-keyed, so it misses whenever the register holds a different legal
+     * name than the one we searched — measured on Zomato Limited, which was renamed to
+     * Eternal Limited in 2025 and returns no GLEIF match under its old name.
+     *
+     * A CIN harvested from the company's own pages is a valid entry point in its own
+     * right: it is the register's primary key, so it needs no name agreement at all.
+     * Falling back to it turns a total miss into filed officers plus a registered
+     * address, which is most of what the identity block exists to supply.
+     */
+    if (res?.outcome !== "resolved" || !res.record) {
+      return harvestedCin && isValidCin(harvestedCin)
+        ? await identityFromCin(harvestedCin)
+        : undefined;
+    }
     const r = res.record;
     const identity: RegistryIdentity = {
       lei: r.lei,
@@ -1050,10 +1067,40 @@ ${evidence}`;
   // NOT capped by the model's list — a director the model never mentioned is exactly
   // the recall gap this exists to close.
   //
+  /**
+   * A minimal identifier-only scan of the grounded pages, run here because the registry
+   * retry below needs a CIN and the full harvest happens later in the flow. Cheap: no
+   * network, and the same regex pass the later harvest uses.
+   */
+  const earlyCin = ((): string | undefined => {
+    const pages = (grounding?.pages ?? []).map(pb => ({
+      url: pb.url,
+      content: pb.fullText || pb.text,
+    }));
+    if (pages.length === 0) return undefined;
+    const ids = harvestContacts(pages, { ownDomain: domainOf(lead.website ?? "") }).registryIds;
+    // The harvester labels identifiers inline — it emits `CIN L93030DL2010PLC198141`,
+    // not a `{kind, value}` pair — so the label must be stripped before shape checking.
+    // Without this the fallback silently never fired: every candidate failed isValidCin
+    // on the `CIN ` prefix, which is exactly how Zomato lost its filed officers despite
+    // its investor page carrying the CIN in plain text.
+    return ids
+      .map(r => r.value.replace(/^(?:CIN|GSTIN|VAT|LEI)\s+/i, "").trim())
+      .find(v => isValidCin(v));
+  })();
+
   // The registry promise is settled HERE rather than after verification because the
   // people list is assembled at this point. It was started before grounding, so by
   // now it has almost always already resolved and this await costs nothing.
-  const registryBase = await registryPromise;
+  //
+  // Second chance on a name miss: GLEIF is name-keyed, so a renamed entity resolves to
+  // nothing (measured on Zomato Limited, renamed Eternal Limited in 2025). If the pages
+  // yielded a CIN, that is the register's own primary key and needs no name agreement,
+  // so it is worth a retry before we give up on filed officers entirely.
+  const gleifIdentity = await registryPromise;
+  const registryBase =
+    gleifIdentity ??
+    (earlyCin ? await resolveRegistryIdentity("", undefined, earlyCin) : undefined);
   const filedOfficers = registryBase?.filedOfficers ?? [];
   const filedAt = registryBase?.filedOfficersRetrievedAt
     ? Date.parse(registryBase.filedOfficersRetrievedAt)
@@ -1246,4 +1293,36 @@ ${evidence}`;
     },
     extractedAt: Date.now(),
   };
+}
+/**
+ * Build a registry identity from a CIN alone, for entities GLEIF cannot resolve by name.
+ *
+ * The result is deliberately thinner than the GLEIF path: no LEI, no corroboration
+ * level, and `source` names the filing mirror rather than the global register — because
+ * that is genuinely all we know. Overstating it would defeat the point of the block.
+ */
+async function identityFromCin(cin: string): Promise<RegistryIdentity | undefined> {
+  try {
+    const filed = await fetchToflerByCin(cin);
+    if (filed.status !== "ok") return undefined;
+    const rec = filed.record;
+    const identity: RegistryIdentity = {
+      registeredAs: cin,
+      source: "MCA filing (via Tofler)",
+      ...(rec.details.companyType ? { legalForm: rec.details.companyType } : {}),
+    };
+    if (rec.officers.length > 0) {
+      identity.filedOfficers = rec.officers.map((o: ToflerOfficer) => ({
+        name: o.name,
+        designation: o.designation,
+        din: o.din,
+        tenure: o.tenure,
+      }));
+      identity.filedOfficersSource = rec.sourceUrl;
+      identity.filedOfficersRetrievedAt = rec.retrievedAt;
+    }
+    return identity;
+  } catch {
+    return undefined;
+  }
 }
