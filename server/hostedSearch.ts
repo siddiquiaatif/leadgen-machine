@@ -23,6 +23,7 @@
  */
 
 import { RESULTS_PER_QUERY, SearchResult } from "./selfHostedAi";
+import { discoverContactPages, withCorporateSeeds } from "./sitemapDiscovery";
 
 export const HOSTED_SEARCH_TIMEOUT_MS = 15_000;
 
@@ -68,6 +69,15 @@ const TAIL_BUDGET = 2600;
  * Treating these as outright failures frees the slot for a page that has content.
  */
 const MIN_USEFUL_PAGE = 400;
+
+/**
+ * How many sitemap-discovered pages may enter the candidate list.
+ *
+ * Five is chosen against the fetch ceiling below rather than by taste: enough to
+ * carry the top contact, investor, grievance and support pages, while leaving room
+ * for the guessed first-party paths and Wikipedia behind them.
+ */
+const DISCOVERY_LIMIT = 5;
 
 /**
  * Conventional paths that carry contact and legal-entity data, ordered by how
@@ -188,7 +198,7 @@ export async function hostedSearch(
   website?: string,
 ): Promise<SearchResult[]> {
   const name = companyName || query.split(/\s+/).slice(0, 3).join(" ");
-  const urls = buildCompanyUrls(name, website);
+  const urls = await buildCompanyUrlsWithDiscovery(name, website);
   return fetchFirstLive(urls, RESULTS_PER_QUERY);
 }
 
@@ -201,8 +211,58 @@ export async function groundCompanyViaJina(
   companyName: string,
   website?: string,
 ): Promise<SearchResult[]> {
-  const urls = buildCompanyUrls(companyName, website);
+  const urls = await buildCompanyUrlsWithDiscovery(companyName, website);
   return fetchFirstLive(urls, RESULTS_PER_QUERY);
+}
+
+/**
+ * Candidate list built from the site's OWN declared inventory, falling back to
+ * path guessing.
+ *
+ * `buildCompanyUrls` can only produce paths someone thought to list. Sitemap
+ * discovery reads what the site actually publishes, which is how
+ * `/pages/investor-relations` becomes reachable — the page holding boAt's corporate
+ * switchboard numbers and CIN, and one no guess list would contain.
+ *
+ * Discovered URLs go FIRST because they are known to exist, whereas most guesses
+ * 404. Guesses are still appended: a site with no sitemap must keep working, and
+ * discovery deliberately only returns same-site pages, so Wikipedia still comes
+ * from the guessed set.
+ *
+ * Failure here is never fatal — an unreachable or malformed sitemap simply leaves
+ * the guessed list in place.
+ */
+export async function buildCompanyUrlsWithDiscovery(
+  companyName: string,
+  website?: string,
+): Promise<string[]> {
+  const guessed = buildCompanyUrls(companyName, website);
+  if (!website || !/^https?:\/\//i.test(website)) return guessed;
+
+  let discovered: string[] = [];
+  try {
+    const ranked = await discoverContactPages(website, DISCOVERY_LIMIT);
+    // Seeds are merged in even when the sitemap DID return pages, because a sitemap is
+    // an SEO artefact rather than an inventory — absence from it is not evidence a page
+    // does not exist. Measured on nykaa.com: 4,356 catalogue URLs listed, zero corporate
+    // pages, while `/investor-relations` exists and carries the company secretary's
+    // mailbox, the registrar's mailbox, the board line and the CIN.
+    discovered = withCorporateSeeds(website, ranked, DISCOVERY_LIMIT).map(r => r.url);
+  } catch {
+    // Discovery is an enhancement, not a dependency.
+    return guessed;
+  }
+  if (discovered.length === 0) return guessed;
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const url of [...discovered, ...guessed]) {
+    const key = url.replace(/\/+$/, "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(url);
+  }
+  return out;
 }
 
 /**
@@ -217,7 +277,11 @@ export async function groundCompanyViaJina(
  */
 async function fetchFirstLive(urls: string[], want: number): Promise<SearchResult[]> {
   const WAVE = 3; // concurrent fetches — polite, and Jina has no hard limit
-  const MAX_ATTEMPTS = 9; // hard ceiling on requests per grounding call
+  // Raised from 9 alongside sitemap discovery. The candidate list now begins with
+  // up to DISCOVERY_LIMIT pages known to exist, and at 9 those would have displaced
+  // the guessed first-party paths and Wikipedia entirely. 14 keeps every tier
+  // reachable while still bounding the work per grounding call.
+  const MAX_ATTEMPTS = 14; // hard ceiling on requests per grounding call
   const results: SearchResult[] = [];
   const candidates = urls.slice(0, MAX_ATTEMPTS);
 

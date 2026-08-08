@@ -26,6 +26,15 @@
 export interface HarvestedValue {
   value: string;
   source: string;
+  /**
+   * True when the value demonstrably belongs to the company being researched:
+   * an email on the company's own mail domain, or any value found on a page
+   * served by the company's own site.
+   *
+   * Left `undefined` when no `ownDomain` was supplied, so callers can tell
+   * "not the company's" apart from "not assessed".
+   */
+  ownDomain?: boolean;
 }
 
 /** Everything a deterministic scan can recover from page text. */
@@ -40,6 +49,21 @@ export interface HarvestResult {
 export interface HarvestInput {
   url: string;
   content: string;
+}
+
+/** Options controlling how harvested values are classified. */
+export interface HarvestOptions {
+  /**
+   * The company's own website or email domain, when known.
+   *
+   * Supplying it lets the harvester mark which values belong to the company rather
+   * than to a third party. This matters more than it sounds: on boAt's warranty page
+   * the harvester correctly found service-partner mailboxes in Brazil, the UAE and
+   * Sri Lanka. Every one was a real address literally present on a boAt page, and
+   * none was boAt's — about 60% of the email output. Regex cannot tell the
+   * difference, but domain comparison can.
+   */
+  ownDomain?: string;
 }
 
 /**
@@ -95,8 +119,15 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g;
  *
  * The leading boundary check prevents matching the tail of a longer digit run
  * (an order id, a timestamp, a CIN), which is the main false-positive risk.
+ *
+ * The separator class deliberately excludes newlines. `\s` matches `\n`, so the
+ * earlier pattern joined digits ACROSS LINES: in Nykaa's investor-relations filing
+ * table, a column of fiscal-year labels matched `27\n2025-26` and `26\n2024-25` as
+ * single numbers, producing six false positives from cells that share no line at all.
+ * A real phone number is never split across lines, so restricting separators to
+ * spaces, tabs, brackets and hyphens removes the class at no cost to recall.
  */
-const PHONE_RE = /(?:^|[^\d+])(\+?\d[\d\s()-]{6,18}\d)(?!\d)/g;
+const PHONE_RE = /(?:^|[^\d+])(\+?\d[\d \t()-]{6,18}\d)(?!\d)/g;
 
 /**
  * Contact-intent words. A number appearing near one of these is far more likely
@@ -107,10 +138,86 @@ const PHONE_CONTEXT_RE = /(tel|phone|call|mobile|fax|whatsapp|toll|contact|helpl
 /** How many characters before a candidate are inspected for contact intent. */
 const PHONE_CONTEXT_WINDOW = 60;
 
+/**
+ * Epoch-second band covering 2001-09-09 to 2033-05-18.
+ *
+ * Used to recognise timestamps masquerading as phone numbers. Indian mobile
+ * numbers begin 6-9 and this band begins with 1, so a real mobile cannot fall
+ * inside it — the guard is safe by construction rather than by tuning.
+ */
+const EPOCH_SECONDS_MIN = 1_000_000_000;
+const EPOCH_SECONDS_MAX = 2_000_000_000;
+
+/**
+ * True when a digit run is better explained as a date or a Unix timestamp.
+ *
+ * Measured need: boAt's investor-relations page renders a filing table whose
+ * millisecond timestamps survive punctuation-stripping as bare digit runs. A
+ * zero-LLM probe over that page produced 53 phone candidates of which roughly 4
+ * were real numbers — the rest were values like `1684827062`, `1763545192` and the
+ * date `28102025`. Contact-intent words appear all over such a page, so proximity
+ * context cannot disambiguate them; only the numeric value can.
+ *
+ * Exported for direct testing because this is the single highest-leverage precision
+ * guard in the harvester.
+ */
+export function looksLikeTimestampOrDate(digits: string): boolean {
+  // Epoch milliseconds: 13 digits in the current era.
+  if (digits.length === 13) {
+    const ms = Number(digits);
+    if (ms >= EPOCH_SECONDS_MIN * 1000 && ms <= EPOCH_SECONDS_MAX * 1000) return true;
+  }
+  // Epoch seconds: 10 digits inside the band above.
+  if (digits.length === 10) {
+    const s = Number(digits);
+    if (s >= EPOCH_SECONDS_MIN && s <= EPOCH_SECONDS_MAX) return true;
+  }
+  if (digits.length === 8) {
+    // YYYYMMDD, e.g. 20251028.
+    const y = Number(digits.slice(0, 4));
+    const mo = Number(digits.slice(4, 6));
+    const d = Number(digits.slice(6));
+    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return true;
+    // DDMMYYYY or MMDDYYYY, e.g. 28102025 from a filing date.
+    const a = Number(digits.slice(0, 2));
+    const b = Number(digits.slice(2, 4));
+    const year = Number(digits.slice(4));
+    const dayFirst = a >= 1 && a <= 31 && b >= 1 && b <= 12;
+    const monthFirst = a >= 1 && a <= 12 && b >= 1 && b <= 31;
+    if ((dayFirst || monthFirst) && year >= 1990 && year <= 2100) return true;
+  }
+  return false;
+}
+
+/**
+ * Extract the registrable domain of a URL, or "" when it cannot be parsed.
+ *
+ * Deliberately naive (last two labels) rather than using a public-suffix list:
+ * this is used only to group same-organisation hosts, and the cost of an
+ * occasional miss on a multi-part TLD is a value marked third-party rather than
+ * own-domain, which is the safe direction.
+ */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 /** India Corporate Identification Number, e.g. L40100KA2013PLC093769. */
 const CIN_RE = /\b[LUu]\d{5}[A-Za-z]{2}\d{4}[A-Za-z]{3}\d{6}\b/g;
 /** EU/UK VAT identifier, e.g. GB123456789. */
 const VAT_RE = /\b(?:VAT(?:\s*(?:No|Number|ID))?\.?\s*:?\s*)([A-Z]{2}\d{8,12})\b/gi;
+/**
+ * India GSTIN: 2-digit state code, 10-char PAN, entity digit, 'Z', checksum.
+ *
+ * Added because it sits directly beside the CIN on investor-relations pages —
+ * observed on nykaa.com as `GST (Mumbai): 27AABCF9661J2Z7`, two lines below
+ * `CIN: L52600MH2012PLC230136`. Since discovery now reaches those pages, the
+ * identifier was being read and discarded.
+ */
+const GSTIN_RE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g;
 /** GLEIF Legal Entity Identifier: 20 alphanumeric characters. */
 const LEI_RE = /\b(?:LEI\s*:?\s*)([A-Z0-9]{20})\b/gi;
 
@@ -158,6 +265,16 @@ function isUsefulEmail(email: string): boolean {
 function isUsefulPhone(raw: string, hasContext: boolean): boolean {
   const digits = raw.replace(/\D/g, "");
   if (digits.length < 8 || digits.length > 15) return false;
+
+  /**
+   * Fiscal-year and year-range labels: `2025-26`, `2024-25`, `2021-22`.
+   *
+   * Pervasive in investor-relations tables — precisely the pages sitemap discovery
+   * now reaches — and they pass every structural test, carrying a hyphen separator
+   * and landing inside the accepted digit-length band.
+   */
+  if (/^(?:19|20)\d{2}(?:\s*-\s*\d{2,4})+$/.test(raw.trim())) return false;
+
   // A single repeated digit is placeholder copy (000000000, 1111111111).
   if (/^(\d)\1+$/.test(digits)) return false;
   // Sequential runs are also placeholders (1234567890).
@@ -171,6 +288,11 @@ function isUsefulPhone(raw: string, hasContext: boolean): boolean {
   // Unix ms timestamps land in 12-14 digits starting 16/17 for the current era.
   // Without a + or grouping such a run is an epoch value, not a number to dial.
   if (!plus && !grouped && digits.length >= 12 && /^1[67]/.test(digits)) return false;
+
+  // Dates and epoch values, recognised by magnitude rather than by shape. This runs
+  // regardless of grouping or context: a timestamp rendered inside a table cell can
+  // acquire both, so the earlier heuristics do not catch it.
+  if (looksLikeTimestampOrDate(digits)) return false;
 
   // An unbroken run with neither country code nor grouping is only credible when
   // the surrounding prose explicitly frames it as a phone number.
@@ -219,7 +341,7 @@ function allMatches(text: string, re: RegExp): RegExpExecArray[] {
  * seen on. Per-page and total caps bound the output so a pathological page cannot
  * flood the verification stage.
  */
-export function harvestContacts(pages: HarvestInput[]): HarvestResult {
+export function harvestContacts(pages: HarvestInput[], opts: HarvestOptions = {}): HarvestResult {
   const emails: HarvestedValue[] = [];
   const phones: HarvestedValue[] = [];
   const registryIds: HarvestedValue[] = [];
@@ -232,10 +354,25 @@ export function harvestContacts(pages: HarvestInput[]): HarvestResult {
   const TOTAL_EMAILS = 60;
   const TOTAL_PHONES = 60;
 
+  // Normalise the caller's domain hint once. Accepts a bare domain or a full URL.
+  const own = (() => {
+    const raw = (opts.ownDomain || "").trim();
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw)) return hostOf(raw);
+    return raw.replace(/^www\./i, "").toLowerCase();
+  })();
+  const assessed = own.length > 0;
+
   for (const page of pages) {
     if (!page?.content) continue;
     const text = normaliseText(page.content);
     const source = page.url || "web page";
+    // A value found on the company's own site is the company's own data even when
+    // it carries no domain of its own — which is the normal case for phone numbers.
+    const pageIsOwn = assessed && (() => {
+      const host = hostOf(page.url || "");
+      return host === own || host.endsWith(`.${own}`) || own.endsWith(`.${host}`);
+    })();
 
     let pageEmails = 0;
     for (const match of allMatches(text, EMAIL_RE)) {
@@ -245,7 +382,16 @@ export function harvestContacts(pages: HarvestInput[]): HarvestResult {
       const key = value.toLowerCase();
       if (seenEmail.has(key) || !isUsefulEmail(value)) continue;
       seenEmail.add(key);
-      emails.push({ value, source });
+      // For an email the mail domain is decisive, not the page it appeared on: a
+      // partner's address on the company's own warranty page is still the partner's.
+      const mailDomain = key.slice(key.lastIndexOf("@") + 1);
+      emails.push({
+        value,
+        source,
+        ...(assessed
+          ? { ownDomain: mailDomain === own || mailDomain.endsWith(`.${own}`) }
+          : {}),
+      });
       pageEmails++;
     }
 
@@ -264,7 +410,7 @@ export function harvestContacts(pages: HarvestInput[]): HarvestResult {
       const key = value.replace(/\D/g, "");
       if (seenPhone.has(key)) continue;
       seenPhone.add(key);
-      phones.push({ value, source });
+      phones.push({ value, source, ...(assessed ? { ownDomain: pageIsOwn } : {}) });
       pagePhones++;
     }
 
@@ -279,6 +425,12 @@ export function harvestContacts(pages: HarvestInput[]): HarvestResult {
       if (seenId.has(value)) continue;
       seenId.add(value);
       registryIds.push({ value: `VAT ${value}`, source });
+    }
+    for (const match of allMatches(text, GSTIN_RE)) {
+      const value = match[0].toUpperCase();
+      if (seenId.has(value)) continue;
+      seenId.add(value);
+      registryIds.push({ value: `GSTIN ${value}`, source });
     }
     for (const match of allMatches(text, LEI_RE)) {
       const value = match[1].toUpperCase();

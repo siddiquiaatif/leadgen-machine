@@ -336,6 +336,9 @@ ${grounding.snippets}`,
   // — and sanitizeEnrichment still drops masked/partial values downstream.
   const harvested = harvestContacts(
     grounding.all.map(r => ({ url: r.url, content: r.content })),
+    // Marks which harvested values are demonstrably the company's own rather than a
+    // partner's or a directory's, so downstream ranking can prefer first-party data.
+    { ownDomain: (lead.website || "").trim() },
   );
 
   const seenEmail = new Set(raw.emails.map(e => e.value.toLowerCase()));

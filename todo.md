@@ -1391,3 +1391,14 @@ long extraction is at least as exposed there.
 - [x] Add deterministic regex harvesting for emails, phones, and registry IDs so visible data cannot be missed by the model
 - [x] Verify extraction against Ather Energy and confirm phone, support email, address and CIN are all captured
 - [x] Raise the blocked-page guard to 400 characters and pad the affected test stubs so the suite reflects the new floor
+
+## Hybrid extraction pipeline (steps 1-5: deterministic retrieval, LLM as judge)
+- [x] Step 2 — sitemap page discovery: read robots.txt, follow sitemap index, rank real page URLs by contact-likelihood
+- [x] Step 2 — drop locale-duplicate pages (/en-my/, /en-sg/) so fetch slots are not wasted on stubs
+- [ ] Step 1 — GLEIF identity resolution called before the LLM pass; LEI/CIN/legal name/registered address as authoritative
+- [ ] Step 1 — registryIdentity block added to VerifiedExtract so identifiers have somewhere to land
+- [x] Step 4 — harvest runs on FULL fetched text; truncation applies only to the model prompt
+- [ ] Step 5 — MX-based domain grading: classify candidate email domains as live/dead mail before presenting
+- [x] Precision guard: reject Unix-timestamp and date-like digit runs that regex mistakes for phone numbers
+- [x] Precision guard: separate own-domain contacts from third-party/partner domains in harvest output
+- [ ] Validate the wired pipeline end-to-end on a company other than boAt

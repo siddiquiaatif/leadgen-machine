@@ -360,6 +360,75 @@ export async function resolveDomainMailDns(domain: string): Promise<DomainMailDn
 /* --------------------------- assessment --------------------------- */
 
 /**
+ * Whether a DOMAIN can receive mail at all, judged only on DNS.
+ *
+ * Why this is separate from `assessDeliverability`, which grades a specific address:
+ * a domain's mail viability and its web presence are independent facts, and
+ * conflating them discards real contacts. Measured case — boAt's corporate domain
+ * `imaginemarketingindia.com` serves a GoDaddy parked page, so any content-based
+ * liveness test marks it dead and throws away all six corporate mailboxes. Its MX
+ * still points at Google Workspace and the mail is demonstrably live.
+ *
+ * Ordering matters as much as the check: this runs BEFORE deciding whether a
+ * domain's addresses are worth keeping, whereas per-address grading necessarily runs
+ * after discovery.
+ */
+export interface DomainMailLiveness {
+  domain: string;
+  /** True when DNS shows a path for inbound mail. */
+  acceptsMail: boolean;
+  /** Mail provider inferred from MX hosts, for display. */
+  provider: MailProvider;
+  /** MX hosts in preference order. */
+  mxHosts: string[];
+  /** RFC 7505 null MX — the domain explicitly refuses mail. */
+  nullMx: boolean;
+  /** One sentence stating exactly what DNS showed. */
+  reason: string;
+}
+
+export async function assessDomainMailLiveness(rawDomain: string): Promise<DomainMailLiveness> {
+  const domain = (rawDomain || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split(/[/?#]/)[0] ?? "";
+
+  const base: DomainMailLiveness = {
+    domain, acceptsMail: false, provider: "unknown", mxHosts: [], nullMx: false,
+    reason: "No domain was supplied.",
+  };
+  if (!domain) return base;
+
+  const dnsFacts = await resolveDomainMailDns(domain);
+  const provider = detectProvider(dnsFacts.mxHosts);
+
+  if (dnsFacts.nullMx) {
+    return { ...base, provider, nullMx: true, reason: `${domain} publishes a null MX record and accepts no mail.` };
+  }
+  if (dnsFacts.mxHosts.length > 0) {
+    return {
+      ...base,
+      acceptsMail: true,
+      provider,
+      mxHosts: dnsFacts.mxHosts,
+      reason: `${domain} has ${dnsFacts.mxHosts.length} MX record(s) (${dnsFacts.mxHosts[0]}), so it accepts mail.`,
+    };
+  }
+  if (dnsFacts.aRecordFallback) {
+    // Legacy implicit MX: rare and weaker evidence, but genuinely deliverable.
+    return {
+      ...base,
+      acceptsMail: true,
+      provider,
+      reason: `${domain} has no MX record but resolves an A record, which legacy mail routing may still use.`,
+    };
+  }
+  return { ...base, provider, reason: `${domain} has no MX and no address record, so it cannot receive mail.` };
+}
+
+/**
  * Assess an address using only free signals.
  *
  * Deliberate ceiling: the best grade returnable here is `plausible`. Proving a

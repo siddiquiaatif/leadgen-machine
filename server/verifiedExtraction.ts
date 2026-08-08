@@ -7,6 +7,116 @@ import { providerJsonCall } from "./aiProvider";
 import { asArray, asString, asValueSource, groundWithPages } from "./localAiJson";
 import { harvestContacts } from "./contactHarvest";
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
+import { resolveViaGleif } from "./registry/gleif";
+
+/**
+ * Free-text location to ISO 3166-1 alpha-2, for registry filters.
+ *
+ * GLEIF's country filter matches ISO codes ONLY, and an unmatched value is not an
+ * error — it returns zero records with HTTP 200. So passing a lead's free-text
+ * `location` straight through turns a hint intended to disambiguate into a silent
+ * filter that hides the correct record. Measured: `country=India` returned 0 results
+ * for FSN E-Commerce Ventures Limited while `country=IN` returned the right entity.
+ *
+ * Returning `undefined` is therefore the safe outcome for anything unrecognised —
+ * an unfiltered search still finds the entity, whereas a wrong filter guarantees a miss.
+ */
+export function isoCountryHint(location?: string): string | undefined {
+  const raw = (location || "").trim();
+  if (!raw) return undefined;
+  const lower = raw.toLowerCase();
+  /**
+   * Two-letter strings that look like ISO codes but are not. "UK" is the important
+   * one: it is the everyday abbreviation for the United Kingdom, whose actual ISO
+   * code is GB, and `UK` is assigned to no country at all — so treating it as
+   * already-ISO sends a filter that can never match.
+   */
+  const NON_ISO_ABBREV: Record<string, string> = { uk: "GB", en: "GB", uae: "AE" };
+  if (NON_ISO_ABBREV[lower]) return NON_ISO_ABBREV[lower];
+
+  // Already an ISO code, possibly a subdivision such as "US-DE".
+  const codeMatch = raw.match(/^([A-Za-z]{2})(?:-[A-Za-z0-9]{1,3})?$/);
+  if (codeMatch) return codeMatch[1].toUpperCase();
+
+  const NAMES: Record<string, string> = {
+    india: "IN", bharat: "IN",
+    "united states": "US", usa: "US", "u.s.": "US", "u.s.a.": "US", america: "US",
+    "united kingdom": "GB", uk: "GB", "great britain": "GB", england: "GB",
+    scotland: "GB", wales: "GB", "northern ireland": "GB",
+    germany: "DE", deutschland: "DE", france: "FR", spain: "ES", italy: "IT",
+    netherlands: "NL", holland: "NL", belgium: "BE", ireland: "IE", portugal: "PT",
+    switzerland: "CH", austria: "AT", sweden: "SE", norway: "NO", denmark: "DK",
+    finland: "FI", poland: "PL", canada: "CA", australia: "AU", "new zealand": "NZ",
+    singapore: "SG", japan: "JP", china: "CN", "hong kong": "HK", taiwan: "TW",
+    "south korea": "KR", korea: "KR", brazil: "BR", mexico: "MX", argentina: "AR",
+    "south africa": "ZA", nigeria: "NG", kenya: "KE", egypt: "EG", israel: "IL",
+    "united arab emirates": "AE", uae: "AE", "saudi arabia": "SA", qatar: "QA",
+    indonesia: "ID", malaysia: "MY", thailand: "TH", vietnam: "VN",
+    philippines: "PH", bangladesh: "BD", pakistan: "PK", "sri lanka": "LK",
+  };
+  if (NAMES[lower]) return NAMES[lower];
+
+  // "Mumbai, India" / "Austin, United States" — the country is conventionally last.
+  const parts = raw.split(",").map(p => p.trim().toLowerCase()).filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (NON_ISO_ABBREV[part]) return NON_ISO_ABBREV[part];
+    if (NAMES[part]) return NAMES[part];
+    const iso = part.match(/^([A-Za-z]{2})$/);
+    if (iso) return iso[1].toUpperCase();
+  }
+  return undefined;
+}
+
+/**
+ * Resolve a company's legal identity against GLEIF.
+ *
+ * GLEIF is called rather than a national register because it is the only free,
+ * keyless source that works across jurisdictions and returns the entity's number in
+ * its OWN register — so one lookup yields both the global LEI and, for an Indian
+ * company, the CIN that the MCA-specific path would need. Verified live on Imagine
+ * Marketing Limited (boAt), which returned the LEI, ACTIVE status, registered office
+ * and a FULLY_CORROBORATED record in a single call.
+ *
+ * Never throws and never blocks extraction: a registry outcome is an enhancement to
+ * the extract, so an unreachable or silent register leaves `registry` undefined and
+ * the rest of the pipeline unchanged. `ambiguous` is deliberately NOT resolved by
+ * picking the best candidate — guessing between two legal entities is exactly the
+ * error this block exists to prevent.
+ */
+export async function resolveRegistryIdentity(
+  companyName: string,
+  countryHint?: string,
+): Promise<RegistryIdentity | undefined> {
+  const name = (companyName || "").trim();
+  if (!name) return undefined;
+  try {
+    // Trim before testing: a whitespace-only `location` is truthy, and passing it
+    // through would send a blank country filter to the register.
+    // Normalised to ISO because GLEIF's filter matches codes only and answers an
+    // unmatched name with an empty 200 rather than an error.
+    const hint = isoCountryHint(countryHint);
+    const res = await resolveViaGleif(name, hint ? { country: hint } : {});
+    if (res.outcome !== "resolved" || !res.record) return undefined;
+    const r = res.record;
+    return {
+      lei: r.lei,
+      legalName: r.legalName,
+      country: r.country,
+      registeredAs: r.registeredAs,
+      legalAddress: r.legalAddress,
+      entityStatus: r.entityStatus,
+      registrationStatus: r.registrationStatus,
+      legalForm: r.legalForm,
+      corroborationLevel: r.corroborationLevel,
+      lastUpdated: r.lastUpdated,
+      source: "GLEIF",
+      attribution: res.attribution,
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * How many addresses to verify at once.
@@ -107,6 +217,15 @@ export interface VerifiedExtract {
   /** Legal/registered company name if the research clarified it */
   legalName: string;
   /**
+   * Authoritative legal-entity identity, when a register could confirm it.
+   *
+   * Distinct from every other field here: these values come from a registry API,
+   * not from a model reading a web page, so they carry a different grade of evidence
+   * and the UI must be able to say so. `undefined` means no register was reachable
+   * for this entity — never "the company has no identifiers".
+   */
+  registry?: RegistryIdentity;
+  /**
    * Company profile facts the leads table renders as columns. Collected here
    * because a lead added manually or by CSV usually arrives with these blank,
    * which left the Industry/Location columns empty forever.
@@ -150,6 +269,51 @@ interface RawPerson {
   phones: string[];
   linkedinUrl: string;
   source: string;
+}
+
+/**
+ * Legal-entity identity as held by an official register.
+ *
+ * Why its own block rather than more loose fields: a CIN read off a web page by a
+ * language model and a CIN returned by GLEIF are not the same claim, and flattening
+ * them together makes the stronger claim unverifiable. Keeping registry data separate
+ * also lets harvested identifiers act as corroboration instead of competing with the
+ * authoritative value.
+ */
+export interface RegistryIdentity {
+  /** Legal Entity Identifier, the globally unique 20-character code. */
+  lei?: string;
+  /** Registered legal name exactly as the register holds it. */
+  legalName?: string;
+  /** ISO 2-letter country of the legal jurisdiction. */
+  country?: string;
+  /** The entity's number in its own national register, e.g. an Indian CIN. */
+  registeredAs?: string;
+  /** Registered office address as held by the register. */
+  legalAddress?: string;
+  /** Entity status per the register: ACTIVE / INACTIVE. */
+  entityStatus?: string;
+  /** LEI registration status: ISSUED / LAPSED / RETIRED. */
+  registrationStatus?: string;
+  /** Legal form, e.g. "Public Limited Company". */
+  legalForm?: string;
+  /** How well the register corroborated the record. */
+  corroborationLevel?: string;
+  /** ISO date the register last updated the record. */
+  lastUpdated?: string;
+  /** Which register answered, for display and audit. */
+  source: string;
+  /** Verbatim attribution text the register requires us to show. */
+  attribution?: string;
+  /**
+   * Identifiers found in page text by the deterministic harvester.
+   *
+   * Kept even when `lei`/`registeredAs` are populated: agreement between an
+   * independently harvested CIN and the registry value is real corroboration, and
+   * disagreement is a signal worth surfacing rather than hiding. These were already
+   * being extracted by `harvestContacts` and then silently discarded.
+   */
+  harvestedIds?: { value: string; source: string }[];
 }
 
 interface RawExtract {
@@ -522,6 +686,15 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
 
   // Leadership-history research: who established the company, who runs it now.
   const researchStart = Date.now();
+  // Registry identity, started NOW rather than awaited later: it is an independent
+  // network call against GLEIF, so overlapping it with page grounding costs no extra
+  // wall-clock time. Deliberately not awaited here — see the settle below.
+  const registryPromise = resolveRegistryIdentity(
+    lead.companyName,
+    // A country hint reduces same-name collisions across jurisdictions. `location`
+    // is free text, so the adapter treats it as a hint, not a filter.
+    (lead.location || "").trim() || undefined,
+  );
   // Page bodies, not just snippets. Snippet-only grounding was the actual cause of
   // the thin output the user compared against the reference run: on the reference
   // company the snippets contained no emails and no phone numbers at all, while
@@ -552,14 +725,20 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
   if (notes.length === 0 && !priorFindings) {
     // No web evidence and nothing carried over from enrichment.
     // Return an empty-but-valid result so the lead does not stay in "failed" state.
+    // The register is still consulted: identity does not depend on page retrieval, and
+    // an LEI plus registered address is a materially better answer than nothing.
+    const registryOnly = await registryPromise;
     const emptyResult: VerifiedExtract = {
       companyDomain: domainOf(lead.website ?? ""),
-      legalName: "",
+      legalName: registryOnly?.legalName ?? "",
+      registry: registryOnly,
       profile: { industry: lead.industry ?? "", location: lead.location ?? "", companySize: lead.companySize ?? "" },
       people: [],
       companyEmails: [],
       companyPhones: [],
-      summary: "Web search unavailable — verified extraction could not be completed at this time.",
+      summary: registryOnly
+        ? "Web pages could not be retrieved, so no contact details were found. Legal identity below was confirmed against the GLEIF register."
+        : "Web search unavailable — verified extraction could not be completed at this time.",
       stats: { verifiedEmails: 0, riskyEmails: 0, confirmedMailboxes: 0, domainOnlyEmails: 0, verifiedPhones: 0, people: 0 },
       extractedAt: Date.now(),
     };
@@ -722,7 +901,17 @@ ${evidence}`;
   // unchanged, and each value carries the URL it was literally seen on -- a value
   // that cannot be traced to fetched text can never be produced this way.
   const harvested = harvestContacts(
-    (grounding?.pages ?? []).map(pb => ({ url: pb.url, content: pb.text })),
+    // `fullText`, not `text`: `text` is the relevance-selected window sized for the
+    // prompt's token budget. Regex has no token cost, so harvesting from that window
+    // discards recall for nothing. Measured on boAt's 33,784-char investor-relations
+    // page, both corporate switchboard numbers sit mid-document — outside the window
+    // — so fetching the right page was necessary but not sufficient.
+    (grounding?.pages ?? []).map(pb => ({ url: pb.url, content: pb.fullText || pb.text })),
+    // Lets the harvester mark which values are actually the company's. Without it,
+    // service-partner mailboxes appearing on the company's own warranty page are
+    // indistinguishable from the company's own — roughly 60% of the email output in
+    // the boAt probe was partner addresses.
+    { ownDomain: domainOf(lead.website ?? "") },
   );
 
   const emailCandidates: { value: string; source: string }[] = [
@@ -785,6 +974,22 @@ ${evidence}`;
   const allPhones = [...dedupedPeople.flatMap(p => p.phones), ...companyPhones];
   mark("verify", verifyStart);
 
+  // Settle the registry lookup started before grounding. It cannot reject.
+  const registryBase = await registryPromise;
+  // Fold in harvested identifiers. Previously `harvested.registryIds` was computed
+  // and thrown away, so a CIN sitting in a page footer was found and then lost.
+  const harvestedIds = harvested.registryIds.map(r => ({ value: r.value, source: r.source }));
+  const registry: RegistryIdentity | undefined =
+    registryBase || harvestedIds.length > 0
+      ? {
+          // When no register answered we still report what was harvested, but the
+          // `source` makes the weaker provenance explicit rather than implying a
+          // register confirmed it.
+          ...(registryBase ?? { source: "page text (harvested)" }),
+          ...(harvestedIds.length > 0 ? { harvestedIds } : {}),
+        }
+      : undefined;
+
   // One line per lead so a slow run can be attributed to a stage from the logs
   // instead of being re-profiled by hand.
   console.log(
@@ -795,7 +1000,10 @@ ${evidence}`;
 
   return {
     companyDomain,
-    legalName: (raw.legalName || "").trim().slice(0, 300),
+    // Registry wins on legal name: it is the registered form, whereas the model's
+    // version is whatever a web page happened to print.
+    legalName: (registryBase?.legalName || raw.legalName || "").trim().slice(0, 300),
+    registry,
     profile: {
       industry: condenseIndustry(raw.industry),
       location: cleanProfileValue(raw.location, 255),

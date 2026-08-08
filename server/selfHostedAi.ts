@@ -851,6 +851,23 @@ export interface PageBody {
   url: string;
   title: string;
   text: string;
+  /**
+   * The page's readable text WITHOUT the relevance-window truncation applied to
+   * `text`.
+   *
+   * Two consumers with opposite constraints read the same page. The model is bounded
+   * by prompt cost, so it gets `text` (a relevance-selected window). A regex
+   * harvester has no token cost at all, so capping its input discards recall for
+   * nothing.
+   *
+   * This mattered in practice: boAt's investor-relations page is 33,784 chars and
+   * both corporate switchboard numbers sit mid-document — outside a head window,
+   * outside a head+tail window, and outside the relevance window. Fetching the right
+   * page was necessary but not sufficient; the harvester also had to see all of it.
+   *
+   * Never put this in a prompt.
+   */
+  fullText: string;
 }
 
 /**
@@ -890,6 +907,8 @@ export async function fetchPageText(url: string): Promise<PageBody | null> {
       // NOT a head truncation: see selectRelevantText. Cutting the first 4000
       // chars kept menus and dropped every phone number on real pages.
       text: selectRelevantText(text, PAGE_TEXT_LIMIT),
+      // Untruncated, for deterministic harvesting only.
+      fullText: text,
     };
   } catch {
     return null;
