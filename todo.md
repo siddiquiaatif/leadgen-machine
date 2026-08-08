@@ -1382,3 +1382,12 @@ long extraction is at least as exposed there.
 - [x] Flow canvas: nodes start overlapping in a dense pile at the left edge rather than spread across their stage
 - [x] Radial canvas: check and fix the same reset/pile behaviour on the concentric-ring projection
 - [x] Replay the entry trajectory only for genuinely new leads, not for every lead on every refetch
+
+## Bug: extraction returns thin results despite data being visible on the page
+- [x] Establish ground truth: check DB rows for a real lead against what its website footer plainly shows (phone, support email, registered address, CIN)
+- [x] Trace which URLs the retrieval layer actually fetches for a company, and whether contact/about pages are among them
+- [x] Check how much page text survives truncation before reaching the model, and whether footers are being cut off
+- [x] Fetch contact-bearing pages explicitly (/contact, /about, /contact-us) rather than relying on search snippets
+- [x] Add deterministic regex harvesting for emails, phones, and registry IDs so visible data cannot be missed by the model
+- [x] Verify extraction against Ather Energy and confirm phone, support email, address and CIN are all captured
+- [x] Raise the blocked-page guard to 400 characters and pad the affected test stubs so the suite reflects the new floor

@@ -1,5 +1,6 @@
 import type { Lead } from "../drizzle/schema";
 import { providerJsonCall } from "./aiProvider";
+import { harvestContacts } from "./contactHarvest";
 import {
   asArray,
   asString,
@@ -329,5 +330,29 @@ ${grounding.snippets}`,
 
   // `foundOnWeb` now means what it says — search returned pages — rather than the
   // old heuristic of trusting the model's own "FOUND:"/"NOT_FOUND:" self-report.
+  // Deterministic backstop: the model can overlook a value that is literally on
+  // the page, so regex-harvest the fetched text and union the findings in. The
+  // harvest cannot invent anything — it only reports substrings that are present
+  // — and sanitizeEnrichment still drops masked/partial values downstream.
+  const harvested = harvestContacts(
+    grounding.all.map(r => ({ url: r.url, content: r.content })),
+  );
+
+  const seenEmail = new Set(raw.emails.map(e => e.value.toLowerCase()));
+  for (const e of harvested.emails) {
+    if (seenEmail.has(e.value.toLowerCase())) continue;
+    seenEmail.add(e.value.toLowerCase());
+    raw.emails.push({ value: e.value, source: e.source });
+  }
+
+  const digits = (s: string) => s.replace(/\D/g, "");
+  const seenPhone = new Set(raw.phones.map(p => digits(p.value)));
+  for (const p of harvested.phones) {
+    const d = digits(p.value);
+    if (!d || seenPhone.has(d)) continue;
+    seenPhone.add(d);
+    raw.phones.push({ value: p.value, source: p.source });
+  }
+
   return sanitizeEnrichment(raw, grounding.foundOnWeb);
 }

@@ -29,7 +29,10 @@ beforeEach(() => {
 
 function jinaMarkdown(urls: string[]): string {
   return urls
-    .map(u => `## [Title for ${u}](${u})\nSnippet for ${u}. This is a longer snippet to ensure the content length exceeds the 100-character minimum threshold required by jinaFetch.`)
+    .map(
+      u =>
+        `## [Title for ${u}](${u})\nSnippet for ${u}. This is a longer snippet to ensure the content length exceeds the minimum useful-page threshold enforced by jinaFetch, which discards suspiciously short bodies because they usually indicate an anti-bot interstitial rather than a real page. Real company pages carry navigation, headings, body copy and a footer, so several hundred characters is the realistic floor for anything worth handing to the model. This filler exists purely to make the stub representative of that reality.`,
+    )
     .join("\n\n");
 }
 

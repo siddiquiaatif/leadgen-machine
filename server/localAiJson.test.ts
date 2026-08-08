@@ -83,7 +83,10 @@ function chatBody(content: string) {
 function searchBody(urls: string[]) {
   // Jina Reader returns markdown text, not JSON
   const markdown = urls
-    .map(u => `## [Title ${u}](${u})\nSnippet for ${u}. This is a longer snippet to ensure the content length exceeds the 100-character minimum threshold required by jinaFetch.`)
+    .map(
+      u =>
+        `## [Title ${u}](${u})\nSnippet for ${u}. This snippet is deliberately verbose so the stubbed page clears the MIN_USEFUL_PAGE guard in hostedSearch.ts, which treats anything shorter than 400 characters as a blocked or interstitial page rather than real content. It describes the company, the products it sells, its pricing posture, the customers it serves, and how it positions itself against the alternatives — roughly the shape of text the retrieval layer sees in production.`,
+    )
     .join("\n\n");
   return {
     ok: true,

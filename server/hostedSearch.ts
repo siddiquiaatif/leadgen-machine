@@ -47,6 +47,58 @@ const JINA_READER_BASE = "https://r.jina.ai/";
 const JINA_TIMEOUT_MS = HOSTED_SEARCH_TIMEOUT_MS;
 
 /**
+ * How much of a fetched page we keep.
+ *
+ * Critically this budget is split between the HEAD and the TAIL of the document,
+ * because the two regions carry different, equally necessary evidence:
+ *   - head: company description, leadership copy, page title
+ *   - tail: the FOOTER, which is where registered address, corporate identifiers
+ *           (CIN/VAT/LEI), switchboard numbers and support mailboxes live
+ *
+ * A head-only cap (the previous behaviour) silently deleted every footer on any
+ * page longer than the budget, which is precisely where the target data sits.
+ */
+const HEAD_BUDGET = 2600;
+const TAIL_BUDGET = 2600;
+
+/**
+ * A Jina response shorter than this is not a real page: it is a block page, an
+ * interstitial, or an error body. Observed live on `freshworks.com/contact/`,
+ * which intermittently returned ~120 chars instead of its real ~12,000.
+ * Treating these as outright failures frees the slot for a page that has content.
+ */
+const MIN_USEFUL_PAGE = 400;
+
+/**
+ * Conventional paths that carry contact and legal-entity data, ordered by how
+ * reliably they carry it. Kept deliberately short: each entry costs one fetch.
+ *
+ * `/imprint` and `/impressum` matter for EU entities, where law requires the
+ * registered name, address, phone and company number on that exact page.
+ */
+const CONTACT_PATHS = [
+  "/contact",
+  "/contact-us",
+  "/contact/",
+  "/about",
+  "/about-us",
+  "/imprint",
+  "/impressum",
+  "/legal",
+];
+
+/**
+ * Keep the informative head and the footer-bearing tail, dropping the middle.
+ * Short documents are returned whole.
+ */
+function headAndTail(text: string): string {
+  if (text.length <= HEAD_BUDGET + TAIL_BUDGET) return text;
+  const head = text.slice(0, HEAD_BUDGET);
+  const tail = text.slice(-TAIL_BUDGET);
+  return `${head}\n\n[...middle of page omitted...]\n\n${tail}`;
+}
+
+/**
  * Fetch one URL through Jina Reader and return it as a `SearchResult`.
  * Returns `null` on any failure so the caller can skip it silently.
  */
@@ -65,16 +117,15 @@ async function jinaFetch(url: string): Promise<SearchResult | null> {
     });
     if (!res.ok) return null;
     const text = await res.text();
-    if (text.length < 100) return null;
+    if (text.length < MIN_USEFUL_PAGE) return null;
     // Extract title from the first "Title: ..." line Jina inserts
     const titleMatch = /^Title:\s*(.+)$/m.exec(text);
     const title = titleMatch ? titleMatch[1].trim() : url;
     // Strip Jina metadata header lines to get clean content
     const content = text
       .replace(/^(Title|URL Source|Published Time|Markdown Content):[^\n]*\n/gm, "")
-      .trim()
-      .slice(0, 3000);
-    return { title, url, content };
+      .trim();
+    return { title, url, content: headAndTail(content) };
   } catch {
     return null;
   } finally {
@@ -83,26 +134,40 @@ async function jinaFetch(url: string): Promise<SearchResult | null> {
 }
 
 /**
- * Build a curated list of public intelligence URLs for a company name + website.
+ * Build a curated list of intelligence URLs for a company name + website.
  *
- * The list is ordered by expected information density:
- * 1. The company's own website (highest signal, always first)
- * 2. Wikipedia (reliable structured facts)
- * 3. Datanyze profile (revenue, employee count, tech stack)
- * 4. Tracxn profile (founding year, funding, description)
+ * Ordering reflects where verifiable CONTACT data actually lives, which is not the
+ * same as where company trivia lives:
+ *
+ * 1. The company's own contact/about/imprint pages — the only first-party source
+ *    for support mailboxes, switchboard numbers and registered addresses.
+ * 2. The company's homepage — footer usually repeats the above.
+ * 3. Wikipedia — good for leadership names, never for contact details.
+ *
+ * Guessed Datanyze/Tracxn slugs were removed: they 404 on most companies, and
+ * because the caller caps total fetches, each dead guess displaced a live
+ * first-party page. Verified against Ather Energy, whose stored extraction summary
+ * explicitly blamed "404 pages from Wikipedia and Datanyze".
  */
-function buildCompanyUrls(companyName: string, website?: string): string[] {
-  const slug = companyName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+export function buildCompanyUrls(companyName: string, website?: string): string[] {
   const urls: string[] = [];
   if (website && /^https?:\/\//i.test(website)) {
-    urls.push(website);
+    // Normalise to an origin so path joining cannot double up slashes.
+    let origin = "";
+    try {
+      origin = new URL(website).origin;
+    } catch {
+      origin = website.replace(/\/+$/, "");
+    }
+    // Contact-bearing pages first — this is the data the pipeline exists to find.
+    for (const path of CONTACT_PATHS) {
+      urls.push(`${origin}${path}`);
+    }
+    // Homepage last of the first-party set: its footer repeats contact data, but
+    // dedicated contact pages carry more of it.
+    urls.push(origin);
   }
   urls.push(`https://en.wikipedia.org/wiki/${encodeURIComponent(companyName.replace(/\s+/g, "_"))}`);
-  urls.push(`https://www.datanyze.com/companies/${slug}`);
-  urls.push(`https://tracxn.com/d/companies/${slug}`);
   return urls;
 }
 
@@ -124,16 +189,7 @@ export async function hostedSearch(
 ): Promise<SearchResult[]> {
   const name = companyName || query.split(/\s+/).slice(0, 3).join(" ");
   const urls = buildCompanyUrls(name, website);
-  // Fetch up to 3 concurrently to stay polite
-  const batch = urls.slice(0, 3);
-  const settled = await Promise.allSettled(batch.map(u => jinaFetch(u)));
-  const results: SearchResult[] = [];
-  for (const outcome of settled) {
-    if (outcome.status === "fulfilled" && outcome.value) {
-      results.push(outcome.value);
-    }
-  }
-  return results.slice(0, RESULTS_PER_QUERY);
+  return fetchFirstLive(urls, RESULTS_PER_QUERY);
 }
 
 /**
@@ -146,14 +202,35 @@ export async function groundCompanyViaJina(
   website?: string,
 ): Promise<SearchResult[]> {
   const urls = buildCompanyUrls(companyName, website);
-  const settled = await Promise.allSettled(urls.slice(0, 4).map(u => jinaFetch(u)));
+  return fetchFirstLive(urls, RESULTS_PER_QUERY);
+}
+
+/**
+ * Walk `urls` in priority order, in small concurrent waves, until `want` pages
+ * have been retrieved successfully.
+ *
+ * Why waves rather than one fixed slice: most candidate contact paths do not exist
+ * on any given site (a company has `/contact` OR `/contact-us`, rarely both), so a
+ * fixed `slice(0, 4)` would spend its whole budget on 404s and return nothing —
+ * the exact failure recorded for Ather Energy. Waves let dead paths be skipped and
+ * replaced by later candidates while still bounding total requests.
+ */
+async function fetchFirstLive(urls: string[], want: number): Promise<SearchResult[]> {
+  const WAVE = 3; // concurrent fetches — polite, and Jina has no hard limit
+  const MAX_ATTEMPTS = 9; // hard ceiling on requests per grounding call
   const results: SearchResult[] = [];
-  for (const outcome of settled) {
-    if (outcome.status === "fulfilled" && outcome.value) {
-      results.push(outcome.value);
+  const candidates = urls.slice(0, MAX_ATTEMPTS);
+
+  for (let i = 0; i < candidates.length && results.length < want; i += WAVE) {
+    const wave = candidates.slice(i, i + WAVE);
+    const settled = await Promise.allSettled(wave.map(u => jinaFetch(u)));
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled" && outcome.value) {
+        results.push(outcome.value);
+      }
     }
   }
-  return results.slice(0, RESULTS_PER_QUERY);
+  return results.slice(0, want);
 }
 
 /**

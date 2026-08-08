@@ -5,6 +5,7 @@ import type { DeliverabilityGrade } from "./deliverability";
 import { getOrAssess } from "./deliverabilityStore";
 import { providerJsonCall } from "./aiProvider";
 import { asArray, asString, asValueSource, groundWithPages } from "./localAiJson";
+import { harvestContacts } from "./contactHarvest";
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 
 /**
@@ -708,13 +709,31 @@ ${evidence}`;
 
   // Verify company-level channels, folding in anything already enriched so
   // nothing genuine is lost (the user asked to keep multiple data points).
+  // Deterministic harvest over the same retrieved pages the model just read.
+  //
+  // The model is a recall bottleneck, not a reasoning one: given a page carrying
+  // twelve office phones it typically returns two or three, and given a footer
+  // containing a support mailbox it sometimes returns none. Regex has perfect
+  // recall over literal text, so anything visibly present on a fetched page is
+  // guaranteed to reach the candidate list here.
+  //
+  // This adds candidates only. Every harvested value still passes through the
+  // same toVerifiedEmail / toVerifiedPhone verification below, so precision is
+  // unchanged, and each value carries the URL it was literally seen on -- a value
+  // that cannot be traced to fetched text can never be produced this way.
+  const harvested = harvestContacts(
+    (grounding?.pages ?? []).map(pb => ({ url: pb.url, content: pb.text })),
+  );
+
   const emailCandidates: { value: string; source: string }[] = [
     ...(raw.companyEmails || []),
     ...(enrichment?.emails || []),
+    ...harvested.emails,
   ];
   const phoneCandidates: { value: string; source: string }[] = [
     ...(raw.companyPhones || []),
     ...(enrichment?.phones || []),
+    ...harvested.phones,
   ];
 
   const peopleEmails = new Set(dedupedPeople.flatMap(p => p.emails.map(e => e.value.toLowerCase())));
