@@ -1446,7 +1446,7 @@ long extraction is at least as exposed there.
 - [x] Keep Rasmussen's 515.266.5173 — verified live on its own contact page; purging on the reject list alone would have deleted real data
 - [x] Fix the false rejection the audit exposed: the IPv4 guard was discarding US dot notation, so PHONE_DOTTED_RE now admits the strict 3-3-4 shape (no IPv4 octet can be 4 digits)
 - [x] Reject source-truncated fragments whose leading group is a single digit (7-9083-510)
-- [ ] Add a "re-extract" bulk action so leads processed under the old pipeline can be refreshed
+- [x] Add a "re-extract" bulk action so leads processed under the old pipeline can be refreshed — extended the existing stale sweep with a registry-generation predicate (`needsRegistryRefresh` in shared/verifiedSummary.ts) instead of adding a second competing button: an extract carrying no `registry` block, or whose people carry no `registry_filing` evidence, predates the GLEIF/MCA/harvester work. The sweep now queues the union of profile-stale and registry-stale leads; the banner and row markers name both reasons so the count is not misdescribed. Measured against the live DB: 25 extracted leads, 0 with a registry block, so all 25 qualify.
 ## Zomato failure — retrieval defects (renamed entity / moved corporate site)
 - [x] Follow cross-host redirects from corporate paths and treat the target host as first-party — corporateHostRedirect.ts probes with a browser UA (bot UA is dropped without response) and confirmed zomato.com/investor-relations → eternal.com
 - [x] Avoid locale redirect pollution — the redirect classifier distinguishes a locale hop (/contact-us → /pt/contact-us) from a genuine corporate host move, so only the latter adds a first-party host

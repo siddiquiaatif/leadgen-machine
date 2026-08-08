@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * `resolveRegistryIdentity` is the seam that finally connects the registry adapters
@@ -11,6 +11,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  */
 const resolveViaGleif = vi.hoisted(() => vi.fn());
 vi.mock("./registry/gleif", () => ({ resolveViaGleif }));
+
+/**
+ * The officer pass chains off the CIN that GLEIF returns, so a resolved record now
+ * reaches out to the Indian filing mirror. Left unmocked that is a real network
+ * call, and it stalls the assertions below — which are about what we ask GLEIF,
+ * not about whether a register answers today.
+ */
+const fetchToflerByCin = vi.hoisted(() => vi.fn());
+vi.mock("./toflerAdapter", async () => {
+  const actual = await vi.importActual<typeof import("./toflerAdapter")>("./toflerAdapter");
+  return { ...actual, fetchToflerByCin };
+});
 
 const { resolveRegistryIdentity, isoCountryHint } = await import("./verifiedExtraction");
 
@@ -36,6 +48,11 @@ function resolvedRecord() {
     },
   };
 }
+
+beforeEach(() => {
+  // Default: the filing mirror adds nothing, so identity is decided by GLEIF alone.
+  fetchToflerByCin.mockResolvedValue({ outcome: "not_found" });
+});
 
 afterEach(() => {
   vi.clearAllMocks();

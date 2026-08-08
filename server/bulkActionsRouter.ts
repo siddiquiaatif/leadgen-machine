@@ -11,7 +11,7 @@ import {
   parseLeadIds,
   type BulkKind,
 } from "./bulkQueue";
-import { needsProfileRefresh } from "@shared/verifiedSummary";
+import { needsProfileRefresh, needsRegistryRefresh } from "@shared/verifiedSummary";
 import { STALE_AFTER_MS, SWEEPABLE_JOBS, isStale, sweepStaleJobs } from "./staleJobs";
 
 const kindEnum = z.enum(["research", "enrich", "extract", "sequence"]);
@@ -148,7 +148,11 @@ export const bulkActionsRouter = router({
   staleCount: protectedProcedure.input(z.object({ productId: z.number() }))
     .query(async ({ ctx, input }) => {
       const rows = await db.listExtractedLeadsForStaleCheck(ctx.user.id, input.productId);
-      const stale = rows.filter(needsProfileRefresh);
+      // Two independent reasons an extract is worth re-running: a missing
+      // profile block (pre-firmographics) or a missing registry block
+      // (pre-registry retrieval). Either alone justifies the re-run, so the
+      // set is the union rather than one superseding the other.
+      const stale = rows.filter(r => needsProfileRefresh(r) || needsRegistryRefresh(r));
       return {
         // What the sweep would queue, capped the same way a manual job is.
         count: Math.min(stale.length, MAX_LEADS_PER_JOB),
@@ -157,6 +161,9 @@ export const bulkActionsRouter = router({
         cap: MAX_LEADS_PER_JOB,
         // Named examples make the count auditable instead of a mystery number.
         sample: stale.slice(0, 3).map(r => r.companyName),
+        // Split the count so the UI can explain WHY a lead is queued rather
+        // than showing one opaque number covering two different defects.
+        preRegistry: rows.filter(needsRegistryRefresh).length,
       };
     }),
 
@@ -175,7 +182,9 @@ export const bulkActionsRouter = router({
       if (!product) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
 
       const rows = await db.listExtractedLeadsForStaleCheck(ctx.user.id, input.productId);
-      const ids = rows.filter(needsProfileRefresh).map(r => r.id);
+      const ids = rows
+        .filter(r => needsProfileRefresh(r) || needsRegistryRefresh(r))
+        .map(r => r.id);
       if (ids.length === 0) {
         throw new TRPCError({
           code: "BAD_REQUEST",

@@ -50,6 +50,7 @@ import { Download, ListChecks, Plus, RefreshCw, Search, SearchCheck, Send, Shiel
 import {
   matchesVerifiedFilter,
   needsProfileRefresh,
+  needsRegistryRefresh,
   verifiedSummary,
   VERIFIED_FILTER_HINTS,
   VERIFIED_FILTER_LABELS,
@@ -609,8 +610,11 @@ export default function LeadsPage() {
             {staleCount} stale
           </span>
           <span className="text-[11px]" style={{ color: "var(--text-2)" }}>
-            Extracted before company facts were collected — re-extracting can fill their blank
-            Industry, Location and Size columns.
+            {(staleCountQuery.data?.preRegistry ?? 0) > 0
+              ? `Extracted by an older pipeline that could not reach a company's own investor or board pages,
+                 or read its statutory filings — ${staleCountQuery.data?.preRegistry} of these may gain phones,
+                 emails or filed officers.`
+              : "Extracted before company facts were collected — re-extracting can fill their blank Industry, Location and Size columns."}
             {staleCountQuery.data?.sample?.length
               ? ` e.g. ${staleCountQuery.data.sample.join(", ")}`
               : ""}
@@ -820,7 +824,10 @@ export default function LeadsPage() {
             <tbody>
               {filtered.map(l => {
                 const summary = verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website });
-                const staleProfile = needsProfileRefresh(l);
+                // Mark on either reason, so a row the sweep would queue is never
+                // shown as clean. Previously a pre-registry lead with full
+                // firmographics looked settled while still being swept up.
+                const staleProfile = needsProfileRefresh(l) || needsRegistryRefresh(l);
                 const extracting = l.verifiedExtractStatus === "extracting";
                 const expanded = expandedIds.has(l.id);
                 return (
