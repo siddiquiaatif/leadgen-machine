@@ -218,6 +218,13 @@ export interface GroqJsonOptions<T> extends LocalJsonOptions<T> {
    * name it rather than naming whichever model happened to be tried first.
    */
   onModelResolved?: (model: string) => void;
+  /**
+   * Uses this key verbatim instead of resolving one from the tenant/platform/env
+   * chain. Exists so a key the user has typed but not yet saved can be probed:
+   * without it, validating a candidate would require writing it to the database
+   * first, which is exactly what validation is meant to prevent.
+   */
+  apiKey?: string;
 }
 
 interface GroqAttemptResult {
@@ -234,7 +241,7 @@ async function groqAttempt<T>(
   timeoutMs: number,
   model: string,
 ): Promise<GroqAttemptResult> {
-  const key = await getGroqKey(opts.userId);
+  const key = opts.apiKey?.trim() || (await getGroqKey(opts.userId));
   if (!key) throw new GroqUnavailableError(`${opts.label}: GROQ_API_KEY is not set`);
 
   const body: Record<string, unknown> = {

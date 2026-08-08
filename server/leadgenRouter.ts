@@ -1450,6 +1450,130 @@ export const leadgenRouter = router({
       }
     }),
     /**
+     * This tenant's own AI consumption: today's per-provider counters plus a
+     * seven-day trend.
+     *
+     * Deliberately distinct from `getAiDiagnostics`, which reports platform-wide
+     * health including unattributed system rows. A user asking "how much have I
+     * used?" must never see another tenant's activity, so this reads through the
+     * user-scoped helpers and the (userId, day) index.
+     *
+     * The day strings are computed here rather than in SQL so the window matches
+     * the same local-day convention the rows were written with.
+     */
+    getMyUsage: protectedProcedure.query(async ({ ctx }) => {
+      const dayKey = (d: Date) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const today = dayKey(new Date());
+      const window: string[] = [];
+      for (let i = 6; i >= 0; i -= 1) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        window.push(dayKey(d));
+      }
+
+      const [todayRows, trendRows] = await Promise.all([
+        db.getLlmUsageForUserDay(ctx.user.id, today),
+        db.getLlmUsageTrendForUser(ctx.user.id, window),
+      ]);
+
+      const num = (v: unknown) => Number(v ?? 0);
+      const providers = todayRows.map(r => ({
+        provider: r.provider,
+        attempts: num(r.attempts),
+        successes: num(r.successes),
+        quotaRefusals: num(r.quotaRefusals),
+        avgMs: num(r.avgMs),
+      }));
+
+      // Zero-fill the window so the UI can render a stable seven-column trend
+      // instead of having to reason about absent days.
+      const byDay = new Map(trendRows.map(r => [r.day, r]));
+      const trend = window.map(day => {
+        const row = byDay.get(day);
+        return {
+          day,
+          attempts: num(row?.attempts),
+          successes: num(row?.successes),
+          quotaRefusals: num(row?.quotaRefusals),
+        };
+      });
+
+      return {
+        today,
+        providers,
+        todayTotals: {
+          attempts: providers.reduce((a, p) => a + p.attempts, 0),
+          successes: providers.reduce((a, p) => a + p.successes, 0),
+          quotaRefusals: providers.reduce((a, p) => a + p.quotaRefusals, 0),
+        },
+        trend,
+        weekTotals: {
+          attempts: trend.reduce((a, d) => a + d.attempts, 0),
+          successes: trend.reduce((a, d) => a + d.successes, 0),
+          quotaRefusals: trend.reduce((a, d) => a + d.quotaRefusals, 0),
+        },
+      };
+    }),
+    /**
+     * Probes a key the user has typed but not yet saved.
+     *
+     * This exists because the `testGroq`/`testOpenRouter` probes read the *stored*
+     * key, so they cannot answer "is the key I just pasted any good?" — the only
+     * question that matters at the moment of saving. Validating first means an
+     * invalid key is never persisted, which in turn means a later failure can be
+     * trusted to be a quota problem rather than a typo.
+     *
+     * The candidate key is passed straight to the provider and never written to
+     * the database or to an activity log. Never throws: an invalid key is the
+     * result being reported.
+     */
+    validateProviderKey: protectedProcedure
+      .input(z.object({
+        provider: z.enum(["groq", "openrouter"]),
+        key: z.string().trim().min(1).max(200),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          if (input.provider === "groq") {
+            await groqJsonCall<{ ok: boolean }>({
+              label: "groqKeyValidate",
+              maxTokens: 16,
+              system: `Reply with {"ok": true}.`,
+              user: "ping",
+              apiKey: input.key,
+              validate: parsed => (parsed && typeof parsed === "object" ? { ok: true } : null),
+            });
+          } else {
+            await openRouterJsonCall<{ ok: boolean }>({
+              label: "openRouterKeyValidate",
+              maxTokens: 16,
+              system: `Reply with {"ok": true}.`,
+              user: "ping",
+              apiKey: input.key,
+              validate: parsed => (parsed && typeof parsed === "object" ? { ok: true } : null),
+            });
+          }
+          return { valid: true as const, status: "ready" as const, message: "Key verified — the provider accepted it." };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Validation call failed.";
+          // An exhausted quota still proves the key itself is genuine, so it must
+          // not block saving — otherwise a user who hit their daily cap could
+          // never store the very key that will work tomorrow.
+          if (err instanceof GroqQuotaExhaustedError || /429|rate.?limit|quota/i.test(msg)) {
+            return {
+              valid: true as const,
+              status: "quota_exhausted" as const,
+              message: "Key is valid, but the provider is rate-limiting it right now. Saving anyway.",
+            };
+          }
+          if (/401|403|invalid.?api.?key|unauthor/i.test(msg)) {
+            return { valid: false as const, status: "invalid" as const, message: "The provider rejected this key. Check for a copy/paste error." };
+          }
+          return { valid: false as const, status: "error" as const, message: msg };
+        }
+      }),
+    /**
      * Probes the built-in provider with the smallest possible real completion.
      *
      * A real completion rather than a model-list call, because those two questions

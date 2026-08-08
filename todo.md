@@ -1367,3 +1367,12 @@ long extraction is at least as exposed there.
 - [x] Write vitest coverage for per-tenant key isolation and encryption round-trip
 - [x] Make Groq key procedures per-user instead of global
 - [x] Write vitest for encryption round-trip and per-user key resolution
+
+## Per-tenant usage meter, key validation, quota prompt
+
+- [x] Add getMyUsage tRPC procedure returning this tenant's per-provider counts for today and last 7 days
+- [x] Add validateProviderKey procedure that probes a typed key without persisting it
+- [x] Build "Your AI usage" panel in Settings showing today's calls per provider plus a 7-day total
+- [x] Change Save key flow to validate the typed key first and refuse to save an invalid key
+- [x] Surface quota-exhausted state on lead rows with an inline "Add your API key" link to Settings
+- [x] Write vitest coverage for getMyUsage tenant scoping and the validate procedures

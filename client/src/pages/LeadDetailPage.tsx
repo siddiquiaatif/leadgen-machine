@@ -28,6 +28,7 @@ import {
 import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, RotateCcw, Search, Send, ShieldCheck, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
+import { QuotaKeyPrompt, isQuotaFailure } from "@/components/leadline/QuotaKeyPrompt";
 
 type EnrichedContact = {
   emails: { value: string; source: string }[];
@@ -426,6 +427,10 @@ export default function LeadDetailPage() {
   );
   const { data: messages } = trpc.leadgen.outreach.list.useQuery({ leadId }, { enabled: !!leadId });
   const { data: steps } = trpc.leadgen.sequences.list.useQuery({ leadId }, { enabled: !!leadId });
+  // Only fetched to answer "was today a quota-refusal day?" for the inline key
+  // prompt. Kept cheap and non-blocking — a stale or missing answer merely hides
+  // the prompt, it never blocks the page.
+  const { data: myUsage } = trpc.leadgen.settings.getMyUsage.useQuery(undefined, { staleTime: 60_000 });
 
   // While something is running, ask the server whether the run is actually alive.
   // A status of "extracting" only proves the run STARTED; if the process that was
@@ -596,6 +601,14 @@ export default function LeadDetailPage() {
     // Enrichment is running as step 1 of the pipeline (not a standalone Find Contact Info run)
     (lead.enrichmentStatus === "enriching" && lead.verifiedExtractStatus !== "none" && lead.verifiedExtractStatus !== "done");
   const extractError = parseVerifiedExtractError(lead.verifiedExtract);
+
+  // The research step stores no failure text, only a "failed" status, so the
+  // message itself cannot be pattern-matched the way extraction's can. Instead
+  // ask the usage meter whether any provider actually refused calls for quota
+  // today: if so a research failure is very likely the same cause, and the key
+  // prompt is the useful remedy. On a day with no refusals the prompt stays
+  // hidden so an ordinary failure is not misattributed to billing.
+  const quotaPressure = (myUsage?.todayTotals.quotaRefusals ?? 0) > 0;
 
   return (
     <div className="container py-6 max-w-[1600px]">
@@ -798,15 +811,18 @@ export default function LeadDetailPage() {
                   )
                 )}
                 {!extracting && lead.verifiedExtractStatus === "failed" && !verified && (
-                  <div className="flex items-center gap-2">
-                    <Dot state="err" />
-                    <p className="text-[11px]" style={{ color: "var(--err)" }}>
-                      {extractError
-                        ? extractError.length > 120
-                          ? extractError.slice(0, 120) + "…"
-                          : extractError
-                        : "Verified extraction failed — web search may be temporarily unavailable. Try again in a few minutes."}
-                    </p>
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Dot state="err" />
+                      <p className="text-[11px]" style={{ color: "var(--err)" }}>
+                        {extractError
+                          ? extractError.length > 120
+                            ? extractError.slice(0, 120) + "…"
+                            : extractError
+                          : "Verified extraction failed — web search may be temporarily unavailable. Try again in a few minutes."}
+                      </p>
+                    </div>
+                    {isQuotaFailure(extractError) && <QuotaKeyPrompt />}
                   </div>
                 )}
                 {!extracting && verified && (
@@ -1039,9 +1055,12 @@ export default function LeadDetailPage() {
                 ))}
               </div>
             ) : lead.researchStatus === "failed" ? (
-              <div className="flex items-center gap-2">
-                <Dot state="err" />
-                <p className="text-[11px]" style={{ color: "var(--err)" }}>Research failed — web search may be temporarily unavailable. Try again in a few minutes.</p>
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Dot state="err" />
+                  <p className="text-[11px]" style={{ color: "var(--err)" }}>Research failed — web search may be temporarily unavailable. Try again in a few minutes.</p>
+                </div>
+                {quotaPressure ? <QuotaKeyPrompt /> : null}
               </div>
             ) : (
               <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>

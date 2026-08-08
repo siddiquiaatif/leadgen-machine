@@ -728,6 +728,54 @@ export async function getRecentLlmUsage(limit = 20) {
   return db.select().from(llmUsage).orderBy(desc(llmUsage.createdAt)).limit(limit);
 }
 
+/**
+ * Per-provider counters for one day, scoped to a single tenant.
+ *
+ * This is deliberately separate from `getLlmUsageForDay` rather than a widened
+ * version of it: that function backs the admin health panel and must keep
+ * counting unattributed system rows, whereas this one must never leak another
+ * tenant's activity into a user-facing meter. Rows with a NULL `userId`
+ * (cron/system paths) belong to no tenant and are excluded here by the
+ * equality predicate, which is the intent.
+ */
+export async function getLlmUsageForUserDay(userId: number, day: string) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select({
+      provider: llmUsage.provider,
+      attempts: sql<number>`count(*)`,
+      successes: sql<number>`sum(${llmUsage.ok})`,
+      quotaRefusals: sql<number>`sum(case when ${llmUsage.outcome} = 'quota' then 1 else 0 end)`,
+      avgMs: sql<number>`round(avg(${llmUsage.ms}))`,
+    })
+    .from(llmUsage)
+    .where(and(eq(llmUsage.userId, userId), eq(llmUsage.day, day)))
+    .groupBy(llmUsage.provider);
+}
+
+/**
+ * Day-by-day totals for one tenant over a window ending today, for a trend row.
+ *
+ * Returns one row per day that has activity — days with no calls are simply
+ * absent rather than zero-filled, so the caller decides how to render gaps.
+ */
+export async function getLlmUsageTrendForUser(userId: number, days: string[]) {
+  const db = await getDb();
+  if (!db || days.length === 0) return [];
+  return db
+    .select({
+      day: llmUsage.day,
+      attempts: sql<number>`count(*)`,
+      successes: sql<number>`sum(${llmUsage.ok})`,
+      quotaRefusals: sql<number>`sum(case when ${llmUsage.outcome} = 'quota' then 1 else 0 end)`,
+    })
+    .from(llmUsage)
+    .where(and(eq(llmUsage.userId, userId), inArray(llmUsage.day, days)))
+    .groupBy(llmUsage.day)
+    .orderBy(llmUsage.day);
+}
+
 export async function getSetting(key: string) {
   const db = await requireDb();
   const rows = await db

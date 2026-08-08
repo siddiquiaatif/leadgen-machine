@@ -279,6 +279,45 @@ export default function SettingsPage() {
   });
   const openRouterReport = testOpenRouter.data;
 
+  // Per-tenant usage meter. Polls slowly: this answers "how much have I used
+  // today?", a question whose answer changes on the scale of minutes, so a tight
+  // interval would spend quota-adjacent DB reads to show the user nothing new.
+  const { data: myUsage } = trpc.leadgen.settings.getMyUsage.useQuery(undefined, {
+    refetchInterval: 60_000,
+  });
+
+  // Validate-before-save. The stored-key probes (`testGroq`/`testOpenRouter`)
+  // cannot answer "is the key I just pasted good?", so saving routes through
+  // this first and only persists when the provider accepts the candidate.
+  const validateKey = trpc.leadgen.settings.validateProviderKey.useMutation();
+  const [validating, setValidating] = useState<null | "groq" | "openrouter">(null);
+
+  /**
+   * Validates a typed key, then saves it only if the provider accepted it.
+   *
+   * A quota-exhausted response still counts as valid — the key is genuine, the
+   * provider is merely rate-limiting it right now — so it saves with a warning
+   * rather than refusing, otherwise a user at their daily cap could never store
+   * the key that will work tomorrow.
+   */
+  const validateThenSave = async (target: "groq" | "openrouter", key: string) => {
+    setValidating(target);
+    try {
+      const verdict = await validateKey.mutateAsync({ provider: target, key });
+      if (!verdict.valid) {
+        toast.error(verdict.message);
+        return;
+      }
+      if (verdict.status === "quota_exhausted") toast.warning(verdict.message);
+      if (target === "groq") saveGroqKey.mutate({ key });
+      else saveOpenRouterKey.mutate({ key });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not validate the key.");
+    } finally {
+      setValidating(null);
+    }
+  };
+
   const provider = data?.provider;
 
   const capNumber = Number(dailyCap);
@@ -457,13 +496,16 @@ export default function SettingsPage() {
                 style={{ border: "1px solid var(--border-t)", color: "var(--text)" }}
               />
               <Button
-                onClick={() => saveGroqKey.mutate({ key: groqKeyInput.trim() })}
-                disabled={saveGroqKey.isPending || !groqKeyInputDirty || !groqKeyInput.trim()}
+                onClick={() => validateThenSave("groq", groqKeyInput.trim())}
+                disabled={saveGroqKey.isPending || validating === "groq" || !groqKeyInputDirty || !groqKeyInput.trim()}
                 className="h-9 text-[10px] uppercase tracking-[0.18em]"
               >
-                {saveGroqKey.isPending ? "Saving…" : "Save key"}
+                {validating === "groq" ? "Verifying…" : saveGroqKey.isPending ? "Saving…" : "Verify & save"}
               </Button>
             </div>
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              The key is probed against the provider before it is stored, so an invalid key is never saved.
+            </p>
             <div className="flex items-center gap-3">
               <Button
                 variant="outline"
@@ -553,13 +595,16 @@ export default function SettingsPage() {
                 style={{ border: "1px solid var(--border-t)", color: "var(--text)" }}
               />
               <Button
-                onClick={() => saveOpenRouterKey.mutate({ key: openRouterKeyInput.trim() })}
-                disabled={saveOpenRouterKey.isPending || !openRouterKeyInputDirty || !openRouterKeyInput.trim()}
+                onClick={() => validateThenSave("openrouter", openRouterKeyInput.trim())}
+                disabled={saveOpenRouterKey.isPending || validating === "openrouter" || !openRouterKeyInputDirty || !openRouterKeyInput.trim()}
                 className="h-9 text-[10px] uppercase tracking-[0.18em]"
               >
-                {saveOpenRouterKey.isPending ? "Saving…" : "Save key"}
+                {validating === "openrouter" ? "Verifying…" : saveOpenRouterKey.isPending ? "Saving…" : "Verify & save"}
               </Button>
             </div>
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              The key is probed against the provider before it is stored, so an invalid key is never saved.
+            </p>
             <div className="flex items-center gap-3">
               <Button
                 variant="outline"
@@ -607,6 +652,98 @@ export default function SettingsPage() {
               . The key is encrypted, scoped to your account, and never shared with other users.
             </p>
           </div>
+        </SettingsPanel>
+
+        <SettingsPanel
+          label="Your AI usage"
+          description="AI calls made on your account today, and the last seven days. This counts only your own activity — not other users, and not platform background jobs."
+        >
+          {!myUsage ? (
+            <p className="text-[11px]" style={{ color: "var(--text-3)" }}>Loading usage…</p>
+          ) : myUsage.weekTotals.attempts === 0 ? (
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+              No AI calls recorded on your account in the last seven days. Usage appears here once you research a
+              lead or extract verified info.
+            </p>
+          ) : (
+            <div className="space-y-5">
+              <div className="grid grid-cols-3 gap-3">
+                {[
+                  { label: "Calls today", value: myUsage.todayTotals.attempts },
+                  { label: "Succeeded", value: myUsage.todayTotals.successes },
+                  { label: "Quota refused", value: myUsage.todayTotals.quotaRefusals },
+                ].map(stat => (
+                  <div key={stat.label} className="p-3" style={{ border: "1px solid var(--border-t)" }}>
+                    <span className="block text-[10px] uppercase tracking-[0.16em]" style={{ color: "var(--text-3)" }}>
+                      {stat.label}
+                    </span>
+                    <span className="block text-xl font-bold tabular-nums" style={{ color: "var(--text)" }}>
+                      {stat.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {myUsage.providers.length > 0 ? (
+                <div className="space-y-2">
+                  <span className="block text-[10px] uppercase tracking-[0.16em]" style={{ color: "var(--text-3)" }}>
+                    Today by provider
+                  </span>
+                  {myUsage.providers.map(p => (
+                    <div
+                      key={p.provider}
+                      className="flex items-center justify-between gap-3 p-2 text-[11px]"
+                      style={{ border: "1px solid var(--border-t)", color: "var(--text-2)" }}
+                    >
+                      <span className="font-bold uppercase tracking-[0.14em]" style={{ color: "var(--text)" }}>
+                        {p.provider}
+                      </span>
+                      <span className="tabular-nums">
+                        {p.successes}/{p.attempts} ok
+                        {p.quotaRefusals > 0 ? ` · ${p.quotaRefusals} quota-refused` : ""}
+                        {p.avgMs > 0 ? ` · ${p.avgMs}ms avg` : ""}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="space-y-2">
+                <span className="block text-[10px] uppercase tracking-[0.16em]" style={{ color: "var(--text-3)" }}>
+                  Last 7 days · {myUsage.weekTotals.attempts} calls
+                </span>
+                <div className="flex items-end gap-1" style={{ height: 48 }}>
+                  {myUsage.trend.map(d => {
+                    const peak = Math.max(...myUsage.trend.map(t => t.attempts), 1);
+                    // Floor at 2px so a day with a single call is still visibly
+                    // distinct from a day with none.
+                    const h = d.attempts === 0 ? 2 : Math.max(4, Math.round((d.attempts / peak) * 44));
+                    return (
+                      <div key={d.day} className="flex-1 flex flex-col items-center gap-1" title={`${d.day}: ${d.attempts} calls`}>
+                        <div
+                          className="w-full"
+                          style={{
+                            height: h,
+                            background: d.quotaRefusals > 0 ? "var(--warn)" : "var(--accent-t)",
+                            opacity: d.attempts === 0 ? 0.3 : 1,
+                          }}
+                        />
+                        <span className="text-[9px] tabular-nums" style={{ color: "var(--text-3)" }}>
+                          {d.day.slice(8)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {myUsage.weekTotals.quotaRefusals > 0 ? (
+                  <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+                    Amber bars mark days where a provider refused calls for quota. Adding your own key above moves
+                    that day's work onto your quota instead of the shared platform key.
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          )}
         </SettingsPanel>
 
         <SettingsPanel

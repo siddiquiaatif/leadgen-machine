@@ -16,6 +16,7 @@ import {
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
 import { ExpandToggle, VerifiedCell, VerifiedDetail, type ExtractStatus } from "@/components/leadline/VerifiedRow";
+import { QuotaKeyPrompt } from "@/components/leadline/QuotaKeyPrompt";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -286,6 +287,11 @@ export default function LeadsPage() {
    * currently loaded in the table, so it stays right even when a filter or the
    * page size hides some of the stale leads.
    */
+  // Same quota signal as the detail page: a row-level prompt only makes sense on
+  // a day where a provider actually refused calls for quota.
+  const { data: myUsage } = trpc.leadgen.settings.getMyUsage.useQuery(undefined, { staleTime: 60_000 });
+  const quotaPressure = (myUsage?.todayTotals.quotaRefusals ?? 0) > 0;
+
   const staleCountQuery = trpc.leadgen.bulkActions.staleCount.useQuery(
     { productId: activeProductId ?? 0 },
     { enabled: !!activeProductId },
@@ -861,6 +867,15 @@ export default function LeadsPage() {
                           status={(l.verifiedExtractStatus ?? "none") as ExtractStatus}
                           summary={summary}
                         />
+                      </div>
+                    )}
+                    {/* One compact link per failed row rather than the full
+                        explanatory card used on the detail page: in a table the
+                        remedy has to fit a cell, and repeating a paragraph on
+                        every failed row would drown the list. */}
+                    {l.verifiedExtractStatus === "failed" && quotaPressure && (
+                      <div className="mt-1">
+                        <QuotaKeyPrompt compact />
                       </div>
                     )}
                   </td>

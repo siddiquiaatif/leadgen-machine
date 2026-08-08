@@ -84,10 +84,17 @@ export async function isOpenRouterConfigured(userId?: number | null): Promise<bo
  * `OpenRouterEmptyAnswerError` when both attempts produce no usable JSON.
  */
 export async function openRouterJsonCall<T>(
-  opts: LocalJsonOptions<T>,
+  opts: LocalJsonOptions<T> & {
+    /**
+     * Uses this key verbatim instead of resolving one from the
+     * tenant/platform/env chain, so a key the user has typed but not yet saved
+     * can be probed without persisting it first.
+     */
+    apiKey?: string;
+  },
   timeoutMs = 120_000,
 ): Promise<T> {
-  const key = await getOpenRouterKey(opts.userId);
+  const key = opts.apiKey?.trim() || (await getOpenRouterKey(opts.userId));
   if (!key) throw new OpenRouterUnavailableError(`${opts.label}: OPENROUTER_API_KEY is not set`);
 
   const system = `${opts.system}\n\n${JSON_CONTRACT}`;
