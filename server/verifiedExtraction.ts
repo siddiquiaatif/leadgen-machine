@@ -7,6 +7,7 @@ import { providerJsonCall } from "./aiProvider";
 import { asArray, asString, asValueSource, groundWithPages } from "./localAiJson";
 import { harvestContacts } from "./contactHarvest";
 import { harvestOfficers } from "./officerHarvest";
+import { findPersonKey } from "./personNameMatch";
 import { fetchToflerByCin, isValidCin, type ToflerOfficer } from "./toflerAdapter";
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 import { resolveViaGleif } from "./registry/gleif";
@@ -313,6 +314,16 @@ export interface VerifiedExtract {
    */
   registry?: RegistryIdentity;
   /**
+   * Why this extract is thinner than a full run, when a model pass could not execute.
+   *
+   * The LLM passes classify and summarise data that has already been retrieved, so a
+   * rate-limited provider should not discard registry filings and harvested contacts
+   * that needed no model at all. When set, the deterministic legs succeeded and the
+   * model legs did not — the UI must say so rather than presenting the result as
+   * complete, because absence of people here means "not classified", not "none exist".
+   */
+  degraded?: string;
+  /**
    * Company profile facts the leads table renders as columns. Collected here
    * because a lead added manually or by CSV usually arrives with these blank,
    * which left the Industry/Location columns empty forever.
@@ -544,14 +555,24 @@ function toVerifiedPhone(value: string, source: string): VerifiedPhone | null {
 export function dedupePeople(people: VerifiedPerson[]): VerifiedPerson[] {
   const byName = new Map<string, VerifiedPerson>();
   for (const p of people) {
-    const key = p.name.trim().toLowerCase().replace(/\s+/g, " ").replace(/^(mr|mrs|ms|dr)\.?\s+/i, "");
+    // Variant-aware so "Tarun Mehta" and the filed "Tarun Sanjay Mehta" collapse into
+    // one row. Exact-string keying left the same director listed twice at two evidence
+    // tiers, which a reader can only interpret as two different people.
+    const exact = p.name.trim().toLowerCase().replace(/\s+/g, " ").replace(/^(mr|mrs|ms|dr)\.?\s+/i, "");
+    const key =
+      findPersonKey(p.name, Array.from(byName, ([k, v]) => [k, v.name] as [string, string])) ?? exact;
     const existing = byName.get(key);
     if (!existing) {
-      byName.set(key, p);
+      byName.set(exact, p);
       continue;
     }
     // Same person found in both capacities → single entry, role "both"
     existing.role = existing.role === p.role ? existing.role : "both";
+    // Keep the more complete spelling: a middle name present in one source and absent
+    // in the other is the same person, and the fuller form is the legal one.
+    if (p.name.trim().split(/\s+/).length > existing.name.trim().split(/\s+/).length) {
+      existing.name = p.name.trim();
+    }
     existing.title = [existing.title, p.title]
       .map(t => t.trim()).filter(Boolean)
       .filter((t, i, arr) => arr.findIndex(x => x.toLowerCase() === t.toLowerCase()) === i)
@@ -862,6 +883,32 @@ ${evidence}`;
 
   const distillStart = Date.now();
 
+  /**
+   * Both LLM passes below are classification/judgement layers over data that has
+   * ALREADY been retrieved and, in the registry case, already verified. When a
+   * provider is rate-limited, letting the call throw discards work that never needed
+   * a model: Ather's seven directors came from an MCA filing with DINs attached, and
+   * a 429 on the people pass threw all of them away along with the harvested emails,
+   * phones and CIN.
+   *
+   * So a provider failure degrades the result instead of failing it. The extraction
+   * continues with empty model output, and everything deterministic — registry
+   * identity, filed officers, harvested contacts — still reaches the user. The reason
+   * is recorded on the extract so the UI can say "AI classification unavailable"
+   * rather than silently presenting a thinner result as complete.
+   */
+  let degraded: string | undefined;
+  const softJsonCall = async <T,>(fn: () => Promise<T>, fallback: T, label: string): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.log(`[verifiedExtraction] ${label} unavailable, continuing with deterministic data only: ${msg}`);
+      degraded = degraded ? `${degraded}; ${msg}` : msg;
+      return fallback;
+    }
+  };
+
   /* ----------------------------------------------------------------- *
    * Pass 1 — people.
    *
@@ -871,7 +918,7 @@ ${evidence}`;
    * SEQUENTIALLY: the user's box serves one request at a time, so parallelism
    * here would only queue and push both toward their timeouts.
    * ----------------------------------------------------------------- */
-  const peopleRaw = await providerJsonCall<{ people: RawPerson[] }>({
+  const peopleRaw = await softJsonCall(() => providerJsonCall<{ people: RawPerson[] }>({
     label: "verifiedExtraction.people",
     userId: lead.userId,
     maxTokens: 4000,
@@ -914,12 +961,12 @@ ${evidence}`;
         .filter((x): x is RawPerson => !!x);
       return { people };
     },
-  });
+  }), { people: [] as RawPerson[] }, "people pass");
 
   /* ----------------------------------------------------------------- *
    * Pass 2 — company profile and company-level channels.
    * ----------------------------------------------------------------- */
-  const profileRawResult = await providerJsonCall<Omit<RawExtract, "people">>({
+  const profileRawResult = await softJsonCall(() => providerJsonCall<Omit<RawExtract, "people">>({
     label: "verifiedExtraction.profile",
     userId: lead.userId,
     maxTokens: 4000,
@@ -958,7 +1005,16 @@ ${evidence}`;
         summary: asString(rec.summary, 2000),
       };
     },
-  });
+  }), {
+    companyDomain: "",
+    legalName: "",
+    industry: "",
+    location: "",
+    companySize: "",
+    companyEmails: [] as { value: string; source: string }[],
+    companyPhones: [] as { value: string; source: string }[],
+    summary: "",
+  }, "profile pass");
 
   const raw: RawExtract = { ...profileRawResult, people: peopleRaw.people };
   mark("distill", distillStart);
@@ -1107,7 +1163,11 @@ ${evidence}`;
     : retrievedAt;
   for (const off of filedOfficers) {
     if (!isValidName(off.name)) continue;
-    const key = nameKey(off.name);
+    // Variant-aware: the register files "Tarun Sanjay Mehta" while the model and the
+    // company's own page say "Tarun Mehta". Keyed on the exact string these stayed two
+    // people, so the same director rendered twice at two evidence tiers. The filed name
+    // is the one kept, since it is the legal name the DIN belongs to.
+    const key = findPersonKey(off.name, Array.from(byName, ([k, p]) => [k, p.name] as [string, string])) ?? nameKey(off.name);
     const existing = byName.get(key);
     if (existing) {
       // Upgrade: same person, better evidence. The filed designation replaces a
@@ -1117,6 +1177,9 @@ ${evidence}`;
       existing.retrievedAt = Number.isFinite(filedAt) ? filedAt : retrievedAt;
       existing.title = off.designation.slice(0, 200);
       existing.din = off.din;
+      // Prefer the registered legal name over the informal one now that the two are
+      // recognised as one person — the DIN is issued against this spelling.
+      existing.name = off.name.trim();
       // A filed officer without a recorded cessation is current — the one place a
       // currency claim is defensible.
       existing.role = "current";
@@ -1274,6 +1337,9 @@ ${evidence}`;
     // version is whatever a web page happened to print.
     legalName: (registryBase?.legalName || raw.legalName || "").trim().slice(0, 300),
     registry,
+    // Present only when a model pass could not run. The UI uses this to say the
+    // result is deterministic-only rather than presenting a thinner extract as whole.
+    ...(degraded ? { degraded } : {}),
     profile: {
       industry: condenseIndustry(raw.industry),
       location: cleanProfileValue(raw.location, 255),

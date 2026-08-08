@@ -114,6 +114,13 @@ type VerifiedExtract = {
   companyDomain: string;
   legalName: string;
   registry?: RegistryIdentity;
+  /**
+   * Set when an AI classification pass could not run (typically provider rate
+   * limiting). The deterministic legs still produced results, so the extract is
+   * usable but incomplete — and the difference matters, because an empty people
+   * list then means "not classified", not "no officers exist".
+   */
+  degraded?: string;
   people: VerifiedPerson[];
   companyEmails: VerifiedEmail[];
   companyPhones: VerifiedPhone[];
@@ -976,10 +983,26 @@ export default function LeadDetailPage() {
                       </div>
                     )}
 
+                    {verified.degraded && (
+                      <div
+                        className="text-[11px] leading-relaxed rounded px-2 py-1.5"
+                        style={{ background: "var(--warn-bg, rgba(255,176,32,0.10))", color: "var(--text-2)" }}
+                      >
+                        <span className="uppercase tracking-[0.14em] text-[8px]" style={{ color: "var(--text-3)" }}>
+                          Partial result
+                        </span>
+                        <br />
+                        AI classification did not run for this extract, so anything below comes from the
+                        register and from page text read directly. Names and profile fields the AI pass would
+                        normally add are missing rather than absent. Re-extract once provider capacity returns.
+                      </div>
+                    )}
+
                     {verified.people.length === 0 ? (
                       <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-                        No director or officer could be confirmed. Neither the company's own board/leadership pages nor
-                        the national register returned a name we could cite.
+                        {verified.degraded
+                          ? "No officer list available: the register returned none for this entity and the AI pass that reads names off pages could not run."
+                          : "No director or officer could be confirmed. Neither the company's own board/leadership pages nor the national register returned a name we could cite."}
                       </p>
                     ) : (
                       <div className="space-y-3">
