@@ -16,14 +16,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // `vi.hoisted` because the `vi.mock` factories below are lifted above the imports,
 // so plain `const`s would not exist yet when the factories run.
-const { invokeLLM, openRouterJsonCall, getSetting, recordLlmUsage, groqJsonCall } = vi.hoisted(() => ({
-  invokeLLM: vi.fn(),
-  openRouterJsonCall: vi.fn(),
-  getSetting: vi.fn(),
-  recordLlmUsage: vi.fn(),
-  groqJsonCall: vi.fn(),
-}));
-
+const { invokeLLM, openRouterJsonCall, getSetting, recordLlmUsage, groqJsonCall, geminiJsonCall } =
+  vi.hoisted(() => ({
+    invokeLLM: vi.fn(),
+    openRouterJsonCall: vi.fn(),
+    getSetting: vi.fn(),
+    recordLlmUsage: vi.fn(),
+    groqJsonCall: vi.fn(),
+    geminiJsonCall: vi.fn(),
+  }));
 vi.mock("./_core/llm", () => ({ invokeLLM }));
 // `recordLlmUsage` is mocked because the real one writes to MySQL. Asserting on it
 // also gives the ordering tests a cheap way to prove each attempted rung was
@@ -32,6 +33,21 @@ vi.mock("./db", () => ({ getSetting, recordLlmUsage }));
 vi.mock("./groqAi", async () => {
   const actual = await vi.importActual<typeof import("./groqAi")>("./groqAi");
   return { ...actual, groqJsonCall };
+});
+// Gemini MUST be stubbed here, not left to the ambient key. While it was unstubbed
+// these specs made real HTTP calls to Google inside unit tests: they spent free-tier
+// request budget on every run, and their result depended on what the model happened
+// to reply rather than on the ladder's behaviour. They passed only because the key in
+// the environment at the time was unusable, so the rung raised a quota error, which
+// the ladder descends past — luck standing in for correctness. Live Gemini behaviour
+// is covered by geminiRung / geminiModelRetirement / geminiRateLimitWalk /
+// geminiKeyValidation, which are written for it.
+// Partial mock via `importOriginal` so the real error classes survive: the ladder
+// classifies descent with `instanceof`, and a stubbed-out class would make every
+// descent assertion below vacuously true.
+vi.mock("./geminiAi", async () => {
+  const actual = await vi.importActual<typeof import("./geminiAi")>("./geminiAi");
+  return { ...actual, geminiJsonCall };
 });
 vi.mock("./openRouterAi", async () => {
   const actual = await vi.importActual<typeof import("./openRouterAi")>("./openRouterAi");
@@ -54,6 +70,7 @@ import {
   GroqUnavailableError,
   isGroqQuotaResponse,
 } from "./groqAi";
+import { GeminiQuotaExhaustedError } from "./geminiAi";
 import { OpenRouterUnavailableError } from "./openRouterAi";
 import { LocalAiEmptyAnswerError } from "./selfHostedAi";
 
@@ -81,6 +98,11 @@ beforeEach(() => {
   // suite behaves the same on a machine that has never had a Groq key.
   process.env.GROQ_API_KEY = "test-key";
   process.env.OPENROUTER_API_KEY = "test-openrouter-key";
+  // Default the Gemini rung to "out of quota" so specs written before this rung
+  // existed still exercise the path they were written for. A spec that cares about
+  // Gemini overrides this explicitly.
+  process.env.GEMINI_API_KEY = "test-gemini-key";
+  geminiJsonCall.mockRejectedValue(new GeminiQuotaExhaustedError("429 rate limit"));
 });
 
 describe("isQuotaExhausted", () => {

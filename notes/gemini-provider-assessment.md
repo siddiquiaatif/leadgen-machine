@@ -217,3 +217,192 @@ what actually matters: every attempted rung leaves an audit row, rungs appear in
 descent order and are never revisited, only the final row succeeds, and an exhausted
 paid provider does not fail the user's click. `happyPath()` also now serves the
 Gemini host, since that rung is genuinely attempted first now.
+
+## Second key verified (09 Aug 2026) — usable, but 2.5 Flash is NOT
+
+The replacement key is a genuinely different situation from the first. Measured, not assumed:
+
+- Credential authenticates: `GET /models` -> 200, 50 models visible.
+- The prepay-depleted refusal is GONE. No "prepayment credits are depleted" anywhere.
+- But `gemini-2.5-flash` and `gemini-2.5-flash-lite` — the two models the client was
+  pinned to — both return **404 NOT_FOUND**: "This model is no longer available to new
+  users. Please update your code to use a newer model."
+
+The important part: **the models list is not an availability signal.** `gemini-2.5-flash`
+appears in the list with full metadata (1,048,576 input token limit, `generateContent` in
+`supportedGenerationMethods`) and then 404s on use. So the only way to know what a project
+can serve is to attempt a generation on each candidate. Did that across all 17 text-capable
+Gemini models via `gemini-models.mts`.
+
+Servable on this project (6), latency for an 8-token reply:
+
+| Model | Latency |
+|---|---|
+| gemini-3.1-flash-lite | 613 ms |
+| gemini-3.5-flash-lite | 657 ms |
+| gemini-3.1-flash-lite-preview | 727 ms |
+| gemini-3.5-flash | 760 ms |
+| gemini-3.6-flash | 1209 ms |
+| gemini-3-flash-preview | 1228 ms |
+
+Refused (11): every 2.0 and 2.5 model, and every `-pro` variant. The 2.x and pro tiers
+return 429 "You exceeded your current quota, please check your plan and billing details",
+i.e. those tiers have no free allocation on this project, whereas the 3.x flash line does.
+
+### Consequence for the rung
+
+The client's internal ladder (`2.5-flash` -> `2.5-flash-lite`) is now composed *entirely* of
+unavailable models, so every Gemini call would 404 and the rung would be dead weight. Worse,
+a 404 is classified as neither quota nor outage, so it would surface as a hard failure
+instead of descending to Groq.
+
+Two fixes required:
+
+1. Repoint the internal ladder at measured-servable models: `gemini-3.5-flash` (best
+   capability/latency balance, 760 ms) -> `gemini-3.1-flash-lite` (fastest, 613 ms) ->
+   `gemini-3.5-flash-lite`. Deliberately NOT using a `-preview` model as primary: previews
+   are withdrawn without notice, which is exactly the failure just hit.
+2. Treat 404 "no longer available" as a retryable-model condition rather than fatal: try the
+   next model in the internal ladder, and if all are gone, descend to Groq rather than
+   failing the user's click. Google has now demonstrated it retires models under live users,
+   so this needs to be structural, not a one-time model swap.
+
+## Both fixes landed and verified live (09 Aug 2026) — the rung now serves
+
+Ladder repointed to `gemini-3.5-flash` -> `gemini-3.1-flash-lite` -> `gemini-3.5-flash-lite`,
+and `isGeminiModelRetired(status, body)` added so a 404 advances to the next model. When every
+model in the rung is retired the client raises `GeminiUnavailableError`, which is precisely
+what the outer ladder reads as "this rung cannot serve" — so a future Google retirement
+degrades to Groq instead of failing the user's click. Applied to the text path as well as the
+JSON path, since `geminiTextCall` had the same single-model assumption.
+
+Live results:
+
+| Probe | Result |
+|---|---|
+| Gemini rung direct, json_schema | PASS 3211 ms via `gemini-3.5-flash`, valid JSON |
+| Outer ladder, first attempt | `provider: "groq"` — Gemini bypassed |
+| Outer ladder, after preference fix | `provider: "gemini"`, `fellBack: false` |
+
+### Why the outer ladder bypassed a correctly-wired top rung
+
+`DEFAULT_AI_PROVIDER` is `"gemini"`, but `getAiProvider()` reads the persisted
+`app_settings.ai_provider` row FIRST and only falls back to the constant when that row is
+missing or unreadable. The row still held `"groq"` from the earlier Groq work, so the default
+was never consulted. **Editing the constant could not have fixed this** — a stored user
+preference outranks a code default by design, which is the correct precedence and not a bug.
+
+Set the row to `gemini`; re-probe returns the Gemini rung.
+
+Generalisable: any future "the new top rung isn't being used" should check
+`app_settings.ai_provider` before reading ladder code.
+
+### Audit trail
+
+`llm_usage` now carries `provider = gemini`, `model = gemini-3.5-flash` success rows next to
+the historical `gemini-2.5-flash` failure rows (quota / unreachable / error). The retirement is
+therefore legible in the data itself, not only in this note — the model column distinguishes
+the two generations.
+
+Regression cover: `geminiModelRetirement.test.ts` (11 tests) pins the retirement classifier
+against the verbatim live 404 body, asserts 429/400/500 are NOT misread as retirement, asserts
+the ladder holds no `gemini-2.\*` model and no `-preview` primary, and asserts both the
+advance-to-sibling and all-retired-descend paths for the JSON and text surfaces.
+
+## Measured per-model rate limits (09 Aug 2026) — the ladder order was wrong
+
+A live probe of the primary model returned a 429 whose body names the metric and the number:
+
+```
+Quota exceeded for metric:
+  generativelanguage.googleapis.com/generate_content_free_tier_requests,
+  limit: 20, model: gemini-3.5-flash
+Please retry in 51.98s
+```
+
+Two things follow, and both were previously assumed rather than measured:
+
+1. **The free-tier limit is per MODEL, not per project.** In the same probe run,
+   `gemini-3.5-flash` refused with 429 while `gemini-3.1-flash-lite` and
+   `gemini-3.5-flash-lite` both returned **200**. So the rung as a whole is far from
+   exhausted when its primary is — which is exactly what the internal model ladder is for,
+   provided it treats 429 as "advance to the next model", not only as "descend a rung".
+2. **The refusal is short-window (a per-minute quota), not the daily cap.** The retry hint is
+   ~52s. A per-day exhaustion would not offer a sub-minute retry. So the capacity table in
+   this note (leads/day from RPD) is not contradicted by this 429; it is a burst limit hit by
+   probing the same model repeatedly in seconds.
+
+`limit: 20` is therefore a per-minute request budget on that model, and the earlier working
+assumption that a single number bounds the whole rung was wrong.
+
+### Consequence
+
+`gemini-3.5-flash` was chosen as primary purely on latency (760 ms). But the flash-lite models
+served fine while flash was rate-limited, so the ordering should prefer the model most likely
+to answer, not the one that answers marginally faster. Reordered to
+`gemini-3.1-flash-lite` -> `gemini-3.5-flash-lite` -> `gemini-3.5-flash`: the fastest measured
+model (613 ms) leads, and flash becomes the fallback rather than the gate.
+
+This also means the Gemini rung must walk its models on 429, otherwise a per-minute cap on one
+model sends the whole rung down to Groq while two sibling models sit idle and available.
+
+## Live end-to-end verification (09 Aug 2026) — rung is serving
+
+Ran `providerJsonCallWithMeta` (the real entry point every feature uses, not the Gemini client
+in isolation) against the updated key:
+
+```
+provider=gemini  fellBack=false  ms=2699
+data={"city":"Paris"}
+```
+
+`fellBack=false` is the load-bearing part: the answer came from the top rung, so nothing
+descended to Groq or OpenRouter. Confirmed independently in the audit table:
+
+```
+label=live-gemini-verify  model=gemini-3.1-flash-lite  calls=2  successes=2  quota_refusals=0
+```
+
+Note on reading `llm_usage`: success is recorded in the **`ok`** column, and `outcome` is left
+NULL on success (it only carries a value for failures: `quota`, `unreachable`, `error`). A first
+pass at this query grouped on `outcome` and reported "0 successes" for rows that had in fact
+all succeeded. Use `SUM(ok)`, not `outcome = 'success'` — no such outcome value is ever written.
+
+### Prior rows in the table are expected, not contradictory
+
+`gemini-2.5-flash` (24 calls, 0 successes) and `gemini-3.5-flash` (21 calls, 0 successes) are
+the retirement and prepay-depletion probes from earlier today. They are the evidence trail for
+why the ladder was repointed, not live failures.
+
+## Six aiProvider.test.ts failures after the key started working — real defect, not a test problem
+
+`server/aiProvider.test.ts` does not stub `geminiAi`, so once a WORKING key entered the
+environment the real Gemini client began serving inside those specs. Six tests then failed with
+`GeminiEmptyAnswerError`. They passed before only because the key was unusable — the rung failed
+with a quota error, which the ladder descends past.
+
+### Correction: NOT a wiring asymmetry. My first read was wrong.
+
+I assumed `GroqEmptyAnswerError` was in the ladder's descend set and Gemini's was missing. Reading
+`aiProvider.ts` and `aiProvider.test.ts` shows the opposite: an unusable ANSWER deliberately does
+NOT descend, on ANY rung. There is a spec asserting exactly that for Groq — "does not descend when
+Groq answers but the answer is unusable" — with the reasoning that the rung worked, the model just
+produced nothing validatable, so re-running the same prompt elsewhere burns a second provider's
+quota on a prompt-shaped problem. The Gemini rung follows the same rule, with the same comment.
+So the ladder behaves correctly and consistently.
+
+The real cause is a TEST ISOLATION defect, not a production defect. These specs stub `groqAi`,
+`openRouterAi` and `_core/llm`, but NOT `geminiAi`. With the old unusable key the unstubbed Gemini
+rung failed with a quota error, which descends, so the specs passed by luck. With a working key
+the real client now makes a real HTTP call inside unit tests and answers something that does not
+satisfy `validate` (which demands `{ok: true}`), producing a legitimate empty-answer error that
+correctly does not descend — so the spec's expected rung is never reached.
+
+Two things wrong with leaving it: these specs make live network calls and consume real free-tier
+request budget on every run, and they are non-deterministic — they would pass or fail depending on
+whether a key happens to be present and what the model happens to say.
+
+Fix: stub `geminiAi` in `aiProvider.test.ts` the same way `groqAi` is stubbed (partial mock via
+`importOriginal`, so the real error classes remain), and drive the Gemini rung explicitly per test.
+Live Gemini behaviour stays covered by `geminiRung.test.ts`, `geminiModelRetirement.test.ts`,
+`geminiRateLimitWalk.test.ts` and `geminiKeyValidation.test.ts`, which are written for it.
