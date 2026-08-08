@@ -250,7 +250,30 @@ function leadIdentity(lead: Lead): string {
  * plus one extraction cannot do that. In exchange it costs one model round trip
  * instead of four, which is what makes it finish at all on local hardware.
  */
-export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
+export interface EnrichOptions {
+  /**
+   * Skip the LLM classification pass and return only what the deterministic
+   * harvester found.
+   *
+   * Set by `runFullEnrichAndExtract`, where verified extraction runs immediately
+   * afterwards over the same evidence and asks the model for the same three
+   * fields (emails, phones, management). Paying for that classification twice
+   * buys nothing: extraction receives this result as `priorFindings`, so the
+   * model is told what was found and then asked to find it again.
+   *
+   * The harvested half is kept because it is free — a regex over already-fetched
+   * page text — and because it is what actually finds most contacts now. What is
+   * dropped is only the model's opinion about that same text, which the very next
+   * step re-forms anyway.
+   *
+   * Left false for a standalone "Find contact info" click, where no extraction
+   * follows and the model pass is the only thing that can attribute a name to a
+   * title.
+   */
+  deterministicOnly?: boolean;
+}
+
+export async function enrichLeadContacts(lead: Lead, opts: EnrichOptions = {}): Promise<EnrichedContact> {
   let grounding: Awaited<ReturnType<typeof groundWithSearch>> | null = null;
   try {
     grounding = await groundWithSearch(
@@ -275,7 +298,11 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
     return sanitizeEnrichment({ emails: [], phones: [], management: [], summary: "" }, false);
   }
 
-  const raw = await providerJsonCall<RawEnrichment>({
+  // Deterministic-only mode: harvest, but do not classify. Declared before the
+  // model call so the expensive path is visibly the conditional one.
+  const raw: RawEnrichment = opts.deterministicOnly
+    ? { emails: [], phones: [], management: [], summary: "" }
+    : await providerJsonCall<RawEnrichment>({
     label: "contactEnrichment",
     userId: lead.userId,
     maxTokens: 2500,
@@ -327,6 +354,13 @@ ${grounding.snippets}`,
       return { emails, phones, management, summary: asString(rec.summary, 2000) };
     },
   });
+
+  if (opts.deterministicOnly) {
+    // Say why the summary is empty. An empty string here previously meant
+    // "search found nothing", and conflating the two would make a working
+    // pipeline look like a failed one in the UI.
+    raw.summary = "Contacts harvested from fetched pages; classification deferred to verified extraction.";
+  }
 
   // `foundOnWeb` now means what it says — search returned pages — rather than the
   // old heuristic of trusting the model's own "FOUND:"/"NOT_FOUND:" self-report.

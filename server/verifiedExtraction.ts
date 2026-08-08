@@ -11,6 +11,7 @@ import { findPersonKey } from "./personNameMatch";
 import { fetchToflerByCin, isValidCin, type ToflerOfficer } from "./toflerAdapter";
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 import { resolveViaGleif } from "./registry/gleif";
+import { displayLegalForm } from "./registry/elfCodes";
 
 /**
  * Free-text location to ISO 3166-1 alpha-2, for registry filters.
@@ -127,7 +128,11 @@ export async function resolveRegistryIdentity(
       legalAddress: r.legalAddress,
       entityStatus: r.entityStatus,
       registrationStatus: r.registrationStatus,
-      legalForm: r.legalForm,
+      // Mapped here, at the single point where a GLEIF record becomes a
+      // RegistryIdentity, so every downstream consumer — the extract, the lead
+      // detail card, the clipboard export — receives the label rather than each
+      // having to know that GLEIF speaks in ELF codes.
+      legalForm: displayLegalForm(r.legalForm),
       corroborationLevel: r.corroborationLevel,
       lastUpdated: r.lastUpdated,
       source: "GLEIF",
@@ -965,8 +970,56 @@ ${evidence}`;
 
   /* ----------------------------------------------------------------- *
    * Pass 2 — company profile and company-level channels.
+   *
+   * Conditionally skipped. This is the second-biggest per-lead LLM cost, and on a
+   * registered company most of what it returns is already known from stronger
+   * sources: GLEIF supplies the legal name, registered address and legal form,
+   * and the regex harvester supplies the company's emails and phones from the
+   * pages we already fetched. Asking a model to restate a registry filing is
+   * paying tokens for a worse copy of data we already hold.
+   *
+   * It is NOT skipped unconditionally, because three fields have no deterministic
+   * source at all — `industry`, `companyDomain` and `summary`. Deleting the call
+   * outright would have quietly degraded every lead to save quota, so the gate
+   * below requires that those three are independently covered too: the domain
+   * from the lead's own website, the industry from the lead record, and the
+   * summary reconstructed from the registry facts rather than invented.
    * ----------------------------------------------------------------- */
-  const profileRawResult = await softJsonCall(() => providerJsonCall<Omit<RawExtract, "people">>({
+  /**
+   * Settled here rather than after the passes. The promise was STARTED before
+   * grounding began (see `registryPromise` above), so by this point it has almost
+   * always already resolved and awaiting it costs no measurable wall-clock time —
+   * but its result is what decides whether the profile call is needed at all.
+   */
+  const registryEarly = await registryPromise;
+  /**
+   * Identifier-only harvest over the already-fetched pages. No network: the same
+   * regex pass the full harvest runs later, used here only to answer "do we
+   * already have company contact channels?".
+   */
+  const preHarvest = harvestContacts(
+    (grounding?.pages ?? []).map(pb => ({ url: pb.url, content: pb.fullText || pb.text })),
+    { ownDomain: domainOf(lead.website ?? "") },
+  );
+  const leadDomain = domainOf(lead.website ?? "");
+  /**
+   * Every field the profile pass would fill must already have a source. A partial
+   * match is not enough — one missing field means the call still earns its tokens.
+   */
+  const profileCoveredByRegistry = Boolean(
+    registryEarly?.legalName &&
+    registryEarly?.legalAddress &&
+    registryEarly?.legalForm &&
+    (preHarvest.emails.length > 0 || preHarvest.phones.length > 0) &&
+    leadDomain &&
+    (lead.industry || "").trim()
+  );
+  /**
+   * The gate must short-circuit the CALL, not filter its result. Awaiting the
+   * provider and then discarding the answer would spend exactly the tokens this
+   * change exists to save, so the conditional wraps the await itself.
+   */
+  const profileRawResult = profileCoveredByRegistry ? null : await softJsonCall(() => providerJsonCall<Omit<RawExtract, "people">>({
     label: "verifiedExtraction.profile",
     userId: lead.userId,
     maxTokens: 4000,
@@ -1016,7 +1069,35 @@ ${evidence}`;
     summary: "",
   }, "profile pass");
 
-  const raw: RawExtract = { ...profileRawResult, people: peopleRaw.people };
+  /**
+   * When the gate is satisfied the model output is replaced by the deterministic
+   * equivalents. Note the direction of substitution: registry values were already
+   * given precedence over model values further down, so this loses nothing that
+   * would have survived anyway — it just avoids generating it first.
+   */
+  const profileRaw = profileRawResult === null
+    ? {
+        companyDomain: leadDomain,
+        legalName: registryEarly?.legalName ?? "",
+        industry: (lead.industry || "").trim(),
+        // The registered office, stated as such. Not relabelled as a head office:
+        // for most registered companies they coincide, but where they differ the
+        // register is the address we can actually cite.
+        location: registryEarly?.legalAddress ?? (lead.location || "").trim(),
+        // GLEIF gives the legal form as an ISO 20275 ELF *code* ("DDKQ"), not a name.
+        // Substituting it raw put a four-letter code in the company-size field —
+        // worse than the model paraphrase it replaced. Map it to its published label.
+        companySize: displayLegalForm(registryEarly?.legalForm) || (lead.companySize || "").trim(),
+        // The gate is satisfied by having harvested contacts, so those contacts must
+        // be carried through. An earlier revision substituted empty arrays here,
+        // discarding the very email/phone that authorised the skip.
+        companyEmails: preHarvest.emails.map(e => ({ value: e.value, source: e.source })),
+        companyPhones: preHarvest.phones.map(p => ({ value: p.value, source: p.source })),
+        summary: `Legal identity confirmed against the ${registryEarly?.source ?? "registry"} register (${registryEarly?.legalName}${registryEarly?.registeredAs ? `, ${registryEarly.registeredAs}` : ""}). Contact channels below were read directly from the company's own pages. AI summarisation was skipped because every field it would fill was already available from the register and the fetched pages.`,
+      }
+    : profileRawResult;
+
+  const raw: RawExtract = { ...profileRaw, people: peopleRaw.people };
   mark("distill", distillStart);
 
   const companyDomain = domainOf(raw.companyDomain || lead.website || "");
@@ -1153,7 +1234,9 @@ ${evidence}`;
   // nothing (measured on Zomato Limited, renamed Eternal Limited in 2025). If the pages
   // yielded a CIN, that is the register's own primary key and needs no name agreement,
   // so it is worth a retry before we give up on filed officers entirely.
-  const gleifIdentity = await registryPromise;
+  // Already settled before the profile gate above; re-reading the resolved value
+  // rather than awaiting the promise a second time.
+  const gleifIdentity = registryEarly;
   const registryBase =
     gleifIdentity ??
     (earlyCin ? await resolveRegistryIdentity("", undefined, earlyCin) : undefined);

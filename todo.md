@@ -1467,3 +1467,40 @@ long extraction is at least as exposed there.
 - [x] ~~Resolved CIN never reaches the UI~~ — retracted, not a defect. My throwaway harness printed a non-existent top-level `identifiers` field; identifiers actually live on `registry.registeredAs`. Verified in the stored row: `registeredAs = L40100KA2013PLC093769`, `lei = 335800SZ7EUDQVUICH52`, source GLEIF, and LeadDetailPage already renders it as "Register no.". The empty array was my script's artefact.
 - [x] Same director appears twice at two tiers — fixed with a variant-aware name matcher (server/personNameMatch.ts) applied at both the filed-officer merge and inside `dedupePeople`. Two names are one person only when first and last tokens agree and the difference is confined to middle tokens, which is the variation registry filings actually exhibit against common usage. Deliberately refuses surname-only, first-name-only, single-token and ambiguous multi-candidate matches: a missed merge shows a duplicate row, but a wrong merge attaches one director's DIN to another's name. The fuller legal spelling wins and both capacities are retained (role becomes "both"). 12 tests in personNameMatch.test.ts.
 - [x] Deterministic results are discarded when the LLM leg fails — fixed. Both LLM passes now route through a soft-failure wrapper: a provider error is recorded on a new `degraded` field and the run continues, so registry identity, filed officers and harvested contacts (none of which need a model) survive a 429. LeadDetailPage renders a "Partial result" notice, and the empty-people copy is now conditional — with `degraded` set it says the officer list was not classified rather than claiming no officer could be confirmed, which would be a false negative. 3 tests in degradedExtraction.test.ts.
+
+## Gemini 2.5 Flash provider rung (08 Aug 2026)
+
+Rationale and measurements in notes/gemini-provider-assessment.md. Measured cause:
+Groq's success rate is 23% with 236 of 237 failures being quota refusals, and a
+fully processed lead costs 4 LLM calls, so Groq's ~200k tokens/day ceiling caps
+throughput near 17 leads/day.
+
+- [x] Request GEMINI_API_KEY via webdev_request_secrets and validate it against the live OpenAI-compatible endpoint before writing client code — key AUTHENTICATES (models list 200) but every generation call returns 429 RESOURCE_EXHAUSTED "prepayment credits are depleted". Reproduced on 2.5-flash, 2.5-flash-lite, 2.0-flash and on both the OpenAI-compatible and native endpoints, so it is neither model- nor route-specific. The project is on prepaid billing with a zero balance, NOT the free tier, so it will not reset at midnight Pacific. geminiKeyValidation.test.ts distinguishes "authenticated" from "can serve" so a capacity refusal is never reported as a bad credential. Details in notes/gemini-provider-assessment.md.
+- [ ] BLOCKED on user: supply a Gemini key from a project with NO billing account attached (free tier by default). Wiring the current key as the top rung would 429 on every call and silently descend to Groq — all of the code, none of the capacity.
+- [ ] Build server/geminiAi.ts as an OpenAI-shaped client against generativelanguage.googleapis.com/v1beta/openai, with per-tenant key resolution (DB key -> platform env key) mirroring groqAi/openRouterAi
+- [ ] Support JSON-schema structured output so Gemini can hold the top rung on shape-enforcement grounds
+- [ ] Do NOT enable Gemini's Google Search grounding tool — it is metered ($35/1,000 grounded prompts) and Jina Reader already does retrieval free. Pin this with a test asserting no tools are sent.
+- [ ] Classify Gemini 429/RESOURCE_EXHAUSTED into a quota error type so the ladder descends rather than surfacing a failure
+- [ ] Insert Gemini as the TOP rung in aiProvider.ts, keeping descent one-directional: gemini -> groq -> openrouter
+- [ ] Add a Gemini API key panel in Settings (save/clear/test, masked last-4) mirroring the Groq and OpenRouter panels
+- [ ] Validate end to end on a real lead and confirm the provider recorded in llm_usage is gemini
+
+## Redundant per-lead LLM call reduction (08 Aug 2026)
+
+Proceeding ahead of the Gemini rung because it raises throughput on the providers
+that work TODAY, and because it multiplies with any rung added later: halving
+calls per lead doubles leads/day on every provider including Gemini.
+
+- [x] Measure what each of the 4 per-lead calls actually contributes before cutting anything — read the prompts and output fields for researchAndScoreLead, contactEnrichment, verifiedExtraction.people, verifiedExtraction.profile → notes/call-reduction-measurement.md
+- [x] Establish which profile fields are already supplied deterministically — found the profile call is NOT purely redundant: industry, companyDomain and summary have no deterministic source, so the gate requires those to be covered independently rather than skipping on "registry exists"
+- [x] Assess whether contactEnrichment and verifiedExtraction.people can share one grounding read and one model pass — confirmed duplicated: overlapping query sets, same three fields, and enrichment's answer fed to extraction as priorFindings
+- [x] enrichLeadContacts gains `deterministicOnly`: harvester still runs (free, finds most contacts), model classification skipped when extraction follows
+- [x] runFullEnrichAndExtract passes deterministicOnly=true — every bulk and single entry point funnels through it; standalone "Find contact info" still runs the model pass, since nothing follows it there
+- [x] Profile gate requires ALL of: registry legalName + legalAddress + legalForm, a harvested email/phone, the lead's website domain, and a known industry. A partial match still pays for the call
+- [x] Gate short-circuits the await, not the result — an earlier revision computed the flag correctly but still spent the tokens and discarded the answer; the test counts calls specifically to catch that
+- [x] callReduction.test.ts — 8 tests: both skips, harvested data still present, summary explains the skip, plus four negative cases where the call must still happen
+- [x] Validate on Ather (lead 870008): gate fired, no profile call, 7 registry-filed officers with DINs, degradation held under an OpenRouter 429 — but exposed two regressions below
+- [x] Fix regression: companySize renders the raw GLEIF ELF code ("DDKQ") instead of a human label — added server/registry/elfCodes.ts generated from GLEIF's own ELF endpoint (1,564 codes across 17 jurisdictions), mapped at the GLEIF->RegistryIdentity boundary so all consumers get labels; unknown code-shaped values render as "Registry legal form code XXXX" rather than being passed off as a form
+- [x] Fix regression: the profile gate accepts a harvested phone as coverage then substitutes empty email/phone arrays, discarding the contact that satisfied the gate — preHarvest emails/phones now carried through
+- [ ] Re-validate on Nykaa and boAt after both fixes, comparing field-by-field against the stored extract
+- [ ] Record the measured before/after calls-per-lead and leads/day in notes/

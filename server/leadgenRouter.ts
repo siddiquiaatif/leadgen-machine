@@ -285,11 +285,11 @@ export async function runResearchAndScore(userId: number, leadId: number) {
 }
 
 /** Deep contact enrichment for one lead. Fills only empty contact fields; never overwrites existing data. */
-export async function runContactEnrichment(userId: number, leadId: number) {
+export async function runContactEnrichment(userId: number, leadId: number, deterministicOnly = false) {
   const lead = await requireLead(leadId, userId);
   await db.updateLead(leadId, userId, { enrichmentStatus: "enriching", enrichmentStartedAt: new Date() });
   try {
-    const result: EnrichedContact = await enrichLeadContacts(lead);
+    const result: EnrichedContact = await enrichLeadContacts(lead, { deterministicOnly });
     const updates: Record<string, unknown> = {
       enrichmentStatus: "done",
       contactEnrichment: JSON.stringify(result),
@@ -408,7 +408,16 @@ export async function runFullEnrichAndExtract(userId: number, leadId: number): P
   // Step 1 — enrichment (skip if already done successfully)
   if (lead.enrichmentStatus !== "done") {
     try {
-      await runContactEnrichment(userId, leadId);
+      /**
+       * Deterministic-only here, deliberately. Verified extraction runs on the very
+       * next line over the same evidence and asks the model for the same three
+       * fields, then receives this result as `priorFindings` — so the classification
+       * pass was being paid for twice and the second one was told the first one's
+       * answer. The harvester still runs, because it is free and is what finds most
+       * contacts. Measured cost of the duplicate: one grounding pass plus one LLM
+       * call per lead, on a provider whose ceiling is the binding constraint.
+       */
+      await runContactEnrichment(userId, leadId, true);
     } catch {
       // enrichmentStatus is already set to "failed" inside runContactEnrichment.
       // Continue to step 2 regardless — verified extraction can still produce
