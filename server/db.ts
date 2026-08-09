@@ -776,6 +776,34 @@ export async function getLlmUsageTrendForUser(userId: number, days: string[]) {
     .orderBy(llmUsage.day);
 }
 
+/**
+ * When the AI ladder last served a call successfully, across every provider.
+ *
+ * Deliberately NOT scoped to a tenant, and deliberately not restricted to a
+ * day. The question this answers is "does the ladder currently have capacity?",
+ * which is a property of the providers rather than of one user's activity: a
+ * successful call made by the cron path (userId NULL) is exactly as good as
+ * evidence that quota exists. Scoping it per user would report "no capacity"
+ * for anyone who happens not to have run anything today, which is the opposite
+ * of the fact being measured.
+ *
+ * Used to age out a stored quota failure: a success recorded after the failure
+ * was written proves the refusal is history, so the lead needs a re-run rather
+ * than a new API key.
+ */
+export async function getLastLlmSuccessAt(): Promise<Date | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const rows = await db
+    .select({ createdAt: llmUsage.createdAt })
+    .from(llmUsage)
+    // `ok` is an int column (1 = usable validated answer), not a boolean.
+    .where(eq(llmUsage.ok, 1))
+    .orderBy(desc(llmUsage.createdAt))
+    .limit(1);
+  return rows[0]?.createdAt ?? null;
+}
+
 export async function getSetting(key: string) {
   const db = await requireDb();
   const rows = await db

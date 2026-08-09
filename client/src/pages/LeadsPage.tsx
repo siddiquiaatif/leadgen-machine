@@ -16,7 +16,12 @@ import {
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
 import { ExpandToggle, VerifiedCell, VerifiedDetail, type ExtractStatus } from "@/components/leadline/VerifiedRow";
-import { QuotaKeyPrompt, shouldPromptForKey } from "@/components/leadline/QuotaKeyPrompt";
+import {
+  QuotaKeyPrompt,
+  StaleQuotaNotice,
+  shouldPromptForKey,
+  shouldShowStaleQuotaNotice,
+} from "@/components/leadline/QuotaKeyPrompt";
 import { parseVerifiedExtractError } from "@shared/extractError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -299,6 +304,18 @@ export default function LeadsPage() {
    */
   const { data: aiConfig } = trpc.leadgen.settings.getAiConfig.useQuery(undefined, { staleTime: 60_000 });
   const ownKeyConfigured = aiConfig?.ownKeyConfigured ?? false;
+  /*
+   * Whether ANY provider can serve right now, including the platform key. This
+   * is a different question from `ownKeyConfigured` and answering only the
+   * latter was the remaining defect: the tenant's Gemini row is empty while the
+   * platform Gemini key answers every call, so the prompt kept asking for
+   * capacity the user already had.
+   */
+  const providerServing =
+    (aiConfig?.geminiKeyConfigured ?? false) ||
+    (aiConfig?.groqKeyConfigured ?? false) ||
+    (aiConfig?.openRouterKeyConfigured ?? false);
+  const lastProviderSuccessAt = aiConfig?.lastProviderSuccessAt ?? null;
 
   const staleCountQuery = trpc.leadgen.bulkActions.staleCount.useQuery(
     { productId: activeProductId ?? 0 },
@@ -891,9 +908,27 @@ export default function LeadsPage() {
                       && shouldPromptForKey({
                         leadFailureText: parseVerifiedExtractError(l.verifiedExtract),
                         ownKeyConfigured,
+                        providerServing,
+                        failedAt: l.verifiedExtractAt ?? null,
+                        lastProviderSuccessAt,
                       }) && (
                       <div className="mt-1">
                         <QuotaKeyPrompt compact />
+                      </div>
+                    )}
+                    {/* When the refusal has since been superseded, the honest
+                        remedy is a re-run, not a key — and the stored error text
+                        still says "rate-limited", so without this line the user
+                        has no way to tell that it is history. */}
+                    {l.verifiedExtractStatus === "failed"
+                      && shouldShowStaleQuotaNotice({
+                        leadFailureText: parseVerifiedExtractError(l.verifiedExtract),
+                        providerServing,
+                        failedAt: l.verifiedExtractAt ?? null,
+                        lastProviderSuccessAt,
+                      }) && (
+                      <div className="mt-1">
+                        <StaleQuotaNotice compact />
                       </div>
                     )}
                   </td>

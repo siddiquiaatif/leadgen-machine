@@ -1341,6 +1341,16 @@ export const leadgenRouter = router({
           (await db.getOwnUserSettingValue(ctx.user.id, GROQ_KEY_SETTING)) !== null ||
           (await db.getOwnUserSettingValue(ctx.user.id, OPENROUTER_KEY_SETTING)) !== null ||
           (await db.getOwnUserSettingValue(ctx.user.id, GEMINI_KEY_SETTING)) !== null,
+        /*
+         * When the ladder last served a call successfully, across all providers
+         * and all users. This is what lets the UI age out a stored quota
+         * failure: the failure text is frozen at write time and cannot expire on
+         * its own, so without a "capacity exists as of" timestamp a one-off
+         * outage brands a lead permanently. Not tenant-scoped on purpose — the
+         * question is whether the providers have capacity, which a cron-path
+         * success evidences just as well as the user's own.
+         */
+        lastProviderSuccessAt: await db.getLastLlmSuccessAt(),
         defaults: {
           baseUrl: DEFAULT_AI_BASE_URL,
           model: DEFAULT_AI_MODEL,

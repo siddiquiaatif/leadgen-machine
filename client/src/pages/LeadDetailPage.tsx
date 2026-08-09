@@ -28,7 +28,12 @@ import {
 import { ArrowLeft, Calendar, Copy, Mail, MessageSquare, RotateCcw, Search, Send, ShieldCheck, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { PIPELINE_STAGES, MEETING_STATUS_LABELS, type StageKey, type MeetingStatusKey } from "../../../shared/leadgen";
 import type { OutreachMessage } from "../../../drizzle/schema";
-import { QuotaKeyPrompt, isQuotaFailure } from "@/components/leadline/QuotaKeyPrompt";
+import {
+  QuotaKeyPrompt,
+  StaleQuotaNotice,
+  shouldPromptForKey,
+  shouldShowStaleQuotaNotice,
+} from "@/components/leadline/QuotaKeyPrompt";
 import { parseVerifiedExtractError } from "@shared/extractError";
 
 type EnrichedContact = {
@@ -535,6 +540,16 @@ export default function LeadDetailPage() {
   // the prompt, it never blocks the page.
   const { data: myUsage } = trpc.leadgen.settings.getMyUsage.useQuery(undefined, { staleTime: 60_000 });
 
+  /*
+   * Provider/key state for the inline quota prompt. Read here rather than
+   * derived from the failure text alone because the stored text cannot tell us
+   * whether capacity exists NOW — only this can. Same cheap, non-blocking
+   * treatment as the usage meter above.
+   */
+  const { data: aiConfig } = trpc.leadgen.settings.getAiConfig.useQuery(undefined, {
+    staleTime: 60_000,
+  });
+
   // While something is running, ask the server whether the run is actually alive.
   // A status of "extracting" only proves the run STARTED; if the process that was
   // doing the work died, nothing will ever change that status, and the spinner
@@ -711,7 +726,33 @@ export default function LeadDetailPage() {
   // today: if so a research failure is very likely the same cause, and the key
   // prompt is the useful remedy. On a day with no refusals the prompt stays
   // hidden so an ordinary failure is not misattributed to billing.
-  const quotaPressure = (myUsage?.todayTotals.quotaRefusals ?? 0) > 0;
+  //
+  // Refusals alone are not enough, though. A day can contain both refusals and
+  // successes — that is precisely what a ladder descending to a working rung
+  // looks like — so counting only refusals labels a healthy day exhausted. The
+  // prompt therefore also requires that the day produced NO successes.
+  const refusalsToday = myUsage?.todayTotals.quotaRefusals ?? 0;
+  const successesToday = myUsage?.todayTotals.successes ?? 0;
+  const quotaPressure = refusalsToday > 0 && successesToday === 0;
+
+  /*
+   * Provider availability, which is a separate fact from the stored failure text.
+   * `*KeyConfigured` is true when a key will serve this tenant — including the
+   * platform key — so it answers "is there capacity?", while `ownKeyConfigured`
+   * answers "did I paste a key?". The prompt needs both, plus the last success
+   * timestamp, to tell a live exhaustion from a historical one.
+   */
+  const providerServing =
+    (aiConfig?.geminiKeyConfigured ?? false) ||
+    (aiConfig?.groqKeyConfigured ?? false) ||
+    (aiConfig?.openRouterKeyConfigured ?? false);
+  const extractFailurePromptArgs = {
+    leadFailureText: extractError,
+    ownKeyConfigured: aiConfig?.ownKeyConfigured ?? false,
+    providerServing,
+    failedAt: lead.verifiedExtractAt ?? null,
+    lastProviderSuccessAt: aiConfig?.lastProviderSuccessAt ?? null,
+  };
 
   return (
     <div className="container py-6 max-w-[1600px]">
@@ -925,7 +966,8 @@ export default function LeadDetailPage() {
                           : "Verified extraction failed — web search may be temporarily unavailable. Try again in a few minutes."}
                       </p>
                     </div>
-                    {isQuotaFailure(extractError) && <QuotaKeyPrompt />}
+                    {shouldPromptForKey(extractFailurePromptArgs) && <QuotaKeyPrompt />}
+                    {shouldShowStaleQuotaNotice(extractFailurePromptArgs) && <StaleQuotaNotice />}
                   </div>
                 )}
                 {!extracting && verified && (
