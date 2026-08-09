@@ -12,6 +12,9 @@ import { fetchToflerByCin, isValidCin, type ToflerOfficer } from "./toflerAdapte
 import { EXTRACTION_TIMEOUT_MS } from "./selfHostedAi";
 import { resolveViaGleif } from "./registry/gleif";
 import { displayLegalForm } from "./registry/elfCodes";
+import { candidateNamesFromDomain, domainAgreesWithName } from "./registry/nameFromDomain";
+import { getCachedIdentity, putCachedIdentity } from "./registry/identityCache";
+import { findCorporateHostMove } from "./corporateHostRedirect";
 
 /**
  * Free-text location to ISO 3166-1 alpha-2, for registry filters.
@@ -88,22 +91,107 @@ export function isoCountryHint(location?: string): string | undefined {
  * picking the best candidate — guessing between two legal entities is exactly the
  * error this block exists to prevent.
  */
-export async function resolveRegistryIdentity(
+/**
+ * What a registry lookup actually concluded.
+ *
+ * Exists because `RegistryIdentity | undefined` cannot express the difference between
+ * "no register holds this company" and "we could not reach the register in time" — and
+ * those demand opposite responses. The first is a finding worth displaying; the second
+ * must set `degraded` so the UI stops presenting an incomplete extract as complete.
+ */
+export type RegistryOutcome =
+  | { status: "resolved"; identity: RegistryIdentity; fromCache?: boolean }
+  /** The register answered and held nothing matching. A genuine fact about the company. */
+  | { status: "no_record" }
+  /** Several entities matched and none was clearly right. We refuse to guess between legal entities. */
+  | { status: "ambiguous" }
+  /** The register could not be reached or timed out. A fact about the network, NOT the company. */
+  | { status: "unavailable"; reason: string };
+
+export async function resolveRegistryIdentityOutcome(
   companyName: string,
   countryHint?: string,
   harvestedCin?: string,
-): Promise<RegistryIdentity | undefined> {
+  /**
+   * Registrable domain the company's own corporate paths permanently redirect to, when
+   * that differs from the stored website. Supplied by `findCorporateHostMove`, so it is
+   * the company's self-declared current home rather than anything inferred.
+   *
+   * Used ONLY after a name search fails to resolve, as a second entry point for a
+   * renamed entity. Optional, so every existing call site keeps its current behaviour.
+   */
+  corporateDomain?: string,
+): Promise<RegistryOutcome> {
   const name = (companyName || "").trim();
-  if (!name && !harvestedCin) return undefined;
+  if (!name && !harvestedCin) return { status: "no_record" };
+  const hintForCache = isoCountryHint(countryHint);
+
+  /**
+   * Cache first. A resolved identity is stable for months, and re-deriving it inside a
+   * live extraction is what made the registry leg intermittent: the chain competed for
+   * wall-clock with page grounding and lost. A hit removes every third-party call below.
+   */
+  const cached = await getCachedIdentity(name, hintForCache);
+  if (cached) return { status: "resolved", identity: cached, fromCache: true };
+
   try {
     // Trim before testing: a whitespace-only `location` is truthy, and passing it
     // through would send a blank country filter to the register.
     // Normalised to ISO because GLEIF's filter matches codes only and answers an
     // unmatched name with an empty 200 rather than an error.
     const hint = isoCountryHint(countryHint);
-    const res = name
+    let res = name
       ? await resolveViaGleif(name, hint ? { country: hint } : {})
       : undefined;
+
+    /**
+     * Renaming recovery. A name search can fail in two ways that look different but mean
+     * the same thing here: `no_lei` (nothing holds this name) and `ambiguous` (several
+     * entities hold something like it, none clearly right). Measured on this lead, the
+     * stored name "Zomato Limited" returns `ambiguous` with four SUBSIDIARIES —
+     * Entertainment, Payments, Hyperpure, Foods — and no parent, because the parent is
+     * now filed as Eternal Limited.
+     *
+     * The company's own 301 states where its corporate identity lives, so the domain is
+     * evidence we already hold. Candidates derived from it are searched as ordinary name
+     * queries, which means GLEIF still adjudicates and `ambiguous` still refuses to
+     * guess. Nothing here picks a candidate out of the earlier ambiguous set: attaching a
+     * subsidiary's CIN to the parent would fabricate an identity, which is exactly the
+     * failure `ambiguous` exists to prevent.
+     */
+    if (
+      corporateDomain &&
+      res?.outcome !== "resolved" &&
+      !domainAgreesWithName(corporateDomain, name)
+    ) {
+      /**
+       * Candidates are raced CONCURRENTLY, not tried in sequence.
+       *
+       * Measured: each GLEIF search takes 5-8s, and the generator proposes up to three
+       * spellings ("Eternal", "Eternal Limited", "Eternal Ltd"). Sequentially that is up
+       * to 24s added to a chain already carrying a 8-14s host probe — which is how the
+       * whole resolution came to exceed its budget under live load and return nothing.
+       * Concurrently it costs the slowest single search.
+       *
+       * Ordering is still respected on the result: `candidateNamesFromDomain` returns
+       * most-likely-first, so the earliest resolving candidate wins regardless of which
+       * request happened to return first. Racing must not change WHICH answer is chosen,
+       * only how long it takes to get it.
+       */
+      const candidates = candidateNamesFromDomain(corporateDomain);
+      const settled = await Promise.all(
+        candidates.map(async candidate => {
+          try {
+            return await resolveViaGleif(candidate, hint ? { country: hint } : {});
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+      const winner = settled.find(alt => alt?.outcome === "resolved" && alt.record);
+      if (winner) res = winner;
+    }
+
     /**
      * GLEIF is name-keyed, so it misses whenever the register holds a different legal
      * name than the one we searched — measured on Zomato Limited, which was renamed to
@@ -115,9 +203,22 @@ export async function resolveRegistryIdentity(
      * address, which is most of what the identity block exists to supply.
      */
     if (res?.outcome !== "resolved" || !res.record) {
-      return harvestedCin && isValidCin(harvestedCin)
-        ? await identityFromCin(harvestedCin)
-        : undefined;
+      if (harvestedCin && isValidCin(harvestedCin)) {
+        const fromCin = await identityFromCin(harvestedCin);
+        if (fromCin) {
+          await putCachedIdentity(name, fromCin);
+          return { status: "resolved", identity: fromCin };
+        }
+        return { status: "no_record" };
+      }
+      /**
+       * `ambiguous` is reported distinctly from `no_record`. They look the same to a
+       * caller that only wants an identity, but they mean opposite things about the
+       * register: `ambiguous` means the entity is almost certainly there and we refused
+       * to guess which row it is, while `no_record` means nothing matched. Collapsing
+       * them would make a deliberate refusal indistinguishable from an absence.
+       */
+      return { status: res?.outcome === "ambiguous" ? "ambiguous" : "no_record" };
     }
     const r = res.record;
     const identity: RegistryIdentity = {
@@ -149,27 +250,92 @@ export async function resolveRegistryIdentity(
      * the GLEIF identity intact instead of losing it.
      */
     if (identity.registeredAs && isValidCin(identity.registeredAs)) {
-      try {
-        const filed = await fetchToflerByCin(identity.registeredAs);
-        if (filed.status === "ok" && filed.record.officers.length > 0) {
-          identity.filedOfficers = filed.record.officers.map((o: ToflerOfficer) => ({
-            name: o.name,
-            designation: o.designation,
-            din: o.din,
-            tenure: o.tenure,
-          }));
-          identity.filedOfficersSource = filed.record.sourceUrl;
-          identity.filedOfficersRetrievedAt = filed.record.retrievedAt;
+      /**
+       * Retried, because this hop failing silently is what produced the reported bug.
+       *
+       * Measured (09 Aug 2026): Infosys and Reliance resolved to valid CINs but reached the
+       * merge with zero officers, while a direct probe of the SAME CINs returned 9 and 14
+       * officers in under 1.2s. The single attempt was losing to transient contention from
+       * the ~140s of concurrent page grounding, and the bare catch made that loss invisible.
+       *
+       * Two attempts with a short pause, because the observed failure is transient
+       * contention rather than a rejection — a source that genuinely has no record answers
+       * the same way twice, so a second try costs ~1s and only ever helps.
+       */
+      let officerHopFailed = false;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const filed = await fetchToflerByCin(identity.registeredAs);
+          if (filed.status === "ok" && filed.record.officers.length > 0) {
+            identity.filedOfficers = filed.record.officers.map((o: ToflerOfficer) => ({
+              name: o.name,
+              designation: o.designation,
+              din: o.din,
+              tenure: o.tenure,
+            }));
+            identity.filedOfficersSource = filed.record.sourceUrl;
+            identity.filedOfficersRetrievedAt = filed.record.retrievedAt;
+            officerHopFailed = false;
+            break;
+          }
+          // Answered, but with no officers. For a CIN-bearing entity that is not a
+          // credible finding (every registered company files at least one director),
+          // so treat it as a failed hop worth one retry.
+          officerHopFailed = true;
+        } catch {
+          officerHopFailed = true;
         }
-      } catch {
-        // Filing source unavailable: keep the GLEIF identity, drop the officers.
+        if (attempt === 1 && officerHopFailed) await new Promise(r => setTimeout(r, 800));
       }
+      /**
+       * Recorded on the identity so the caller can tell "board not retrieved" from
+       * "board retrieved and empty". Without this the cache guard and the UI would both
+       * have to re-derive the same inference from an absence.
+       */
+      if (officerHopFailed) identity.filedOfficersUnavailable = true;
     }
 
-    return identity;
-  } catch {
-    return undefined;
+    // Cached under the name we SEARCHED, so a renamed entity skips the recovery chain on
+    // its next extraction rather than re-deriving the same rename.
+    await putCachedIdentity(name, identity);
+    return { status: "resolved", identity };
+  } catch (err) {
+    /**
+     * The fault this whole restructure exists to fix.
+     *
+     * Previously this catch returned `undefined`, which the caller could only read as
+     * "this company has no registry record". A timeout and a genuine absence produced
+     * byte-identical results, so an extraction that dropped 9 filed directors reported
+     * clean success. A transport failure is a fact about the NETWORK, not the company,
+     * and it must be able to say so.
+     */
+    return {
+      status: "unavailable",
+      reason: err instanceof Error ? err.message : "registry lookup failed",
+    };
   }
+}
+
+/**
+ * Identity-or-undefined wrapper, for the call sites that genuinely only want the record.
+ *
+ * Kept so `unavailable` cannot be silently ignored by NEW code: a caller that wants to
+ * distinguish a timeout from an absence must reach for the outcome function and is
+ * therefore forced to handle it, rather than receiving `undefined` and assuming.
+ */
+export async function resolveRegistryIdentity(
+  companyName: string,
+  countryHint?: string,
+  harvestedCin?: string,
+  corporateDomain?: string,
+): Promise<RegistryIdentity | undefined> {
+  const outcome = await resolveRegistryIdentityOutcome(
+    companyName,
+    countryHint,
+    harvestedCin,
+    corporateDomain,
+  );
+  return outcome.status === "resolved" ? outcome.identity : undefined;
 }
 
 /**
@@ -434,6 +600,12 @@ export interface RegistryIdentity {
   filedOfficersSource?: string;
   /** When `filedOfficers` was retrieved, so staleness is visible rather than assumed. */
   filedOfficersRetrievedAt?: string;
+  /**
+   * True when the officer hop was attempted and did not yield a board, so the absence of
+   * `filedOfficers` is a retrieval failure rather than a fact about the company. Keeps the
+   * cache guard and the UI from having to infer intent from an empty array.
+   */
+  filedOfficersUnavailable?: boolean;
 }
 
 interface RawExtract {
@@ -584,6 +756,29 @@ export function dedupePeople(people: VerifiedPerson[]): VerifiedPerson[] {
       .join(" / ").slice(0, 200);
     existing.since = existing.since || p.since;
     existing.linkedinUrl = existing.linkedinUrl || p.linkedinUrl;
+    /**
+     * A DIN is issued to a PERSON, not to a capacity, so whichever of the merged rows
+     * carries one, the surviving row must keep it. Measured on Eternal Limited: MCA
+     * files Deepinder Goyal twice, as Managing Director (DIN 02613583) and as CEO
+     * (no DIN, since the CEO capacity is not a directorship). The CEO row merged last
+     * and silently dropped the DIN, so the person rendered without the single
+     * strongest identifier the register provides — while less senior directors kept
+     * theirs, which reads as though his was never filed.
+     */
+    existing.din = existing.din || p.din;
+    /**
+     * Evidence must ratchet toward the strongest claim, never away from it. Both rows
+     * here are registry-filed, but a page-harvested or model row merging into a filed
+     * one previously overwrote the tier in arrival order, downgrading a statutory
+     * record to a guess purely because of loop position.
+     */
+    const tierRank = (e: VerifiedPerson["evidence"]): number =>
+      e === "registry_filing" ? 0 : e === "first_party_page" ? 1 : e === "page_text" ? 2 : 3;
+    if (tierRank(p.evidence) < tierRank(existing.evidence)) {
+      existing.evidence = p.evidence;
+      existing.evidenceUrl = p.evidenceUrl ?? existing.evidenceUrl;
+      existing.retrievedAt = p.retrievedAt ?? existing.retrievedAt;
+    }
     const seenE = new Set(existing.emails.map(e => e.value));
     for (const e of p.emails) if (!seenE.has(e.value)) { existing.emails.push(e); seenE.add(e.value); }
     const seenP = new Set(existing.phones.map(x => x.normalized || x.value));
@@ -819,11 +1014,42 @@ export async function extractVerifiedInfo(lead: Lead, enrichment: EnrichedContac
   // Registry identity, started NOW rather than awaited later: it is an independent
   // network call against GLEIF, so overlapping it with page grounding costs no extra
   // wall-clock time. Deliberately not awaited here — see the settle below.
-  const registryPromise = resolveRegistryIdentity(
-    lead.companyName,
-    // A country hint reduces same-name collisions across jurisdictions. `location`
-    // is free text, so the adapter treats it as a hint, not a filter.
-    (lead.location || "").trim() || undefined,
+  //
+  // The corporate-host probe runs FIRST and is awaited, because its result is an input
+  // to registry resolution rather than a parallel enhancement: a renamed parent can only
+  // be found under the name its current domain implies. It costs a few concurrent
+  // requests against the company's own site, never throws, and returns null for the
+  // common case of a company that has not moved — measured: zomato.com -> eternal.com,
+  // nykaa.com -> null.
+  /**
+   * The host probe is NOT awaited here any more.
+   *
+   * Measured at 8-14s, it was blocking the start of both the registry chain AND page
+   * grounding, so its cost was paid in full before any other work began. It is only
+   * needed to propose candidate names, and only when the plain name search fails — which
+   * is the uncommon case. Awaiting it up front bought nothing and spent the part of the
+   * latency budget that the registry chain later ran out of.
+   *
+   * Now it runs concurrently and is awaited INSIDE the resolution, at the exact point
+   * its answer is first required.
+   */
+  const corporateMovePromise = lead.website
+    ? findCorporateHostMove(lead.website).catch(() => null)
+    : Promise.resolve(null);
+  const registryOutcomePromise = (async (): Promise<RegistryOutcome> => {
+    const hintedName = lead.companyName;
+    const hint = (lead.location || "").trim() || undefined;
+    // Try the stored name with no host probe at all. For a company that has not been
+    // renamed — the overwhelming majority — this resolves and the probe is never awaited.
+    const first = await resolveRegistryIdentityOutcome(hintedName, hint, undefined, undefined);
+    if (first.status === "resolved") return first;
+    // Only a name miss justifies waiting for the probe.
+    const move = await corporateMovePromise;
+    if (!move?.domain) return first;
+    return resolveRegistryIdentityOutcome(hintedName, hint, undefined, move.domain);
+  })();
+  const registryPromise = registryOutcomePromise.then(o =>
+    o.status === "resolved" ? o.identity : undefined,
   );
   // Page bodies, not just snippets. Snippet-only grounding was the actual cause of
   // the thin output the user compared against the reference run: on the reference
@@ -991,7 +1217,23 @@ ${evidence}`;
    * always already resolved and awaiting it costs no measurable wall-clock time —
    * but its result is what decides whether the profile call is needed at all.
    */
-  const registryEarly = await registryPromise;
+  const registryOutcome = await registryOutcomePromise;
+  const registryEarly = registryOutcome.status === "resolved" ? registryOutcome.identity : undefined;
+  /**
+   * A register we could not REACH is recorded as degradation; a register that answered
+   * and held nothing is not.
+   *
+   * This is the distinction whose absence caused the reported bug. On 09 Aug the Zomato
+   * lead resolved to 9 filed directors on one run and zero on the next, and both runs
+   * reported clean success — because a timed-out lookup and a genuine absence were the
+   * same `undefined`. Without this the UI can only say "no named person found", which
+   * reads as a finding about the company when it is actually a fact about our network.
+   */
+  if (registryOutcome.status === "unavailable") {
+    const msg = `registry lookup unavailable (${registryOutcome.reason})`;
+    console.log(`[verifiedExtraction] ${lead.companyName}: ${msg}`);
+    degraded = degraded ? `${degraded}; ${msg}` : msg;
+  }
   /**
    * Identifier-only harvest over the already-fetched pages. No network: the same
    * regex pass the full harvest runs later, used here only to answer "do we
@@ -1263,8 +1505,27 @@ ${evidence}`;
       existing.evidence = "registry_filing";
       existing.evidenceUrl = registryBase?.filedOfficersSource;
       existing.retrievedAt = Number.isFinite(filedAt) ? filedAt : retrievedAt;
-      existing.title = off.designation.slice(0, 200);
-      existing.din = off.din;
+      /**
+       * The register files one PERSON in several CAPACITIES. Eternal Limited files
+       * Deepinder Goyal twice: "Managing Director" with DIN 02613583, and "CEO" with
+       * no DIN, because a CEO-ship is not a directorship and so is issued none.
+       *
+       * Both rows are equally filed, so neither may clobber the other:
+       * - Titles ACCUMULATE. Overwriting left whichever capacity happened to be last
+       *   in the register's table, hiding the board seat behind the executive role.
+       * - The DIN is retained once seen. Overwriting with `off.din` set the identifier
+       *   back to undefined on the second pass, so the company's most senior officer
+       *   rendered with no DIN while junior directors kept theirs — which reads as
+       *   though his was never filed.
+       */
+      const filedTitle = off.designation.slice(0, 200);
+      existing.title = [existing.title, filedTitle]
+        .map(t => (t || "").trim())
+        .filter(Boolean)
+        .filter((t, i, arr) => arr.findIndex(x => x.toLowerCase() === t.toLowerCase()) === i)
+        .join(" / ")
+        .slice(0, 200);
+      existing.din = existing.din || off.din;
       // Prefer the registered legal name over the informal one now that the two are
       // recognised as one person — the DIN is issued against this spelling.
       existing.name = off.name.trim();
