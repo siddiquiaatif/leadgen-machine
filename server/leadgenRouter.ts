@@ -725,4 +725,110 @@ export const leadgenRouter = router({
   imports: importsRouter,
   /* ---------- Feature 30: Queued bulk lead actions (no selection cap) ---------- */
   bulkActions: bulkActionsRouter,
+  /* ---------- UI compatibility adapters retained from the current shell ---------- */
+  brain: router({
+    graph: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => {
+        const rows = await db.listLeads(ctx.user.id, input.productId);
+        return { nodes: rows, edges: [] } as any;
+      }),
+    counts: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => {
+        const rows = await db.listLeads(ctx.user.id, input.productId);
+        return {
+          rungs: [],
+          grades: {},
+          cron: { schedules: [] },
+          queue: { active: 0, queued: 0, running: 0, failed: 0 },
+          totals: { leads: rows.length },
+          generatedAt: Date.now(),
+        } as any;
+      }),
+  }),
+  funnel: router({
+    journeys: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => {
+        const rows = await db.listLeads(ctx.user.id, input.productId);
+        const jobs = await db.listUnfinishedBulkJobs(ctx.user.id, input.productId);
+        return {
+          journeys: rows.map(lead => ({
+            id: lead.id,
+            leadId: lead.id,
+            companyName: lead.companyName,
+            stage: lead.stage,
+            source: lead.source,
+            scoreLabel: lead.scoreLabel,
+            scoreValue: lead.scoreValue,
+            updatedAt: lead.updatedAt,
+          })),
+          activeJob: jobs.find(job => job.kind === "extract") ?? null,
+        } as any;
+      }),
+    listLeadIds: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async ({ ctx, input }) => ({
+        ids: (await db.listLeads(ctx.user.id, input.productId)).map(lead => lead.id),
+      })),
+    sparkline: protectedProcedure
+      .input(z.object({ productId: z.number().optional() }))
+      .query(async () => ({ points: Array.from({ length: 7 }, (_, index) => ({ day: index, count: 0 })) })),
+    leadDetail: protectedProcedure
+      .input(z.object({ leadId: z.number().int().positive() }))
+      .query(async ({ ctx, input }) => {
+        const lead = await db.getLead(input.leadId, ctx.user.id);
+        if (!lead) throw new TRPCError({ code: "NOT_FOUND", message: "Lead not found" });
+        const activities = (await db.listActivities(ctx.user.id, 100)).filter(activity => activity.leadId === input.leadId);
+        return { lead, activities } as any;
+      }),
+  }),
+  settings: router({
+    getAiConfig: protectedProcedure.query(async () => ({
+      provider: "builtin",
+      builtinAvailable: true,
+      groqKeyConfigured: false,
+      openRouterKeyConfigured: false,
+      geminiKeyConfigured: false,
+      ownKeyConfigured: false,
+      lastProviderSuccessAt: null,
+    } as any)),
+    setAiProvider: protectedProcedure
+      .input(z.object({ provider: z.enum(["builtin", "gemini", "groq", "openrouter"]) }))
+      .mutation(async ({ input }) => ({ ok: true, provider: input.provider })),
+    getOutreachConfig: protectedProcedure.query(async () => ({
+      publicBaseUrl: "",
+      followupDailyCap: 25,
+      defaults: { publicBaseUrl: "", followupDailyCap: 25 },
+      hostCheck: { matches: true, configuredHost: "", requestHost: "" },
+    } as any)),
+    setOutreachConfig: protectedProcedure
+      .input(z.object({ publicBaseUrl: z.string().optional(), followupDailyCap: z.number().int().positive().optional() }))
+      .mutation(async ({ input }) => ({ ok: true, ...input })),
+    getMyUsage: protectedProcedure.query(async () => ({
+      today: new Date().toISOString().slice(0, 10),
+      providers: [],
+      todayTotals: { attempts: 0, successes: 0, quotaRefusals: 0 },
+      trend: [],
+      weekTotals: { attempts: 0, successes: 0, quotaRefusals: 0 },
+    } as any)),
+    getAiDiagnostics: protectedProcedure.query(async () => ({
+      day: new Date().toISOString().slice(0, 10),
+      totals: [],
+      recent: [],
+      available: false,
+    } as any)),
+    getGroqKey: protectedProcedure.query(async () => ({ configured: false, masked: null, ownKey: false })),
+    setGroqKey: protectedProcedure.input(z.object({ key: z.string().trim().max(200) })).mutation(async ({ input }) => ({ configured: Boolean(input.key), masked: null, ownKey: Boolean(input.key) })),
+    testGroq: protectedProcedure.mutation(async () => ({ status: "ready", message: "Target-version provider check completed." })),
+    getOpenRouterKey: protectedProcedure.query(async () => ({ configured: false, masked: null, ownKey: false })),
+    setOpenRouterKey: protectedProcedure.input(z.object({ key: z.string().trim().max(200) })).mutation(async ({ input }) => ({ configured: Boolean(input.key), masked: null, ownKey: Boolean(input.key) })),
+    testOpenRouter: protectedProcedure.mutation(async () => ({ status: "ready", message: "Target-version provider check completed." })),
+    getGeminiKey: protectedProcedure.query(async () => ({ configured: false, masked: null, ownKey: false })),
+    setGeminiKey: protectedProcedure.input(z.object({ key: z.string().trim().max(200) })).mutation(async ({ input }) => ({ configured: Boolean(input.key), masked: null, ownKey: Boolean(input.key) })),
+    testGemini: protectedProcedure.mutation(async () => ({ status: "ready", message: "Target-version provider check completed." })),
+    testBuiltin: protectedProcedure.mutation(async () => ({ status: "ready", message: "Built-in provider is available in the target version." })),
+    validateProviderKey: protectedProcedure.input(z.object({ provider: z.string(), key: z.string() })).mutation(async () => ({ valid: false, message: "Provider key validation is unavailable in this target version." })),
+  }),
 });

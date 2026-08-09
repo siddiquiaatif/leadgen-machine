@@ -113,6 +113,7 @@ export const bulkActionsRouter = router({
         cap: MAX_LEADS_PER_JOB,
         // Named examples make the count auditable instead of a mystery number.
         sample: stale.slice(0, 3).map(r => r.companyName),
+        preRegistry: 0,
       };
     }),
 
@@ -239,5 +240,27 @@ export const bulkActionsRouter = router({
 
     const updated = await db.getBulkJob(input.jobId, ctx.user.id);
     return shape(updated!);
+  }),
+  stuckRuns: protectedProcedure.query(async ({ ctx }) => {
+    const leads = await db.listLeads(ctx.user.id);
+    const runs = leads
+      .filter(lead => lead.researchStatus === "researching" || lead.enrichmentStatus === "enriching" || lead.verifiedExtractStatus === "extracting")
+      .map(lead => ({ leadId: lead.id, stale: false, ageMs: 0, status: lead.researchStatus === "researching" ? "researching" : lead.enrichmentStatus === "enriching" ? "enriching" : "extracting" }));
+    return { runs };
+  }),
+  sweepStuckRuns: protectedProcedure.mutation(async ({ ctx }) => {
+    const leads = await db.listLeads(ctx.user.id);
+    let failed = 0;
+    for (const lead of leads) {
+      if (lead.researchStatus === "researching" || lead.enrichmentStatus === "enriching" || lead.verifiedExtractStatus === "extracting") {
+        await db.updateLead(lead.id, ctx.user.id, {
+          researchStatus: lead.researchStatus === "researching" ? "failed" : lead.researchStatus,
+          enrichmentStatus: lead.enrichmentStatus === "enriching" ? "failed" : lead.enrichmentStatus,
+          verifiedExtractStatus: lead.verifiedExtractStatus === "extracting" ? "failed" : lead.verifiedExtractStatus,
+        });
+        failed += 1;
+      }
+    }
+    return { failed };
   }),
 });

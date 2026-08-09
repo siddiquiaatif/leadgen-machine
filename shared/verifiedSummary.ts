@@ -488,3 +488,17 @@ export function needsProfileRefresh(lead: StaleExtractInput): boolean {
   const blank = (v: string | null | undefined) => !v || !v.trim();
   return blank(lead.industry) || blank(lead.location) || blank(lead.companySize);
 }
+
+/** Compatibility helper for the retained UI. */
+export function needsRegistryRefresh(lead: VerifiedSummaryInput): boolean {
+  const raw = lead.verifiedExtract;
+  if (!raw || !raw.trim()) return false;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && "registry" in (parsed as Record<string, unknown>)) return false;
+  } catch {
+    return false;
+  }
+  const { totals } = verifiedSummary(lead);
+  return totals.phones === 0 || totals.emails === 0 || totals.people === 0;
+}

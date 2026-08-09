@@ -12,13 +12,39 @@ import LeadsPage from "./pages/LeadsPage";
 import LeadDetailPage from "./pages/LeadDetailPage";
 import PipelinePage from "./pages/PipelinePage";
 import AnalyticsPage from "./pages/AnalyticsPage";
+import BrainPage from "./pages/BrainPage";
 import ActivityPage from "./pages/ActivityPage";
+import FunnelPage from "./pages/FunnelPage";
 import InboxPage from "./pages/InboxPage";
 import TemplatesPage from "./pages/TemplatesPage";
 import ImportHistoryPage from "./pages/ImportHistoryPage";
 import CompanyLookupPage from "./pages/CompanyLookupPage";
+import SettingsPage from "./pages/SettingsPage";
+import SignInPage from "./pages/auth/SignInPage";
+import RegisterPage from "./pages/auth/RegisterPage";
+import ForgotPasswordPage from "./pages/auth/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/auth/ResetPasswordPage";
 
 function Router() {
+  return (
+    <Switch>
+      {/*
+        Auth screens sit OUTSIDE DashboardLayout. A signed-out visitor has no
+        sidebar to render, and nesting these inside would hit the layout's own
+        signed-out gate and bounce the visitor straight back out.
+      */}
+      <Route path={"/signin"} component={SignInPage} />
+      <Route path={"/register"} component={RegisterPage} />
+      <Route path={"/forgot-password"} component={ForgotPasswordPage} />
+      <Route path={"/reset-password"} component={ResetPasswordPage} />
+      <Route>
+        <AppRoutes />
+      </Route>
+    </Switch>
+  );
+}
+
+function AppRoutes() {
   return (
     <DashboardLayout>
       <ProductProvider>
@@ -31,10 +57,13 @@ function Router() {
           <Route path={"/registry"} component={CompanyLookupPage} />
           <Route path={"/imports"} component={ImportHistoryPage} />
           <Route path={"/pipeline"} component={PipelinePage} />
+          <Route path={"/funnel"} component={FunnelPage} />
           <Route path={"/inbox"} component={InboxPage} />
           <Route path={"/templates"} component={TemplatesPage} />
           <Route path={"/analytics"} component={AnalyticsPage} />
+          <Route path={"/brain"} component={BrainPage} />
           <Route path={"/activity"} component={ActivityPage} />
+          <Route path={"/settings"} component={SettingsPage} />
           <Route path={"/404"} component={NotFound} />
           <Route component={NotFound} />
         </Switch>
@@ -43,17 +72,17 @@ function Router() {
   );
 }
 
-// NOTE: About Theme
-// - First choose a default theme according to your design style (dark or light bg), than change color palette in index.css
-//   to keep consistent foreground/background color across components
-// - If you want to make theme switchable, pass `switchable` ThemeProvider and use `useTheme` hook
-
 function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider
-        defaultTheme="light"
-        // switchable
+        // Operator-Grade Terminal Brutalism. "mono" is the monolith theme
+        // (near-black, white accent); "light" is the warm-paper counterpart
+        // that proves no component names a colour directly. Both live in
+        // client/src/index.css and are pre-applied by the script in
+        // client/index.html before first paint.
+        defaultTheme="mono"
+        switchable
       >
         <TooltipProvider>
           <Toaster />
