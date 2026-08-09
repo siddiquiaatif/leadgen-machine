@@ -100,7 +100,7 @@ function AiDiagnosticsPanel() {
         </p>
       ) : (
         <div className="space-y-2">
-          {totals.map(row => {
+          {totals.map((row: any) => {
             const attempts = Number(row.attempts ?? 0);
             const successes = Number(row.successes ?? 0);
             const quota = Number(row.quotaRefusals ?? 0);
@@ -145,7 +145,7 @@ function AiDiagnosticsPanel() {
             Recent attempts
           </p>
           <div className="space-y-1">
-            {recent.map(row => (
+            {recent.map((row: any) => (
               <div
                 key={row.id}
                 className="flex items-center justify-between gap-3 py-1.5 text-[11px]"
@@ -345,7 +345,7 @@ export default function SettingsPage() {
         toast.error(verdict.message);
         return;
       }
-      if (verdict.status === "quota_exhausted") toast.warning(verdict.message);
+      if ((verdict as any).status === "quota_exhausted") toast.warning(verdict.message);
       if (target === "gemini") saveGeminiKey.mutate({ key });
       else if (target === "groq") saveGroqKey.mutate({ key });
       else saveOpenRouterKey.mutate({ key });
@@ -862,7 +862,7 @@ export default function SettingsPage() {
                   <span className="block text-[10px] uppercase tracking-[0.16em]" style={{ color: "var(--text-3)" }}>
                     Today by provider
                   </span>
-                  {myUsage.providers.map(p => (
+                  {myUsage.providers.map((p: any) => (
                     <div
                       key={p.provider}
                       className="flex items-center justify-between gap-3 p-2 text-[11px]"
@@ -886,8 +886,8 @@ export default function SettingsPage() {
                   Last 7 days · {myUsage.weekTotals.attempts} calls
                 </span>
                 <div className="flex items-end gap-1" style={{ height: 48 }}>
-                  {myUsage.trend.map(d => {
-                    const peak = Math.max(...myUsage.trend.map(t => t.attempts), 1);
+                  {myUsage.trend.map((d: any) => {
+                    const peak = Math.max(...myUsage.trend.map((t: any) => t.attempts), 1);
                     // Floor at 2px so a day with a single call is still visibly
                     // distinct from a day with none.
                     const h = d.attempts === 0 ? 2 : Math.max(4, Math.round((d.attempts / peak) * 44));

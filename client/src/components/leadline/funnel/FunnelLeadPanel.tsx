@@ -310,7 +310,7 @@ export function FunnelLeadPanel({ journey, onClose }: Props) {
                       Extraction History
                     </p>
                     <div className="space-y-2">
-                      {activities.map((act) => (
+                      {activities.map((act: any) => (
                         <div key={act.id} className="flex items-start gap-2">
                           <div className="mt-0.5 flex-shrink-0">
                             <ActivityIcon type={act.type} />

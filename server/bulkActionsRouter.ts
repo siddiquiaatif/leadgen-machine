@@ -11,8 +11,7 @@ import {
   parseLeadIds,
   type BulkKind,
 } from "./bulkQueue";
-import { needsProfileRefresh, needsRegistryRefresh } from "@shared/verifiedSummary";
-import { STALE_AFTER_MS, SWEEPABLE_JOBS, isStale, sweepStaleJobs } from "./staleJobs";
+import { needsProfileRefresh } from "@shared/verifiedSummary";
 
 const kindEnum = z.enum(["research", "enrich", "extract", "sequence"]);
 
@@ -97,49 +96,6 @@ export const bulkActionsRouter = router({
   }),
 
   /**
-   * Leads of this user currently sitting in a running AI status, split by whether
-   * they are still plausibly alive or already past the give-up threshold.
-   *
-   * The lead detail page polls this so a spinner can name its own situation. A
-   * status alone cannot distinguish "working" from "the process that was doing
-   * this died", which is precisely the confusion that made a user stare at
-   * "Extracting…" for fifteen minutes.
-   */
-  stuckRuns: protectedProcedure.query(async ({ ctx }) => {
-    const now = Date.now();
-    const running: Array<{ leadId: number; companyName: string; kind: string; label: string; ageMs: number | null; stale: boolean }> = [];
-    for (const job of SWEEPABLE_JOBS) {
-      const rows = await db.listRunningLeadJobs(job.runningValue, job.statusColumn, job.startedColumn);
-      for (const r of rows) {
-        if (r.userId !== ctx.user.id) continue;
-        running.push({
-          leadId: r.leadId,
-          companyName: r.companyName,
-          kind: job.kind,
-          label: job.label,
-          ageMs: r.ageMs,
-          stale: isStale(r.startedAt, null, now),
-        });
-      }
-    }
-    return {
-      runs: running,
-      staleCount: running.filter(r => r.stale).length,
-      thresholdMs: STALE_AFTER_MS,
-    };
-  }),
-
-  /**
-   * Fail stranded runs now instead of waiting for the next cron tick.
-   *
-   * The cron already does this unattended, but a user looking at a stuck spinner
-   * should not have to wait up to fifteen minutes to be allowed to retry. The
-   * threshold is identical to the cron's, so this button cannot kill a live run
-   * that the cron would have spared.
-   */
-  sweepStuckRuns: protectedProcedure.mutation(() => sweepStaleJobs()),
-
-  /**
    * How many leads would the stale sweep actually re-extract?
    *
    * Cheap enough to poll with the leads table, and it lets the button show a
@@ -148,11 +104,7 @@ export const bulkActionsRouter = router({
   staleCount: protectedProcedure.input(z.object({ productId: z.number() }))
     .query(async ({ ctx, input }) => {
       const rows = await db.listExtractedLeadsForStaleCheck(ctx.user.id, input.productId);
-      // Two independent reasons an extract is worth re-running: a missing
-      // profile block (pre-firmographics) or a missing registry block
-      // (pre-registry retrieval). Either alone justifies the re-run, so the
-      // set is the union rather than one superseding the other.
-      const stale = rows.filter(r => needsProfileRefresh(r) || needsRegistryRefresh(r));
+      const stale = rows.filter(needsProfileRefresh);
       return {
         // What the sweep would queue, capped the same way a manual job is.
         count: Math.min(stale.length, MAX_LEADS_PER_JOB),
@@ -161,9 +113,7 @@ export const bulkActionsRouter = router({
         cap: MAX_LEADS_PER_JOB,
         // Named examples make the count auditable instead of a mystery number.
         sample: stale.slice(0, 3).map(r => r.companyName),
-        // Split the count so the UI can explain WHY a lead is queued rather
-        // than showing one opaque number covering two different defects.
-        preRegistry: rows.filter(needsRegistryRefresh).length,
+        preRegistry: 0,
       };
     }),
 
@@ -182,9 +132,7 @@ export const bulkActionsRouter = router({
       if (!product) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
 
       const rows = await db.listExtractedLeadsForStaleCheck(ctx.user.id, input.productId);
-      const ids = rows
-        .filter(r => needsProfileRefresh(r) || needsRegistryRefresh(r))
-        .map(r => r.id);
+      const ids = rows.filter(needsProfileRefresh).map(r => r.id);
       if (ids.length === 0) {
         throw new TRPCError({
           code: "BAD_REQUEST",
@@ -292,5 +240,27 @@ export const bulkActionsRouter = router({
 
     const updated = await db.getBulkJob(input.jobId, ctx.user.id);
     return shape(updated!);
+  }),
+  stuckRuns: protectedProcedure.query(async ({ ctx }) => {
+    const leads = await db.listLeads(ctx.user.id);
+    const runs = leads
+      .filter(lead => lead.researchStatus === "researching" || lead.enrichmentStatus === "enriching" || lead.verifiedExtractStatus === "extracting")
+      .map(lead => ({ leadId: lead.id, stale: false, ageMs: 0, status: lead.researchStatus === "researching" ? "researching" : lead.enrichmentStatus === "enriching" ? "enriching" : "extracting" }));
+    return { runs };
+  }),
+  sweepStuckRuns: protectedProcedure.mutation(async ({ ctx }) => {
+    const leads = await db.listLeads(ctx.user.id);
+    let failed = 0;
+    for (const lead of leads) {
+      if (lead.researchStatus === "researching" || lead.enrichmentStatus === "enriching" || lead.verifiedExtractStatus === "extracting") {
+        await db.updateLead(lead.id, ctx.user.id, {
+          researchStatus: lead.researchStatus === "researching" ? "failed" : lead.researchStatus,
+          enrichmentStatus: lead.enrichmentStatus === "enriching" ? "failed" : lead.enrichmentStatus,
+          verifiedExtractStatus: lead.verifiedExtractStatus === "extracting" ? "failed" : lead.verifiedExtractStatus,
+        });
+        failed += 1;
+      }
+    }
+    return { failed };
   }),
 });

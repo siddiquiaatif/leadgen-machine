@@ -177,10 +177,6 @@ export const franceAdapter: RegistryAdapter = {
   async search(query, opts) {
     const q = (query || "").trim();
     if (!q) return [];
-    // A bare SIREN in `q` is resolved by the API to exactly that legal unit —
-    // probed 04 Aug 2026: q=552032534 returns 1 result, DANONE. So the GLEIF
-    // by-number route needs no separate branch here, but it is relied upon, so
-    // it is stated rather than left as an accident.
     const params = new URLSearchParams({
       q,
       per_page: String(Math.min(Math.max(opts?.limit ?? 10, 1), 25)),

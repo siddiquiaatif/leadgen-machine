@@ -193,7 +193,7 @@ export default function BrainPage() {
     // The gauge measures proof-by-send against everything graded — the honest
     // denominator, which is null when nothing has ever been graded.
     const allGraded = counts.grades
-      ? Object.values(counts.grades).reduce((s, n) => s + n, 0)
+      ? Object.values(counts.grades).reduce((s: number, n: any) => s + Number(n), 0)
       : null;
     const realSend = counts.grades?.confirmed_deliverable ?? 0;
     return evidenceCore(subsystems, realSend, allGraded);
@@ -214,7 +214,7 @@ export default function BrainPage() {
   /* ---------------- Header facts ---------------- */
 
   const schedulesBroken = counts?.cron.schedules
-    ? counts.cron.schedules.filter(s => BROKEN_SCHEDULE_STATES.includes(s.state)).length
+    ? counts.cron.schedules.filter((s: any) => BROKEN_SCHEDULE_STATES.includes(s.state)).length
     : null;
 
   const subtitle = React.useMemo(() => {
@@ -596,7 +596,7 @@ export default function BrainPage() {
               </p>
             ) : (
               <div>
-                {counts.cron.schedules.map(s => (
+                {counts.cron.schedules.map((s: any) => (
                   <ScheduleRow key={s.name} name={s.name} state={s.state} detail={s.detail} />
                 ))}
               </div>

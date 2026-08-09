@@ -189,15 +189,7 @@ describe("leadgen.leads", () => {
     );
     // The row must be flipped to "extracting" so the table can paint the
     // in-progress state instead of looking like an empty lead.
-    // The start time must be written in the SAME update, not after the work
-    // finishes: if the process dies mid-run there is no later write, and that
-    // timestamp is the only thing the stale-job sweep can use to notice.
-    // The two-step pipeline marks both enrichment AND extract status in the
-    // same update call so the UI can show progress for both steps.
-    expect(mockDb.updateLead).toHaveBeenCalledWith(101, 1, expect.objectContaining({
-      verifiedExtractStatus: "extracting",
-      verifiedExtractStartedAt: expect.any(Date),
-    }));
+    expect(mockDb.updateLead).toHaveBeenCalledWith(101, 1, { verifiedExtractStatus: "extracting" });
   });
 
   it("keeps the lead when extraction cannot even be started", async () => {

@@ -5,10 +5,9 @@ import { notifyOwner } from "./_core/notification";
 import {
   runResearchAndScore,
   runContactEnrichment,
-  runFullEnrichAndExtract,
+  runVerifiedExtraction,
   startSequenceForLead,
 } from "./leadgenRouter";
-import { sweepStaleJobs, type SweepResult } from "./staleJobs";
 
 /**
  * Background queue for bulk lead actions of any size.
@@ -223,22 +222,7 @@ async function processLead(kind: BulkKind, userId: number, leadId: number): Prom
       // Already extracted recently — skip rather than re-pay the full cost.
       // Reported as "skipped", never as "done", so the counts stay honest.
       if (isFreshExtract(lead)) return "skipped";
-      // Step 0 — Research & score first if the lead has never been researched.
-      // Without companyBackground the LLM has nothing to work from except raw
-      // CSV fields, which would be echoed back verbatim as "verified info".
-      // We run research here so the extraction is grounded in real web data.
-      if (lead.researchStatus === "pending" || lead.researchStatus === "failed") {
-        try {
-          await runResearchAndScore(userId, leadId);
-        } catch {
-          // Research failure is already recorded on the lead; continue to
-          // extraction anyway — it may still succeed via its own web search.
-        }
-      }
-      // Run the full two-step pipeline: Find Contact Info first (if not already
-      // done), then Extract Verified Info.  This matches the single-lead button
-      // behaviour so bulk and single paths are always identical.
-      await runFullEnrichAndExtract(userId, leadId);
+      await runVerifiedExtraction(userId, leadId);
       return "done";
     case "sequence":
       if (await db.hasSequence(userId, leadId)) return "skipped";
@@ -417,20 +401,6 @@ export async function handleScheduledBulkActions(req: Request, res: Response) {
   }
 
   try {
-    // Sweep before draining, not after. A lead stranded in "extracting" by a dead
-    // process is invisible to the drain loop — no bulk job is queued for it — so
-    // without this it would sit through every cron tick untouched. Going first
-    // also means the rescue is already committed if a drain below throws.
-    let staleSweep: SweepResult | { error: string };
-    try {
-      staleSweep = await sweepStaleJobs();
-    } catch (err) {
-      // The sweep is a repair, not this endpoint's job. Its failure must never
-      // stop real queued work from draining.
-      staleSweep = { error: err instanceof Error ? err.message : String(err) };
-      console.warn("[bulkQueue] stale-job sweep failed:", staleSweep.error);
-    }
-
     const jobs = await db.listActiveBulkJobs();
     const results: BulkDrainResult[] = [];
     for (const job of jobs) {
@@ -445,7 +415,6 @@ export async function handleScheduledBulkActions(req: Request, res: Response) {
       jobs: results.length,
       processed: results.reduce((n, r) => n + r.processed, 0),
       failed: results.reduce((n, r) => n + r.failed, 0),
-      staleSweep,
     });
   } catch (err) {
     res.status(500).json({
