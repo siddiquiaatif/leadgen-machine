@@ -248,12 +248,6 @@ export function verifiedSummary(lead: VerifiedSummaryInput): VerifiedSummary {
   }
   const extract = parsed as Record<string, unknown>;
 
-  // An error payload { error: "..." } is stored when extraction fails.
-  // Treat it as no extract so the Leads page shows the failed state correctly.
-  if (typeof extract.error === "string" && !Array.isArray(extract.people)) {
-    return { ...EMPTY_VERIFIED_SUMMARY, website: fallbackWebsite };
-  }
-
   /* ---------- people ---------- */
   const rawPeople = arr(extract.people);
   const people = dedupeBy(
@@ -493,55 +487,4 @@ export function needsProfileRefresh(lead: StaleExtractInput): boolean {
   if (hasProfileBlock(raw)) return false;
   const blank = (v: string | null | undefined) => !v || !v.trim();
   return blank(lead.industry) || blank(lead.location) || blank(lead.companySize);
-}
-
-/* ------------------------------------------------------------------ *
- * Stale extracts (pre-registry pipeline)
- * ------------------------------------------------------------------ */
-
-/**
- * Extraction gained a deterministic layer after these extracts were written:
- * sitemap page discovery, cross-host corporate redirect following, a GLEIF
- * identity pass, MCA-filing officers, and full-text contact harvesting. An
- * extract produced before that had no way to reach a company's own investor
- * or board pages, so it could only report what a third-party page happened to
- * mention — which is why Zomato came back with two Wikipedia founders, no
- * phone and no email while its own filings list eleven officers.
- *
- * The `registry` key is the marker: it is written on every extract the current
- * pipeline produces, including the ones where no register had a record. So its
- * absence dates the extract rather than describing the company, which is
- * exactly what a re-run decision needs.
- */
-export function hasRegistryBlock(rawExtract: string | null | undefined): boolean {
-  if (!rawExtract || !rawExtract.trim()) return false;
-  try {
-    const parsed = JSON.parse(rawExtract);
-    if (!parsed || typeof parsed !== "object") return false;
-    return "registry" in (parsed as Record<string, unknown>);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Would re-running extraction plausibly find contacts this extract missed?
- *
- * True when the extract predates the registry pipeline AND is thin — missing
- * phones, emails, or officers. The thinness test matters: an old extract that
- * already carries a full contact set has little to gain from a ~40s re-run, so
- * queueing it would spend the user's quota to confirm what is already there.
- *
- * Deliberately NOT stale: any extract carrying the registry block. Those ran
- * through the current pipeline, and if they came back empty the honest reading
- * is that nothing was publishable — not that the pipeline was too old to look.
- */
-export function needsRegistryRefresh(lead: VerifiedSummaryInput): boolean {
-  const raw = lead.verifiedExtract;
-  if (!raw || !raw.trim()) return false;
-  if (hasRegistryBlock(raw)) return false;
-  // Read `totals`, not the arrays: the arrays are capped at SUMMARY_LIMIT for
-  // display, so a lead with nine phones and a lead with two would look alike.
-  const { totals } = verifiedSummary(lead);
-  return totals.phones === 0 || totals.emails === 0 || totals.people === 0;
 }

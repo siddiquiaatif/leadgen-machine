@@ -187,10 +187,7 @@ describe("enrichment.extractVerified", () => {
     vi.mocked(mod.extractVerifiedInfo).mockRejectedValueOnce(new Error("no research data"));
     const { updates } = await runExtract(makeLead());
     expect(updates.verifiedExtractStatus).toBe("failed");
-    // The error message is now stored in verifiedExtract so the UI can display it accurately.
-    expect(typeof updates.verifiedExtract).toBe("string");
-    const errPayload = JSON.parse(updates.verifiedExtract as string) as { error: string };
-    expect(errPayload.error).toContain("no research data");
+    expect(updates).not.toHaveProperty("verifiedExtract");
     expect(updates).not.toHaveProperty("contactEnrichment");
   });
 

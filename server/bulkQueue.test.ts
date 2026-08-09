@@ -113,7 +113,7 @@ const workerMock = vi.hoisted(() => ({
     state.researched.push(leadId);
   }),
   runContactEnrichment: vi.fn(async () => {}),
-  runFullEnrichAndExtract: vi.fn(async () => {}),
+  runVerifiedExtraction: vi.fn(async () => {}),
   startSequenceForLead: vi.fn(async () => {}),
 }));
 
@@ -234,17 +234,6 @@ describe("queued bulk actions", () => {
     expect(res.skipped).toBe(2);
     expect(res.done).toBe(1);
     expect(workerMock.startSequenceForLead).toHaveBeenCalledTimes(1);
-  });
-
-  it("extract kind calls runFullEnrichAndExtract (not runVerifiedExtraction directly)", async () => {
-    // This test guards the two-step pipeline contract: bulk "Extract verified info"
-    // must always run Find Contact Info first, then Extract Verified Info.
-    const job = await caller().create({ kind: "extract", productId: 3, leadIds: [10, 11] });
-    const res = await drainBulkJob(job.id, 7);
-    expect(res.done).toBe(2);
-    expect(workerMock.runFullEnrichAndExtract).toHaveBeenCalledTimes(2);
-    expect(workerMock.runFullEnrichAndExtract).toHaveBeenCalledWith(7, 10);
-    expect(workerMock.runFullEnrichAndExtract).toHaveBeenCalledWith(7, 11);
   });
 
   it("stops draining a paused job and resumes from the cursor", async () => {

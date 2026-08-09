@@ -1,4 +1,4 @@
-import { index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -20,42 +20,10 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-  /**
-   * scrypt hash of the account password; `null` for accounts that only ever
-   * signed in through an OAuth provider. A null here is meaningful — password
-   * login must answer "use Google" rather than "wrong password".
-   */
-  passwordHash: varchar("passwordHash", { length: 255 }),
-  phone: varchar("phone", { length: 32 }),
-  /**
-   * 1 once the address is proven. An int rather than a boolean because that is
-   * what the live column already is. Provider-backed accounts are trusted via
-   * their provider and are not held behind this gate.
-   */
-  emailVerified: int("emailVerified").default(0).notNull(),
 });
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
-
-/**
- * Local email/password + Google sign-in tables. Defined in their own file to
- * keep the auth surface legible, re-exported here so every existing
- * `from "../drizzle/schema"` import keeps working.
- */
-export {
-  authSessions,
-  authTokens,
-  authAccounts,
-} from "./authSchema";
-export type {
-  AuthSession,
-  InsertAuthSession,
-  AuthToken,
-  InsertAuthToken,
-  AuthAccount,
-  InsertAuthAccount,
-} from "./authSchema";
 
 /** Products with ICP definition — the lead engine configuration */
 export const products = mysqlTable("products", {
@@ -98,29 +66,15 @@ export const leads = mysqlTable("leads", {
   stage: mysqlEnum("stage", ["new", "researched", "outreach_sent", "follow_up", "meeting_booked", "closed"]).default("new").notNull(),
   // AI research
   researchStatus: mysqlEnum("researchStatus", ["pending", "researching", "done", "failed"]).default("pending").notNull(),
-  /**
-   * When the row most recently entered `researching`. Written on the status flip
-   * rather than on completion, so a sweep can tell a run that started ten
-   * seconds ago from one whose process died days ago. See `staleJobs.ts`.
-   */
-  researchStartedAt: timestamp("researchStartedAt"),
   companyBackground: text("companyBackground"),
   painPoints: text("painPoints"),
   icpRelevance: text("icpRelevance"),
   // Contact enrichment (Find Contact Info) — JSON payload with emails/phones/management/sources
   contactEnrichment: text("contactEnrichment"),
   enrichmentStatus: mysqlEnum("enrichmentStatus", ["none", "enriching", "done", "failed"]).default("none").notNull(),
-  /** When the row most recently entered `enriching`. See `researchStartedAt`. */
-  enrichmentStartedAt: timestamp("enrichmentStartedAt"),
   // Extract verified info — distilled JSON: founding/current directors + API-verified emails/phones
   verifiedExtract: text("verifiedExtract"),
   verifiedExtractStatus: mysqlEnum("verifiedExtractStatus", ["none", "extracting", "done", "failed"]).default("none").notNull(),
-  /**
-   * When the row most recently entered `extracting`. Distinct from
-   * `verifiedExtractAt`, which is only written on success and therefore cannot
-   * date an in-flight or abandoned run.
-   */
-  verifiedExtractStartedAt: timestamp("verifiedExtractStartedAt"),
   verifiedExtractAt: timestamp("verifiedExtractAt"),
   // AI scoring — labels exactly: Hot, Warm, Cold
   scoreLabel: mysqlEnum("scoreLabel", ["hot", "warm", "cold"]),
@@ -230,18 +184,14 @@ export type InsertEmailTemplate = typeof emailTemplates.$inferInsert;
 /** App-level settings, e.g. cron task uid */
 export const appSettings = mysqlTable("app_settings", {
   id: int("id").autoincrement().primaryKey(),
-  settingKey: varchar("settingKey", { length: 100 }).notNull(),
+  settingKey: varchar("settingKey", { length: 100 }).notNull().unique(),
   settingValue: text("settingValue"),
-  userId: int("userId"), // NULL = global setting, non-null = per-user override
   scheduleCronTaskUid: varchar("schedule_cron_task_uid", { length: 65 }),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-}, (table) => ({
-  settingUserUnique: uniqueIndex("uk_setting_user").on(table.settingKey, table.userId),
-}));
+});
 
 export type AppSetting = typeof appSettings.$inferSelect;
-export type InsertAppSetting = typeof appSettings.$inferInsert;
 
 /**
  * Feature 28 — bulk company-name import jobs.
@@ -476,128 +426,3 @@ export const emailDeliverability = mysqlTable("email_deliverability", {
 
 export type EmailDeliverability = typeof emailDeliverability.$inferSelect;
 export type InsertEmailDeliverability = typeof emailDeliverability.$inferInsert;
-
-/**
- * One row per web-grounding attempt, including the ones that cost nothing.
- *
- * This table exists because the SearXNG-vs-BYO-key question was being argued
- * from a projected 30k searches/month while nothing was counting. Counting
- * SEARCHES alone would measure the wrong scarcity: at ~90k tokens for a single
- * provider-side search, the daily token quota breaks long before any search
- * quota does. So every row carries both, and the binding constraint becomes
- * visible instead of assumed.
- *
- * Cache hits are recorded as `rung = "cache"` with zero tokens and zero credits.
- * That is deliberate: a hit is a real answer served, so omitting it would make
- * the cache look like a fall in demand rather than a saving. With the row
- * present, cache leverage reads directly off the same table.
- */
-export const groundingUsage = mysqlTable("grounding_usage", {
-  id: int("id").autoincrement().primaryKey(),
-  /** "cache" | "retrieve-then-prompt" | "provider-side" */
-  rung: varchar("rung", { length: 32 }).notNull(),
-  /** Whether the rung produced a usable answer; failed attempts are counted too. */
-  ok: int("ok").notNull(),
-  /** Model tokens consumed. The binding budget, hence never nullable. */
-  tokens: int("tokens").default(0).notNull(),
-  /** Search-provider credits (Tavily); zero for provider-side and cache. */
-  credits: int("credits").default(0).notNull(),
-  ms: int("ms").default(0).notNull(),
-  /** Model that produced the prose, for cost attribution across providers. */
-  provider: varchar("provider", { length: 64 }),
-  model: varchar("model", { length: 128 }),
-  /** Truncated query text — enough to spot repeated work, not a full log. */
-  queryPreview: varchar("queryPreview", { length: 255 }),
-  /** Failure reason when ok = 0, so quota exhaustion is distinguishable. */
-  error: varchar("error", { length: 500 }),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
-
-export type GroundingUsage = typeof groundingUsage.$inferSelect;
-export type InsertGroundingUsage = typeof groundingUsage.$inferInsert;
-
-/**
- * Cached research output keyed by normalised company identity.
- *
- * Caching the FINAL research output rather than raw search results is what makes
- * this cut both budgets at once: a hit skips the retrieval spend and the model
- * spend together. Caching search results would have saved credits while still
- * paying full tokens on every repeat, which is the smaller half of the problem.
- *
- * Keyed by normalised identity rather than lead id on purpose — two users
- * researching the same company are doing identical work, and the second should
- * pay nothing for it.
- */
-export const researchCache = mysqlTable("research_cache", {
-  id: int("id").autoincrement().primaryKey(),
-  /** Normalised company key: domain when known, else slugged name + region. */
-  cacheKey: varchar("cacheKey", { length: 255 }).notNull().unique(),
-  /** Human-readable identity behind the key, for debugging key collisions. */
-  identity: varchar("identity", { length: 500 }),
-  /** JSON payload of the research notes and their citations. */
-  payload: text("payload").notNull(),
-  /** Rung that originally produced this, so cache value can be attributed. */
-  sourceRung: varchar("sourceRung", { length: 32 }),
-  /** Tokens the original miss cost — what each subsequent hit saves. */
-  sourceTokens: int("sourceTokens").default(0).notNull(),
-  hitCount: int("hitCount").default(0).notNull(),
-  expiresAt: timestamp("expiresAt").notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
-
-export type ResearchCache = typeof researchCache.$inferSelect;
-export type InsertResearchCache = typeof researchCache.$inferInsert;
-
-/**
- * One row per rung attempt in the AI provider ladder.
- *
- * Rows, not a counter column: a counter would have to be read-modify-written on
- * every call, which races under the concurrent bulk jobs this app runs, and it
- * would discard exactly the information needed to answer "why is today's research
- * worse than yesterday's" — namely which rung served it and why the rung above
- * declined. Aggregating rows by day is one GROUP BY; recovering per-rung history
- * from a bumped integer is impossible.
- *
- * Failed attempts are recorded too. A ladder that silently fell through two rungs
- * before answering looks identical to a healthy first-rung answer when only
- * successes are logged, and that difference is the whole point of the audit.
- */
-export const llmUsage = mysqlTable("llm_usage", {
-  id: int("id").autoincrement().primaryKey(),
-  /**
-   * User who triggered the call. Nullable because system/cron paths and legacy
-   * rows have no owning user; per-user metering treats NULL as unattributed.
-   */
-  userId: int("userId"),
-  /** Rung identity: "builtin" | "groq" | "selfhosted". */
-  provider: varchar("provider", { length: 32 }).notNull(),
-  /** Model actually asked, so cost/quality can be attributed within a provider. */
-  model: varchar("model", { length: 128 }),
-  /** Caller label (e.g. "research", "score"), for per-feature attribution. */
-  label: varchar("label", { length: 96 }),
-  /** 1 when this rung produced a usable, validated answer. */
-  ok: int("ok").notNull(),
-  /**
-   * Why this rung did not answer, drawn from a small vocabulary rather than free
-   * text so the ladder's behaviour stays queryable:
-   * "quota" | "unreachable" | "empty" | "error".
-   */
-  outcome: varchar("outcome", { length: 32 }),
-  /** Truncated diagnostic; never the full prompt or reply. */
-  detail: varchar("detail", { length: 500 }),
-  ms: int("ms").default(0).notNull(),
-  /**
-   * Local calendar day as YYYY-MM-DD, denormalised on write. Free-tier limits
-   * reset on a daily boundary, so the day is the unit these rows are read by;
-   * deriving it from `createdAt` at query time would make every dashboard read
-   * depend on the server's timezone at that moment rather than at call time.
-   */
-  day: varchar("day", { length: 10 }).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, (table) => ({
-  userDayIdx: index("idx_user_day").on(table.userId, table.day),
-}));
-
-export type LlmUsage = typeof llmUsage.$inferSelect;
-export type InsertLlmUsage = typeof llmUsage.$inferInsert;

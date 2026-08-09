@@ -29,15 +29,6 @@ export interface ResolutionResult {
   /** Ranked candidates, always populated when any were returned. */
   candidates: ScoredCandidate[];
   explanation: string;
-  /**
-   * What identity actually rests on.
-   *
-   * "registry_number" means a national register answered to an identifier, which
-   * is categorically stronger than name similarity. The UI must be able to tell
-   * the two apart, because a number match with a low name score is not a weak
-   * match — the name score is simply irrelevant in that case.
-   */
-  matchBasis?: "registry_number" | "name_similarity";
 }
 
 /** Token set of the distinguishing part of a name. */
@@ -99,13 +90,6 @@ export interface ResolveInput {
   region?: string;
   jurisdiction: Jurisdiction;
   candidates: RegistryEntity[];
-  /**
-   * A registry number we already trust — currently only ever from GLEIF's
-   * `registeredAs`. When a candidate carries exactly this number, identity is
-   * established by the identifier, so name scoring must not be allowed to
-   * override it: the register itself has told us these are the same entity.
-   */
-  expectedRegistryNumber?: string;
 }
 
 /** Score one candidate against the query. Range is roughly 0–100. */
@@ -179,45 +163,6 @@ export const REVIEW_SCORE = 45;
 export const AMBIGUITY_MARGIN = 8;
 
 export function resolveEntity(input: ResolveInput): ResolutionResult {
-  // Identifier match short-circuits scoring. A national register answering to a
-  // specific number is stronger evidence than any name similarity, and it is the
-  // whole reason the GLEIF pre-resolution step exists.
-  if (input.expectedRegistryNumber) {
-    const wanted = input.expectedRegistryNumber.trim().toUpperCase();
-    const exact = input.candidates.find(c => c.registryNumber.trim().toUpperCase() === wanted);
-    if (exact) {
-      const scored = input.candidates
-        .map(e => scoreCandidate(input, e))
-        .sort((a, b) => b.score - a.score);
-      const best = scored.find(s => s.entity.registryNumber.trim().toUpperCase() === wanted)!;
-      return {
-        outcome: "matched",
-        best: {
-          ...best,
-          /*
-           * Deliberately NOT the name score. The register was queried by number,
-           * so `query` is that number and name overlap is near zero — reporting
-           * it would show the strongest possible match as a weak one (observed:
-           * Barclays scored 10/100 on the number route). Identity here comes from
-           * the identifier, so the score must say so.
-           */
-          score: 100,
-          reasons: [
-            `Register returned the company holding registry number ${exact.registryNumber}, which is the number GLEIF holds for this entity`,
-            // Drop name-similarity reasoning: meaningless for a number query, and
-            // it reads as contradictory beside a confirmed identifier match.
-            ...best.reasons.filter(r => !/^Legal name /.test(r)),
-          ],
-        },
-        candidates: scored,
-        matchBasis: "registry_number",
-        explanation:
-          "The register was queried by registry number rather than by name, and returned this company, " +
-          "so identity rests on the identifier rather than on name similarity.",
-      };
-    }
-  }
-
   const scored = input.candidates
     .map(e => scoreCandidate(input, e))
     .sort((a, b) => b.score - a.score);
@@ -226,7 +171,6 @@ export function resolveEntity(input: ResolveInput): ResolutionResult {
     return {
       outcome: "no_match",
       candidates: [],
-      matchBasis: "name_similarity",
       explanation: "The official register returned no company for this name.",
     };
   }
@@ -237,7 +181,6 @@ export function resolveEntity(input: ResolveInput): ResolutionResult {
     return {
       outcome: "no_match",
       candidates: scored,
-      matchBasis: "name_similarity",
       explanation:
         "No candidate resembled the name closely enough to claim a match, so nothing is reported as verified.",
     };
@@ -249,7 +192,6 @@ export function resolveEntity(input: ResolveInput): ResolutionResult {
       outcome: "matched",
       best: top,
       candidates: scored,
-      matchBasis: "name_similarity",
       explanation: "One company on the official register matches the name you gave.",
     };
   }
@@ -257,9 +199,9 @@ export function resolveEntity(input: ResolveInput): ResolutionResult {
   return {
     outcome: "needs_review",
     candidates: scored,
-    matchBasis: "name_similarity",
     explanation: ambiguous
       ? "Two or more companies on the register match this name about equally well, so you should pick the right one."
       : "The closest company on the register is a partial match only, so it needs your confirmation.",
   };
 }
+

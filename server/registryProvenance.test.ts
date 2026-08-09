@@ -24,8 +24,7 @@ const ALL = Object.keys(REGISTRY_PROVENANCE) as ProvJurisdiction[];
 
 describe("provenance completeness", () => {
   it("declares all 19 registries in the programme", () => {
-    // 19 original + US (SEC EDGAR) + WD (Wikidata) = 21; OC removed → 21
-    expect(ALL).toHaveLength(21);
+    expect(ALL).toHaveLength(19);
   });
 
   it("gives every registry a licence, a URL and an attribution string", () => {
@@ -117,15 +116,13 @@ describe("count honesty", () => {
   it("keeps the documented totals in step with the code", () => {
     // docs/REGISTRY_MANIFEST.md quotes these figures; if the data changes,
     // the docs are wrong and this test should force them to be updated.
-    // Updated: OC (200M partial) replaced by WD (100K ok) + US (800K ok) added.
-    // New total ≈ 104.4M; new marketable ≈ 52.9M (adds US + WD to the ok set).
-    expect(Math.round(totalEntityCount() / 1e5) / 10).toBeCloseTo(104.4, 1);
-    expect(Math.round(marketableEntityCount() / 1e5) / 10).toBeCloseTo(52.9, 1);
+    expect(Math.round(totalEntityCount() / 1e5) / 10).toBeCloseTo(103.5, 1);
+    expect(Math.round(marketableEntityCount() / 1e5) / 10).toBeCloseTo(52.0, 1);
   });
 
   it("counts partial registers in the gated subset but not at registry level", () => {
     // Denmark and Norway are the whole reason the manifest carries a caveat:
-    // they contribute to the 52.9M figure yet fail isMarketable().
+    // they contribute to the 52.0M figure yet fail isMarketable().
     const gated = marketableJurisdictions().map(p => p.jurisdiction);
     expect(gated).toContain("DK");
     expect(gated).toContain("NO");
@@ -171,30 +168,10 @@ describe("adapter/provenance alignment", () => {
     }
   });
 
-  it("only ships adapters for registers that are live-searchable or credential-gated", () => {
-    // AU, JP and NZ adapters are built but dormant: their registers require a
-    // free key we do not hold, so accessMode stays `credentials_required` and the
-    // adapter reports itself unavailable until one is supplied. Any other mode
-    // (bulk_only, blocked, live_number_only) must NOT have an adapter, because
-    // shipping one would imply a lookup path that does not exist.
+  it("only ships adapters for registries recorded as live-searchable", () => {
     for (const a of adapters) {
       const p = requireProvenance(a.jurisdiction as ProvJurisdiction);
-      expect(
-        ["live_name_search", "credentials_required"],
-        `${a.jurisdiction} adapter exists but its register is ${p.accessMode}`,
-      ).toContain(p.accessMode);
-    }
-  });
-
-  it("marks every credential-gated adapter unavailable until a key is supplied", () => {
-    for (const a of adapters) {
-      const p = requireProvenance(a.jurisdiction as ProvJurisdiction);
-      if (p.accessMode !== "credentials_required") continue;
-      // No credentials are set in this environment, so these must be closed and
-      // must say why. An adapter that silently reported available would send the
-      // orchestrator down a path that always fails.
-      expect(a.isAvailable(), `${a.jurisdiction} must be gated`).toBe(false);
-      expect(a.unavailableReason(), `${a.jurisdiction} must explain the gate`).toBeTruthy();
+      expect(p.accessMode, `${a.jurisdiction} adapter exists`).toBe("live_name_search");
     }
   });
 

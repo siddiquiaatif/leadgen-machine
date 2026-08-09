@@ -16,8 +16,6 @@ export interface ParsedCompanyRow {
   contactName?: string;
   email?: string;
   phone?: string;
-  companySize?: string;
-  notes?: string;
 }
 
 export interface ParseResult {
@@ -27,11 +25,6 @@ export interface ParseResult {
   totalRowsSeen: number;
   skipped: number;
   duplicatesInFile: number;
-  /**
-   * Map of detected secondary columns: field key → original CSV header name.
-   * Returned so the UI can show a "column mapping" preview.
-   */
-  columnMapping: Partial<Record<string, string>>;
 }
 
 const COMPANY_HEADER_PATTERNS = [
@@ -44,19 +37,11 @@ const COMPANY_HEADER_PATTERNS = [
 
 const FIELD_HEADER_PATTERNS: { key: keyof ParsedCompanyRow; patterns: RegExp[] }[] = [
   { key: "website", patterns: [/^website$/i, /^web\s*site$/i, /^url$/i, /^domain$/i, /^site$/i, /^web$/i] },
-  { key: "location", patterns: [/^location$/i, /^address$/i, /^region$/i, /^state$/i] },
+  { key: "location", patterns: [/^location$/i, /^city$/i, /^address$/i, /^region$/i, /^state$/i, /^country$/i] },
   { key: "industry", patterns: [/^industry$/i, /^sector$/i, /^category$/i, /^vertical$/i] },
   { key: "contactName", patterns: [/^contact(\s*name)?$/i, /^person$/i, /^owner$/i, /^director$/i] },
   { key: "email", patterns: [/^e-?mail(\s*(id|address))?$/i] },
   { key: "phone", patterns: [/^(phone|mobile|contact\s*no\.?|contact\s*number|telephone|tel)$/i] },
-  { key: "companySize", patterns: [
-    /^employee[s_\s]*count$/i, /^employees?$/i, /^headcount$/i, /^staff\s*count$/i,
-    /^team\s*size$/i, /^company\s*size$/i, /^size$/i, /^no\.?\s*of\s*employees?$/i,
-  ] },
-  { key: "notes", patterns: [
-    /^notes?$/i, /^comments?$/i, /^remarks?$/i, /^description$/i,
-    /^lead[_\s]*status$/i, /^status$/i, /^stage$/i, /^priority$/i,
-  ] },
 ];
 
 /** Values that are clearly not a company name. */
@@ -155,15 +140,7 @@ interface HeaderPlan {
   hasHeader: boolean;
   companyIndex: number;
   companyColumn: string;
-  fieldIndexes: Partial<Record<string, number>>;
-  /** city column index if detected separately from location */
-  cityIndex?: number;
-  cityHeader?: string;
-  /** country column index if detected separately from location */
-  countryIndex?: number;
-  countryHeader?: string;
-  /** Original header names for each detected field key */
-  headerNames: Partial<Record<string, string>>;
+  fieldIndexes: Partial<Record<keyof ParsedCompanyRow, number>>;
 }
 
 function planColumns(matrix: string[][]): HeaderPlan {
@@ -174,28 +151,16 @@ function planColumns(matrix: string[][]): HeaderPlan {
     first.some(cell => FIELD_HEADER_PATTERNS.some(f => f.patterns.some(p => p.test(cell))));
 
   if (looksLikeHeader) {
-    const fieldIndexes: Partial<Record<string, number>> = {};
-    const headerNames: Partial<Record<string, string>> = {};
+    const fieldIndexes: Partial<Record<keyof ParsedCompanyRow, number>> = {};
     for (const f of FIELD_HEADER_PATTERNS) {
       const idx = first.findIndex(cell => f.patterns.some(p => p.test(cell)));
-      if (idx >= 0) {
-        fieldIndexes[f.key] = idx;
-        headerNames[f.key] = first[idx];
-      }
+      if (idx >= 0) fieldIndexes[f.key] = idx;
     }
-    // Detect separate city and country columns
-    const CITY_PATTERNS = [/^city$/i, /^town$/i, /^municipality$/i];
-    const COUNTRY_PATTERNS = [/^country$/i, /^country\s*code$/i, /^nation$/i];
-    const cityIdx = first.findIndex(cell => CITY_PATTERNS.some(p => p.test(cell)));
-    const countryIdx = first.findIndex(cell => COUNTRY_PATTERNS.some(p => p.test(cell)));
-
     // No explicit company header but other headers exist → use the first
     // column that is not one of the recognised secondary fields.
     let companyIndex = headerCompanyIdx;
     if (companyIndex < 0) {
       const taken = new Set(Object.values(fieldIndexes));
-      if (cityIdx >= 0) taken.add(cityIdx);
-      if (countryIdx >= 0) taken.add(countryIdx);
       companyIndex = first.findIndex((_, i) => !taken.has(i));
       if (companyIndex < 0) companyIndex = 0;
     }
@@ -204,11 +169,6 @@ function planColumns(matrix: string[][]): HeaderPlan {
       companyIndex,
       companyColumn: first[companyIndex] || `Column ${companyIndex + 1}`,
       fieldIndexes,
-      cityIndex: cityIdx >= 0 ? cityIdx : undefined,
-      cityHeader: cityIdx >= 0 ? first[cityIdx] : undefined,
-      countryIndex: countryIdx >= 0 ? countryIdx : undefined,
-      countryHeader: countryIdx >= 0 ? first[countryIdx] : undefined,
-      headerNames,
     };
   }
 
@@ -220,7 +180,7 @@ function planColumns(matrix: string[][]): HeaderPlan {
     const score = matrix.reduce((n, r) => n + (isPlausibleCompanyName(r[c] ?? "") ? 1 : 0), 0);
     if (score > bestScore) { bestScore = score; best = c; }
   }
-  return { hasHeader: false, companyIndex: best, companyColumn: `Column ${best + 1}`, fieldIndexes: {}, headerNames: {} };
+  return { hasHeader: false, companyIndex: best, companyColumn: `Column ${best + 1}`, fieldIndexes: {} };
 }
 
 /**
@@ -239,7 +199,7 @@ export function parseCompanyFile(
     : csvToMatrix(typeof data === "string" ? data : data.toString("utf8"));
 
   if (matrix.length === 0) {
-    return { rows: [], companyColumn: "", totalRowsSeen: 0, skipped: 0, duplicatesInFile: 0, columnMapping: {} };
+    return { rows: [], companyColumn: "", totalRowsSeen: 0, skipped: 0, duplicatesInFile: 0 };
   }
 
   const plan = planColumns(matrix);
@@ -258,32 +218,13 @@ export function parseCompanyFile(
     seen.add(key);
 
     const row: ParsedCompanyRow = { companyName: name };
-    for (const [key2, idx] of Object.entries(plan.fieldIndexes) as [string, number][]) {
+    for (const [key2, idx] of Object.entries(plan.fieldIndexes) as [keyof ParsedCompanyRow, number][]) {
       if (key2 === "companyName") continue;
       const v = cleanCell(cells[idx] ?? "");
-      if (v) row[key2 as keyof ParsedCompanyRow] = v;
-    }
-    // Merge city + country into location when both are present (or either alone)
-    if (!row.location) {
-      const city = plan.cityIndex !== undefined ? cleanCell(cells[plan.cityIndex] ?? "") : "";
-      const country = plan.countryIndex !== undefined ? cleanCell(cells[plan.countryIndex] ?? "") : "";
-      if (city && country) row.location = `${city}, ${country}`;
-      else if (city) row.location = city;
-      else if (country) row.location = country;
+      if (v) row[key2] = v;
     }
     rows.push(row);
     if (rows.length >= maxRows) break;
-  }
-
-  // Build column mapping for the UI
-  const columnMapping: Partial<Record<string, string>> = {};
-  for (const [key2, headerName] of Object.entries(plan.headerNames)) {
-    columnMapping[key2] = headerName as string;
-  }
-  // If city+country were detected, show them merged as "location"
-  if (!columnMapping["location"] && (plan.cityHeader || plan.countryHeader)) {
-    const parts = [plan.cityHeader, plan.countryHeader].filter(Boolean);
-    columnMapping["location"] = parts.join(" + ");
   }
 
   return {
@@ -292,6 +233,5 @@ export function parseCompanyFile(
     totalRowsSeen: body.length,
     skipped,
     duplicatesInFile,
-    columnMapping,
   };
 }

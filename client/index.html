@@ -8,43 +8,10 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1" />
     <title>Leadline — AI Lead Generation Machine</title>
     <meta name="description" content="Leadline finds, researches, scores, and reaches out to your best B2B leads — automatically." />
-    <meta name="theme-color" content="#0a0a0a" />
-    <!-- Pre-paint theme init: sets the theme attribute before first paint, so a
-         no-JavaScript load still renders the correct theme and there is no
-         flash of the wrong palette. The theme list here MUST match the themes
-         defined in client/src/index.css — the design-system test asserts it. -->
-    <script>
-      (function () {
-        var THEMES = ["mono", "mono-light", "dark", "light", "midnight", "ember"];
-        var LIGHT_THEMES = ["mono-light", "light"];
-        var DEFAULT_THEME = "mono";
-        var t = DEFAULT_THEME;
-        try {
-          var stored = localStorage.getItem("theme");
-          if (stored && THEMES.indexOf(stored) !== -1) t = stored;
-        } catch (e) {
-          /* private mode / storage disabled — fall back to the default */
-        }
-        /* `?theme=light` forces a theme for one load without touching the
-           stored preference. This exists so the light theme — which is the
-           proof that no component names a colour directly — can be inspected
-           on any screen by URL, including by automated capture. */
-        try {
-          var q = new URLSearchParams(location.search).get("theme");
-          if (q && THEMES.indexOf(q) !== -1) t = q;
-        } catch (e) {
-          /* URLSearchParams unavailable — keep the resolved theme */
-        }
-        var root = document.documentElement;
-        root.setAttribute("data-theme", t);
-        /* Keep the legacy class in sync: shadcn's `dark:` variant and the
-           template's 68 ui components key off it. */
-        if (LIGHT_THEMES.indexOf(t) === -1) root.classList.add("dark");
-      })();
-    </script>
+    <meta name="theme-color" content="#E30613" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   </head>
 
   <body>

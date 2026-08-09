@@ -196,10 +196,7 @@ const mockDb = vi.hoisted(() => ({
   listActiveImportJobs: vi.fn(),
   logActivity: vi.fn(),
 }));
-const mockResearch = vi.hoisted(() => ({
-  runResearchAndScore: vi.fn(),
-  runFullEnrichAndExtract: vi.fn(),
-}));
+const mockResearch = vi.hoisted(() => ({ runResearchAndScore: vi.fn() }));
 
 vi.mock("./db", () => mockDb);
 vi.mock("./leadgenRouter", () => mockResearch);
@@ -210,38 +207,6 @@ describe("importQueue — batched auto-research", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockResearch.runResearchAndScore.mockResolvedValue({ ok: true });
-  });
-
-  it("calls runFullEnrichAndExtract after research for each lead (two-step pipeline)", async () => {
-    const { drainImportJob } = await import("./importQueue");
-    mockResearch.runFullEnrichAndExtract.mockResolvedValue(undefined);
-    mockDb.getImportJob.mockResolvedValue(job({ status: "queued" }));
-    mockDb.listImportJobPendingLeads.mockResolvedValue([{ id: 50 }, { id: 51 }]);
-    mockDb.getImportJobProgress.mockResolvedValue({ total: 2, pending: 0, researching: 0, done: 2, failed: 0 });
-
-    const r = await drainImportJob(7, 1);
-
-    // Research must run for every lead.
-    expect(mockResearch.runResearchAndScore).toHaveBeenCalledTimes(2);
-    // The full two-step pipeline must run after research for every lead.
-    expect(mockResearch.runFullEnrichAndExtract).toHaveBeenCalledTimes(2);
-    expect(mockResearch.runFullEnrichAndExtract).toHaveBeenCalledWith(1, 50);
-    expect(mockResearch.runFullEnrichAndExtract).toHaveBeenCalledWith(1, 51);
-    expect(r.researched).toBe(2);
-  });
-
-  it("continues to next lead when runFullEnrichAndExtract fails (research still counts)", async () => {
-    const { drainImportJob } = await import("./importQueue");
-    mockResearch.runFullEnrichAndExtract.mockRejectedValue(new Error("enrichment failed"));
-    mockDb.getImportJob.mockResolvedValue(job({ status: "queued" }));
-    mockDb.listImportJobPendingLeads.mockResolvedValue([{ id: 60 }, { id: 61 }]);
-    mockDb.getImportJobProgress.mockResolvedValue({ total: 2, pending: 0, researching: 0, done: 2, failed: 0 });
-
-    const r = await drainImportJob(7, 1);
-
-    // Research succeeded for both — enrichment failure must not count as a research failure.
-    expect(r.researched).toBe(2);
-    expect(r.failed).toBe(0);
   });
 
   const job = (over: Record<string, unknown> = {}) => ({

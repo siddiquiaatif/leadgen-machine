@@ -2,20 +2,12 @@ import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-import {
-  PageHeader,
-  EmptyState,
-  Panel,
-  Badge,
-  Dot,
-  Skeleton,
-  SectionLabel,
-  type BadgeRole,
-} from "@/components/leadline/Terminal";
+import { PageHeader, EmptyState } from "@/components/leadline/SwissBits";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
@@ -33,16 +25,11 @@ import {
 } from "@/components/ui/select";
 import { Check, Copy, Inbox as InboxIcon, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
 
-/**
- * Sentiment carries a role colour AND a glyph. The glyph is what does the work:
- * on the mono theme all four badges are the same grey, so a reader still needs
- * to tell an objection from a refusal at a glance.
- */
-const SENTIMENT_VOCAB: Record<string, { role: BadgeRole; glyph: string; rule: string }> = {
-  positive: { role: "ok", glyph: "▲", rule: "var(--ok)" },
-  neutral: { role: "muted", glyph: "■", rule: "var(--border-strong)" },
-  negative: { role: "err", glyph: "▼", rule: "var(--err)" },
-  objection: { role: "warn", glyph: "!", rule: "var(--warn)" },
+const SENTIMENT_STYLES: Record<string, string> = {
+  positive: "border-emerald-600 text-emerald-600",
+  neutral: "border-muted-foreground text-muted-foreground",
+  negative: "border-red-600 text-red-600",
+  objection: "border-amber-600 text-amber-600",
 };
 
 const CHANNEL_LABELS: Record<string, string> = {
@@ -53,67 +40,23 @@ const CHANNEL_LABELS: Record<string, string> = {
   other: "Other",
 };
 
-/** Channel is a category, not a status — glyph only, never a status colour. */
-const CHANNEL_GLYPH: Record<string, string> = {
-  email: "\u2709",
-  linkedin: "in",
-  sms: "\u25AD",
-  phone: "\u260E",
-  other: "\u00B7",
-};
-
 function SentimentBadge({ sentiment }: { sentiment: string | null }) {
-  if (!sentiment) {
-    return (
-      <Badge role="muted" ghost title="No sentiment read recorded for this reply">
-        Unread
-      </Badge>
-    );
-  }
-  const v = SENTIMENT_VOCAB[sentiment] ?? SENTIMENT_VOCAB.neutral;
+  if (!sentiment) return null;
   return (
-    <Badge role={v.role} glyph={v.glyph} title={`AI sentiment read: ${sentiment}`}>
-      {sentiment}
-    </Badge>
+    <span className={`font-mono-label text-[9px] border px-1.5 py-0.5 ${SENTIMENT_STYLES[sentiment] ?? SENTIMENT_STYLES.neutral}`}>
+      {sentiment.toUpperCase()}
+    </span>
   );
 }
 
 type SentimentFilter = "all" | "positive" | "neutral" | "negative" | "objection";
 
-/** Segmented-control cell. Selection is a filled surface + left rule, never a lift. */
-function SegCell({
-  active,
-  onClick,
-  children,
-  rule,
-  title,
-  first = false,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-  rule?: string;
-  title?: string;
-  first?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-pressed={active}
-      className="text-[10px] font-bold uppercase tracking-[0.16em] px-3 py-2.5 whitespace-nowrap transition-colors duration-150"
-      style={{
-        borderLeft: first ? undefined : "1px solid var(--border-t)",
-        background: active ? "var(--surface-3)" : "transparent",
-        color: active ? "var(--text)" : "var(--text-3)",
-        boxShadow: active && rule ? `inset 0 -2px 0 0 ${rule}` : undefined,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
+const SENTIMENT_FILTER_STYLES: Record<Exclude<SentimentFilter, "all">, { active: string; inactive: string }> = {
+  positive: { active: "bg-emerald-600 text-white", inactive: "text-emerald-600 hover:bg-emerald-600/10" },
+  neutral: { active: "bg-foreground text-background", inactive: "text-muted-foreground hover:bg-secondary" },
+  negative: { active: "bg-red-600 text-white", inactive: "text-red-600 hover:bg-red-600/10" },
+  objection: { active: "bg-amber-600 text-white", inactive: "text-amber-600 hover:bg-amber-600/10" },
+};
 
 export default function InboxPage() {
   const utils = trpc.useUtils();
@@ -183,80 +126,59 @@ export default function InboxPage() {
   };
 
   return (
-    <div className="container py-6 sm:py-8">
+    <div className="container py-5 sm:py-6">
       <PageHeader
-        eyebrow="Reply desk"
         title="Inbox"
-        subtitle="Captured lead replies · AI sentiment read · suggested next message"
+        subtitle="Captured lead replies with AI-suggested responses"
         actions={
-          <Button
-            className="h-9 text-[10px] uppercase tracking-[0.18em]"
-            onClick={() => setCaptureOpen(true)}
-          >
-            <Plus className="h-3.5 w-3.5 mr-1.5" /> Capture reply
+          <Button className="font-mono-label text-xs h-10" onClick={() => setCaptureOpen(true)}>
+            <Plus className="h-4 w-4 mr-1" /> Capture reply
           </Button>
         }
       />
 
-      {/* Filters. Counts are omitted rather than shown as 0 until they load, so
-          a filter never claims "no positive replies" while still fetching. */}
+      {/* Filters */}
       <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-5">
-        <div
-          className="grid grid-cols-3 w-full sm:max-w-xs"
-          style={{ border: "1px solid var(--border-t)" }}
-          role="group"
-          aria-label="Filter by handling status"
-        >
-          {(["open", "handled", "all"] as const).map((s, i) => (
-            <SegCell
+        <div className="grid grid-cols-3 border border-border w-full sm:max-w-xs">
+          {(["open", "handled", "all"] as const).map(s => (
+            <button
               key={s}
-              first={i === 0}
-              active={statusFilter === s}
+              type="button"
+              className={`font-mono-label text-[10px] py-2.5 transition-colors ${statusFilter === s ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
               onClick={() => setStatusFilter(s)}
-              rule="var(--accent-t)"
             >
-              {s}
-            </SegCell>
+              {s.toUpperCase()}
+            </button>
           ))}
         </div>
 
         {/* Sentiment filter — five options never fit a phone, so the strip
             scrolls sideways rather than pushing the page wider. */}
         <div className="w-full sm:w-auto overflow-x-auto custom-scrollbar -mx-1 px-1">
-          <div
-            className="flex items-stretch w-max"
-            style={{ border: "1px solid var(--border-t)" }}
-            role="group"
-            aria-label="Filter by sentiment"
-          >
-            <span
-              className="text-[9px] font-bold uppercase tracking-[0.18em] px-2.5 flex items-center shrink-0"
-              style={{ borderRight: "1px solid var(--border-t)", color: "var(--text-3)" }}
-            >
-              Sentiment
+          <div className="flex items-stretch border border-border w-max">
+            <span className="font-mono-label text-[9px] text-muted-foreground px-2.5 border-r border-border flex items-center shrink-0">
+              SENTIMENT
             </span>
-            <SegCell
-              first
-              active={sentimentFilter === "all"}
+            <button
+              type="button"
+              className={`font-mono-label text-[10px] px-3 py-2.5 whitespace-nowrap transition-colors ${sentimentFilter === "all" ? "bg-foreground text-background" : "text-foreground hover:bg-secondary"}`}
               onClick={() => setSentimentFilter("all")}
-              rule="var(--accent-t)"
             >
-              All{sentimentCounts ? ` · ${sentimentCounts.all}` : ""}
-            </SegCell>
+              ALL{sentimentCounts ? ` · ${sentimentCounts.all}` : ""}
+            </button>
             {(["positive", "neutral", "negative", "objection"] as const).map(s => {
-              const v = SENTIMENT_VOCAB[s];
+              const styles = SENTIMENT_FILTER_STYLES[s];
+              const count = sentimentCounts?.[s] ?? 0;
               return (
-                <SegCell
+                <button
                   key={s}
-                  active={sentimentFilter === s}
+                  type="button"
+                  className={`font-mono-label text-[10px] px-3 py-2.5 whitespace-nowrap border-l border-border transition-colors ${sentimentFilter === s ? styles.active : styles.inactive}`}
                   onClick={() => setSentimentFilter(s)}
-                  rule={v.rule}
                   title={`Show ${s} replies`}
                 >
-                  <span aria-hidden className="mr-1.5">{v.glyph}</span>
-                  {s}
-                  {sentimentCounts ? ` · ${sentimentCounts[s] ?? 0}` : ""}
-                </SegCell>
+                  {s.toUpperCase()}{sentimentCounts ? ` · ${count}` : ""}
+                </button>
               );
             })}
           </div>
@@ -265,12 +187,10 @@ export default function InboxPage() {
 
       {isLoading ? (
         <div className="space-y-2">
-          <SectionLabel>Loading replies</SectionLabel>
-          {[1, 2, 3].map(i => <Skeleton key={i} className="h-32 w-full" />)}
+          {[1, 2, 3].map(i => <Skeleton key={i} className="h-32" />)}
         </div>
       ) : (rows ?? []).length === 0 ? (
         <EmptyState
-          glyph="✉"
           title={
             sentimentFilter !== "all"
               ? `No ${sentimentFilter} replies`
@@ -284,102 +204,56 @@ export default function InboxPage() {
               : "When a lead responds to your outreach, capture the reply here to get an AI-suggested next message and sentiment read."
           }
           action={
-            <Button
-              className="h-9 text-[10px] uppercase tracking-[0.18em]"
-              onClick={() => setCaptureOpen(true)}
-            >
-              <Plus className="h-3.5 w-3.5 mr-1.5" /> Capture reply
+            <Button className="font-mono-label text-xs" onClick={() => setCaptureOpen(true)}>
+              <Plus className="h-4 w-4 mr-1" /> Capture reply
             </Button>
           }
         />
       ) : (
         <div className="space-y-3">
-          <SectionLabel count={(rows ?? []).length}>Replies</SectionLabel>
-          {(rows ?? []).map(({ reply, leadCompany, leadContact }) => {
-            const v = reply.sentiment ? SENTIMENT_VOCAB[reply.sentiment] : undefined;
-            return (
-            <Panel
-              key={reply.id}
-              hoverable
-              className="p-4"
-              style={{
-                borderLeft: `3px solid ${reply.status === "handled" ? "var(--border-strong)" : (v?.rule ?? "var(--border-strong)")}`,
-                opacity: reply.status === "handled" ? 0.72 : 1,
-              }}
-            >
-              <div className="flex flex-wrap items-center gap-2 mb-3">
-                <Dot state={reply.status === "handled" ? "off" : "warn"} />
-                <Link href={`/leads/${reply.leadId}`} className="link-t font-bold text-sm">
+          {(rows ?? []).map(({ reply, leadCompany, leadContact }) => (
+            <div key={reply.id} className={`border p-4 ${reply.status === "handled" ? "border-border opacity-70" : "border-border"}`}>
+              <div className="flex flex-wrap items-center gap-2 mb-2">
+                <Link href={`/leads/${reply.leadId}`} className="font-medium hover:text-primary transition-colors">
                   {leadCompany}
                 </Link>
-                {leadContact ? (
-                  <span className="text-xs" style={{ color: "var(--text-2)" }}>{leadContact}</span>
-                ) : null}
-                <Badge role="muted" glyph={CHANNEL_GLYPH[reply.channel]}>
+                {leadContact && <span className="text-xs text-muted-foreground">{leadContact}</span>}
+                <span className="font-mono-label text-[9px] border border-border px-1.5 py-0.5">
                   {CHANNEL_LABELS[reply.channel] ?? reply.channel}
-                </Badge>
+                </span>
                 <SentimentBadge sentiment={reply.sentiment} />
-                {reply.status === "handled" ? (
-                  <Badge role="ok" glyph="✓">Handled</Badge>
-                ) : (
-                  <Badge role="warn" glyph="●">Open</Badge>
+                {reply.status === "handled" && (
+                  <span className="font-mono-label text-[9px] border border-emerald-600 text-emerald-600 px-1.5 py-0.5">HANDLED</span>
                 )}
-                <span
-                  className="text-[9px] uppercase tracking-[0.14em] ml-auto tabular-nums"
-                  style={{ color: "var(--text-3)" }}
-                  title={`Received ${new Date(reply.receivedAt).toString()}`}
-                >
+                <span className="font-mono-label text-[9px] text-muted-foreground ml-auto">
                   {new Date(reply.receivedAt).toLocaleString()}
                 </span>
               </div>
 
-              <div className="pl-3 mb-3" style={{ borderLeft: "2px solid var(--border-t)" }}>
-                <p className="kv-key mb-1.5">Their reply</p>
-                <p className="text-sm whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text)" }}>
-                  {reply.body}
-                </p>
+              <div className="border-l-2 border-border pl-3 mb-3">
+                <p className="font-mono-label text-[9px] text-muted-foreground mb-1">THEIR REPLY</p>
+                <p className="text-sm whitespace-pre-wrap">{reply.body}</p>
               </div>
 
               {reply.suggestionStatus === "ready" && reply.aiSuggestion ? (
-                <div
-                  className="pl-3 py-2"
-                  style={{
-                    borderLeft: "2px solid var(--accent-t)",
-                    background: "var(--surface-3)",
-                  }}
-                >
-                  <p
-                    className="text-[9px] font-bold uppercase tracking-[0.18em] mb-1.5 flex items-center gap-1.5"
-                    style={{ color: "var(--accent-t)" }}
-                  >
-                    <Sparkles className="h-3 w-3" /> Suggested response
-                    <span className="font-normal tracking-[0.1em]" style={{ color: "var(--text-3)" }}>
-                      — AI draft, not sent
-                    </span>
+                <div className="border-l-2 border-primary pl-3 bg-primary/5 py-2">
+                  <p className="font-mono-label text-[9px] text-primary mb-1 flex items-center gap-1">
+                    <Sparkles className="h-3 w-3" /> SUGGESTED RESPONSE
                   </p>
-                  <p className="text-sm whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text)" }}>
-                    {reply.aiSuggestion}
-                  </p>
+                  <p className="text-sm whitespace-pre-wrap">{reply.aiSuggestion}</p>
                 </div>
               ) : reply.suggestionStatus === "generating" ? (
-                <p className="text-xs flex items-center gap-2" style={{ color: "var(--text-3)" }}>
-                  <Dot state="warn" pulse /> Generating suggestion…
-                </p>
+                <p className="text-xs text-muted-foreground italic">Generating suggestion…</p>
               ) : (
-                <p className="text-xs flex items-center gap-2" style={{ color: "var(--err)" }}>
-                  <Dot state="err" /> Suggestion failed — nothing was drafted. Use Regenerate.
-                </p>
+                <p className="text-xs text-destructive">Suggestion failed — use Regenerate.</p>
               )}
 
-              <div
-                className="flex flex-wrap items-center gap-2 mt-3 pt-3"
-                style={{ borderTop: "1px solid var(--border-t)" }}
-              >
+              <div className="flex flex-wrap items-center gap-2 mt-3">
                 {reply.aiSuggestion && (
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[10px] uppercase tracking-[0.16em]"
+                    className="font-mono-label text-[10px] h-7"
                     onClick={() => handleCopy(reply.id, reply.aiSuggestion!)}
                   >
                     {copiedId === reply.id ? <Check className="h-3 w-3 mr-1" /> : <Copy className="h-3 w-3 mr-1" />}
@@ -389,7 +263,7 @@ export default function InboxPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  className="h-7 text-[10px] uppercase tracking-[0.16em]"
+                  className="font-mono-label text-[10px] h-7"
                   disabled={regenerateMutation.isPending}
                   onClick={() => regenerateMutation.mutate({ replyId: reply.id })}
                 >
@@ -398,7 +272,7 @@ export default function InboxPage() {
                 {reply.status === "open" ? (
                   <Button
                     size="sm"
-                    className="h-7 text-[10px] uppercase tracking-[0.16em]"
+                    className="font-mono-label text-[10px] h-7"
                     disabled={setStatusMutation.isPending}
                     onClick={() => setStatusMutation.mutate({ replyId: reply.id, status: "handled" })}
                   >
@@ -408,7 +282,7 @@ export default function InboxPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-7 text-[10px] uppercase tracking-[0.16em]"
+                    className="font-mono-label text-[10px] h-7"
                     disabled={setStatusMutation.isPending}
                     onClick={() => setStatusMutation.mutate({ replyId: reply.id, status: "open" })}
                   >
@@ -416,9 +290,8 @@ export default function InboxPage() {
                   </Button>
                 )}
               </div>
-            </Panel>
-            );
-          })}
+            </div>
+          ))}
         </div>
       )}
 
@@ -426,105 +299,66 @@ export default function InboxPage() {
       <Dialog open={captureOpen} onOpenChange={setCaptureOpen}>
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="text-xl font-extrabold uppercase tracking-[-0.01em] flex items-center gap-2">
-              <Dot state="ok" /> Capture reply
+            <DialogTitle className="swiss-heading text-xl flex items-center gap-2">
+              <span className="swiss-square" /> Capture reply
             </DialogTitle>
-            <DialogDescription className="text-xs leading-relaxed">
+            <DialogDescription>
               Paste a response you received from a lead. AI reads the sentiment and drafts your next message.
-              Nothing is sent — the draft is yours to copy and edit.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <Label className="kv-key">Lead — required</Label>
+              <Label className="font-mono-label text-[10px]">Lead *</Label>
               <div className="relative">
-                <Search
-                  className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
-                  style={{ color: "var(--text-3)" }}
-                />
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
-                  className="pl-8 h-9 text-sm"
+                  className="pl-8"
                   placeholder="Search company or contact…"
                   value={leadSearch}
                   onChange={e => { setLeadSearch(e.target.value); setSelectedLeadId(null); }}
                 />
               </div>
-              <div
-                className="max-h-44 overflow-y-auto custom-scrollbar"
-                style={{ border: "1px solid var(--border-t)" }}
-              >
+              <div className="border border-border max-h-44 overflow-y-auto divide-y divide-border">
                 {leadOptions.length === 0 ? (
-                  <p className="text-xs p-3" style={{ color: "var(--text-3)" }}>
-                    {leadSearch.trim()
-                      ? "No leads match that search."
-                      : "No leads available to attach a reply to yet."}
-                  </p>
+                  <p className="text-xs text-muted-foreground p-3">No leads match.</p>
                 ) : leadOptions.map(l => (
                   <button
                     key={l.id}
                     type="button"
-                    className="w-full text-left px-3 py-2 text-sm press-t flex items-center gap-2"
-                    style={{
-                      borderTop: "1px solid var(--border-t)",
-                      background: selectedLeadId === l.id ? "var(--surface-3)" : "transparent",
-                      boxShadow: selectedLeadId === l.id ? "inset 2px 0 0 0 var(--ok)" : undefined,
-                    }}
+                    className={`w-full text-left px-3 py-2 text-sm transition-colors ${selectedLeadId === l.id ? "bg-foreground text-background" : "hover:bg-secondary"}`}
                     onClick={() => setSelectedLeadId(l.id)}
-                    aria-pressed={selectedLeadId === l.id}
                   >
-                    <Dot state={selectedLeadId === l.id ? "ok" : "off"} />
-                    <span className="font-bold truncate" style={{ color: "var(--text)" }}>
-                      {l.companyName}
-                    </span>
-                    {l.contactName ? (
-                      <span className="text-xs truncate" style={{ color: "var(--text-3)" }}>
-                        {l.contactName}
-                      </span>
-                    ) : null}
+                    <span className="font-medium">{l.companyName}</span>
+                    {l.contactName && <span className={`text-xs ml-2 ${selectedLeadId === l.id ? "text-background/70" : "text-muted-foreground"}`}>{l.contactName}</span>}
                   </button>
                 ))}
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="kv-key">Channel</Label>
+              <Label className="font-mono-label text-[10px]">Channel</Label>
               <Select value={channel} onValueChange={v => setChannel(v as typeof channel)}>
-                <SelectTrigger className="h-9 text-xs uppercase tracking-[0.14em]"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="font-mono-label text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {(["email", "linkedin", "sms", "phone", "other"] as const).map(c => (
-                    <SelectItem key={c} value={c} className="text-xs uppercase tracking-[0.14em]">
-                      <span aria-hidden className="mr-2">{CHANNEL_GLYPH[c]}</span>
-                      {CHANNEL_LABELS[c]}
-                    </SelectItem>
+                    <SelectItem key={c} value={c} className="font-mono-label text-xs">{CHANNEL_LABELS[c]}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label className="kv-key">Their reply — required</Label>
+              <Label className="font-mono-label text-[10px]">Their reply *</Label>
               <Textarea
                 rows={5}
                 placeholder="Paste the lead's response here…"
                 value={body}
                 onChange={e => setBody(e.target.value)}
-                className="text-sm leading-relaxed"
               />
-              <p className="text-[10px]" style={{ color: "var(--text-3)" }}>
-                {body.trim().length > 0
-                  ? `${body.trim().length} characters — sentiment is read from this text only`
-                  : "Paste the reply verbatim; sentiment is read from this text only"}
-              </p>
             </div>
           </div>
           <DialogFooter>
+            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setCaptureOpen(false)}>Cancel</Button>
             <Button
-              variant="outline"
-              className="h-9 text-[10px] uppercase tracking-[0.18em]"
-              onClick={() => setCaptureOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              className="h-9 text-[10px] uppercase tracking-[0.18em]"
+              className="font-mono-label text-xs"
               disabled={captureMutation.isPending || !selectedLeadId || body.trim().length === 0}
               onClick={() => selectedLeadId && captureMutation.mutate({ leadId: selectedLeadId, channel, body: body.trim() })}
             >

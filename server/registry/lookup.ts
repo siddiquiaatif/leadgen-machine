@@ -3,20 +3,12 @@ import { ADAPTERS, JURISDICTION_LABEL, inferJurisdiction, registryAvailability }
 import { pickDecisionMaker, type DecisionMakerPick, type NoDecisionMaker } from "./decisionMaker";
 import { resolveEntity, type ResolutionResult, type ScoredCandidate } from "./resolve";
 import {
-  GLEIF_PROVENANCE,
-  corroborationWording,
-  countryLabel,
-  gleifMarketingBasis,
   isRecordMarketable,
   matchWording,
-  registerGapReason,
   requireProvenance,
-  type CorroborationLevel,
   type MarketingStatus,
   type ProvJurisdiction,
 } from "./provenance";
-import { resolveViaGleif, type GleifRecord, type GleifResolution } from "./gleif";
-import { isNumberSearchable, normalizeRegistryNumber, numberRouteBlockedReason } from "./registryNumber";
 import {
   normalizeCompanyName,
   seniorityRank,
@@ -37,12 +29,6 @@ import {
 export type Provenance =
   /** Filed with, and published by, the official government register. */
   | "registry"
-  /**
-   * From the GLEIF LEI index: a global identifier registry, NOT a company
-   * register. Kept as its own value so a GLEIF field can never be rendered with
-   * national-register authority.
-   */
-  | "global_id_registry"
   /** Derived from registry data by us (e.g. seniority ranking), not filed. */
   | "derived"
   /** Not published by this register at all. */
@@ -210,25 +196,8 @@ export function registerLimitations(entity: RegistryEntity): string[] {
       out.push("The ARES economic-subjects endpoint publishes no officer names; those sit in the separate court register.");
       out.push("It publishes no contact email or phone number.");
       break;
-    case "AU":
-      out.push("The Australian Business Register publishes no officer or director names; those sit in ASIC's paid company extract.");
-      out.push("It publishes state and postcode only, never a street address.");
-      out.push("It publishes no contact email or phone number.");
-      break;
-    case "JP":
-      out.push("The National Tax Agency corporate-number register publishes no officer or director names; those sit in the Legal Affairs Bureau commercial register.");
-      out.push("It publishes a trade name and address only, with no contact email or phone number.");
-      out.push("An English name and address appear only where the company filed them, so some records are Japanese-only.");
-      break;
-    case "NZ":
-      out.push("The NZBN register publishes officer names and roles, but no officer email addresses or phone numbers.");
-      break;
   }
-  // IN, AU and JP publish no officers by design, so "returned no officers" would
-  // read as a lookup failure when it is a structural fact already stated above.
-  const noOfficersByDesign =
-    entity.jurisdiction === "IN" || entity.jurisdiction === "AU" || entity.jurisdiction === "JP";
-  if (!entity.officers.length && !noOfficersByDesign) {
+  if (!entity.officers.length && entity.jurisdiction !== "IN") {
     out.push("This particular company returned no officers from the register.");
   }
   const prov = requireProvenance(entity.jurisdiction as ProvJurisdiction);
@@ -437,119 +406,9 @@ function fromCache(
   };
 }
 
-/**
- * What GLEIF contributed to this lookup, kept strictly separate from the
- * national-register profile.
- *
- * This is its own block rather than fields merged into `profile` precisely so
- * the UI cannot accidentally present an LEI-sourced address as a filed register
- * address. Every field here is `global_id_registry` provenance.
- */
-export interface GleifView {
-  outcome: GleifResolution["outcome"];
-  explanation: string;
-  attribution: string;
-  coverageCaveat: string;
-  /** Licence position for the GLEIF data itself. */
-  licence: string;
-  licenceUrl: string;
-  marketingBasis: string;
-  /** Present when GLEIF resolved a single entity. */
-  identity?: {
-    lei: string;
-    legalName: ProvenancedField<string>;
-    jurisdiction: ProvenancedField<string>;
-    jurisdictionLabel: string;
-    localRegistryNumber: ProvenancedField<string>;
-    legalAddress: ProvenancedField<string>;
-    entityStatus: ProvenancedField<string>;
-    lastUpdated?: string;
-    corroborationLevel: CorroborationLevel;
-    /** Plain-English weight of the GLEIF record, shown verbatim. */
-    corroborationWording: string;
-  };
-  /** Present on "ambiguous" so the user can choose rather than us guessing. */
-  candidates: {
-    lei: string;
-    legalName: string;
-    country?: string;
-    countryLabel: string;
-    localRegistryNumber?: string;
-    legalAddress?: string;
-    entityStatus?: string;
-    corroborationLevel: CorroborationLevel;
-  }[];
-  /** How the national register was then queried, in plain English. */
-  routing?: {
-    /** "number" when we handed the register an identifier, "name" otherwise. */
-    mode: "number" | "name" | "not_attempted";
-    jurisdiction?: Jurisdiction;
-    /** Set when a number existed but could not be used, explaining why. */
-    numberUnusableReason?: string;
-    detail: string;
-  };
-}
-
-const GLEIF_SOURCE_LABEL = "GLEIF LEI index";
-
-/** Build the GLEIF block from a resolution, with every field provenance-tagged. */
-function toGleifView(res: GleifResolution, routing?: GleifView["routing"]): GleifView {
-  const rec = res.record;
-  return {
-    outcome: res.outcome,
-    explanation: res.explanation,
-    attribution: res.attribution,
-    coverageCaveat: res.coverageCaveat,
-    licence: GLEIF_PROVENANCE.licence,
-    licenceUrl: GLEIF_PROVENANCE.licenceUrl,
-    marketingBasis: gleifMarketingBasis(),
-    identity: rec
-      ? {
-          lei: rec.lei,
-          legalName: field(rec.legalName, "global_id_registry", GLEIF_SOURCE_LABEL),
-          jurisdiction: field(rec.jurisdictionRaw || rec.country, "global_id_registry", GLEIF_SOURCE_LABEL),
-          jurisdictionLabel: countryLabel(rec.country),
-          localRegistryNumber: field(
-            rec.registeredAs,
-            "global_id_registry",
-            GLEIF_SOURCE_LABEL,
-            rec.registeredAs
-              ? "The company's number in its own national register, as GLEIF holds it. Not itself a register record."
-              : "GLEIF holds no local registry number for this entity.",
-          ),
-          legalAddress: field(rec.legalAddress, "global_id_registry", GLEIF_SOURCE_LABEL),
-          entityStatus: field(rec.entityStatus, "global_id_registry", GLEIF_SOURCE_LABEL),
-          lastUpdated: rec.lastUpdated,
-          corroborationLevel: rec.corroborationLevel,
-          corroborationWording: corroborationWording(rec.corroborationLevel),
-        }
-      : undefined,
-    candidates: res.candidates.map(c => ({
-      lei: c.lei,
-      legalName: c.legalName,
-      country: c.country,
-      countryLabel: countryLabel(c.country),
-      localRegistryNumber: c.registeredAs,
-      legalAddress: c.legalAddress,
-      entityStatus: c.entityStatus,
-      corroborationLevel: c.corroborationLevel,
-    })),
-    routing,
-  };
-}
-
 export interface LookupResult {
-  /**
-   * "matched" | "needs_review" | "no_match" | "unavailable" | "jurisdiction_unknown"
-   * | "identified_no_register" — GLEIF told us who and where the company is, but
-   *   that country's register cannot be searched from here. Reported honestly
-   *   instead of quietly substituting web search.
-   */
-  outcome:
-    | ResolutionResult["outcome"]
-    | "unavailable"
-    | "jurisdiction_unknown"
-    | "identified_no_register";
+  /** "matched" | "needs_review" | "no_match" | "unavailable" | "jurisdiction_unknown" */
+  outcome: ResolutionResult["outcome"] | "unavailable" | "jurisdiction_unknown";
   explanation: string;
   jurisdiction?: Jurisdiction;
   jurisdictionLabel?: string;
@@ -558,11 +417,6 @@ export interface LookupResult {
   profile?: CompanyProfileView;
   matchScore?: number;
   matchReasons?: string[];
-  /**
-   * Whether identity rests on a registry number or on name similarity. Passed
-   * through from resolution so the UI never presents a number match as a weak one.
-   */
-  matchBasis?: ResolutionResult["matchBasis"];
   /** Populated on "needs_review"/"no_match" so the user can choose. */
   candidates: {
     registryNumber: string;
@@ -573,11 +427,6 @@ export interface LookupResult {
     score: number;
     reasons: string[];
   }[];
-  /**
-   * What the global LEI index contributed, if it was consulted. Always separate
-   * from `profile`: GLEIF is an identifier registry, not a company register.
-   */
-  gleif?: GleifView;
   /** True when the answer came from our cache rather than a live register call. */
   fromCache: boolean;
   cachedAt?: number;
@@ -611,132 +460,6 @@ export interface LookupInput {
   jurisdiction?: Jurisdiction;
   /** Skip the cache and force a live register call. */
   refresh?: boolean;
-  /**
-   * Consult the GLEIF LEI index before the national register.
-   *
-   * Defaults to true. It is worth the extra call because it converts a fuzzy
-   * name into a registry number and can establish the country when we could not
-   * otherwise, but it stays switchable so a caller that already holds a registry
-   * number does not pay for a lookup it does not need.
-   */
-  useGleif?: boolean;
-}
-
-/**
- * Everything the GLEIF step decided, in one value.
- *
- * `view` is what the UI shows; the other fields tell the register step how to
- * query. Kept as one object so the routing decision and the explanation shown to
- * the user cannot drift apart.
- */
-interface GleifStep {
-  view: GleifView;
-  record?: GleifRecord;
-  /** Country GLEIF established, when it did. */
-  country?: string;
-  /** The query to hand the adapter — a registry number or an exact legal name. */
-  adapterQuery?: string;
-  /** Set only when `adapterQuery` is a registry number. */
-  expectedRegistryNumber?: string;
-  /** Region hint derived from GLEIF's legal address. */
-  regionHint?: string;
-}
-
-/**
- * Run the GLEIF pre-resolution step and work out how to query the register.
- *
- * Returns undefined when GLEIF contributed nothing usable, in which case the
- * caller carries on with the plain name-based path exactly as before. A GLEIF
- * failure must never make a lookup worse than not calling GLEIF at all.
- */
-async function runGleifStep(
-  name: string,
-  countryHint: Jurisdiction | undefined,
-  region: string | undefined,
-): Promise<GleifStep | undefined> {
-  let res: GleifResolution;
-  try {
-    res = await resolveViaGleif(name, { country: countryHint });
-  } catch {
-    // resolveViaGleif already converts failure into an "unavailable" outcome, so
-    // reaching here means something unexpected. Degrade silently to the old path
-    // rather than failing the whole lookup.
-    return undefined;
-  }
-
-  if (res.outcome !== "resolved" || !res.record) {
-    // Ambiguous / no_lei / unavailable: nothing to route by, but the reasoning is
-    // still shown so the user knows GLEIF was asked and what it said.
-    return {
-      view: toGleifView(res, {
-        mode: "not_attempted",
-        detail:
-          res.outcome === "ambiguous"
-            ? "No identifier was taken, so the register was searched by the name you gave."
-            : "The register was searched by the name you gave.",
-      }),
-    };
-  }
-
-  const rec = res.record;
-  const country = rec.country;
-  const adapterJurisdiction =
-    country && Object.prototype.hasOwnProperty.call(ADAPTERS, country)
-      ? (country as Jurisdiction)
-      : undefined;
-
-  // GLEIF found the company in a country we cannot query. The routing block says
-  // so; the caller turns this into the `identified_no_register` outcome.
-  if (!adapterJurisdiction) {
-    return {
-      view: toGleifView(res, {
-        mode: "not_attempted",
-        detail: registerGapReason(country),
-      }),
-      record: rec,
-      country,
-    };
-  }
-
-  // Prefer the registry number, but only where the adapter can really use it.
-  const normalized = isNumberSearchable(adapterJurisdiction)
-    ? normalizeRegistryNumber(adapterJurisdiction, rec.registeredAs)
-    : undefined;
-  const blocked = numberRouteBlockedReason(adapterJurisdiction, rec.registeredAs);
-
-  if (normalized) {
-    return {
-      view: toGleifView(res, {
-        mode: "number",
-        jurisdiction: adapterJurisdiction,
-        detail:
-          `${ADAPTERS[adapterJurisdiction].sourceRegister} was queried by registry number ${normalized} ` +
-          "rather than by name, so the match does not depend on name similarity.",
-      }),
-      record: rec,
-      country,
-      adapterQuery: normalized,
-      expectedRegistryNumber: normalized,
-      regionHint: region,
-    };
-  }
-
-  // Fall back to GLEIF's exact FILED legal name, which is still better than raw
-  // user input ("Infosys" -> "INFOSYS LIMITED"), plus its city as a region hint.
-  return {
-    view: toGleifView(res, {
-      mode: "name",
-      jurisdiction: adapterJurisdiction,
-      numberUnusableReason: blocked,
-      detail:
-        `${ADAPTERS[adapterJurisdiction].sourceRegister} was searched using the exact legal name GLEIF holds ` +
-        `("${rec.legalName}")${rec.city ? ` and its city (${rec.city})` : ""}.`,
-    }),
-    record: rec,
-    country,
-    adapterQuery: rec.legalName,
-    regionHint: region || rec.city,
-  };
 }
 
 /**
@@ -755,39 +478,7 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
     };
   }
 
-  const hinted = input.jurisdiction || inferJurisdiction(input.region) || inferJurisdiction(name);
-
-  // GLEIF runs BEFORE the register, because its whole value is deciding which
-  // register to ask and with what key. It is skipped only when explicitly off.
-  const gleifStep =
-    input.useGleif === false ? undefined : await runGleifStep(name, hinted, input.region);
-
-  // GLEIF can establish a country we could not infer ourselves.
-  const gleifCountry = gleifStep?.country;
-  const gleifJurisdiction =
-    gleifCountry && Object.prototype.hasOwnProperty.call(ADAPTERS, gleifCountry)
-      ? (gleifCountry as Jurisdiction)
-      : undefined;
-  const jurisdiction = hinted || gleifJurisdiction;
-
-  // GLEIF identified the company, but in a country whose register we cannot
-  // search. Say exactly that. The one thing we must not do is quietly substitute
-  // web search and let it read as though a register answered.
-  if (!jurisdiction && gleifStep?.record) {
-    const rec = gleifStep.record;
-    return {
-      outcome: "identified_no_register",
-      explanation:
-        `Identified via its LEI as ${rec.legalName} in ${countryLabel(rec.country)}, but its national ` +
-        `register is not searchable here. ${registerGapReason(rec.country)} ` +
-        "Nothing below is a register-confirmed fact about this company beyond what the LEI index itself publishes.",
-      candidates: [],
-      gleif: gleifStep.view,
-      fromCache: false,
-      unavailableRegisters: unavailableList(),
-    };
-  }
-
+  const jurisdiction = input.jurisdiction || inferJurisdiction(input.region) || inferJurisdiction(name);
   if (!jurisdiction) {
     // Derived from the adapter table so this copy can never drift out of date as
     // registers are added.
@@ -800,23 +491,10 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
         "The country could not be established from the name or location given, and guessing risks searching the wrong national register. " +
         `Choose one of: ${choices}.`,
       candidates: [],
-      gleif: gleifStep?.view,
       fromCache: false,
       unavailableRegisters: unavailableList(),
     };
   }
-
-  /*
-   * The GLEIF routing hints are only valid for the jurisdiction GLEIF itself
-   * resolved. If the user pinned a different country, its registry number must
-   * not be carried across — a UK company number means nothing to the Czech
-   * register.
-   */
-  const routable = gleifStep && (!gleifStep.country || gleifStep.country === jurisdiction);
-  const searchQuery = (routable && gleifStep?.adapterQuery) || name;
-  const expectedRegistryNumber = routable ? gleifStep?.expectedRegistryNumber : undefined;
-  const regionHint = (routable && gleifStep?.regionHint) || input.region;
-  const gleifView = gleifStep?.view;
 
   const adapter = ADAPTERS[jurisdiction];
   if (!adapter.isAvailable()) {
@@ -829,7 +507,6 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
       jurisdictionLabel: JURISDICTION_LABEL[jurisdiction],
       sourceRegister: adapter.sourceRegister,
       candidates: [],
-      gleif: gleifView,
       fromCache: false,
       unavailableRegisters: unavailableList(),
     };
@@ -837,13 +514,7 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
 
   // Cache first, unless a refresh was explicitly requested.
   if (!input.refresh) {
-    // When GLEIF gave us a number, the cache can be hit exactly rather than by
-    // name, which is both cheaper and not subject to name ambiguity.
-    const cached = expectedRegistryNumber
-      ? await db
-          .findCachedEntity(jurisdiction, expectedRegistryNumber)
-          .then(r => (r ? [r] : []))
-      : await db.findCachedEntitiesByName(jurisdiction, normalizeCompanyName(searchQuery), 10);
+    const cached = await db.findCachedEntitiesByName(jurisdiction, normalizeCompanyName(name), 10);
     const fresh = cached.filter(
       r => Date.now() - new Date(r.capturedAt).getTime() < cacheTtlDays(jurisdiction) * 86_400_000,
     );
@@ -851,13 +522,7 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
       const entities = await Promise.all(
         fresh.map(async r => fromCache(r, await db.listCompanyOfficers(r.id))),
       );
-      const resolution = resolveEntity({
-        query: searchQuery,
-        region: regionHint,
-        jurisdiction,
-        candidates: entities,
-        expectedRegistryNumber,
-      });
+      const resolution = resolveEntity({ query: name, region: input.region, jurisdiction, candidates: entities });
       if (resolution.outcome === "matched" && resolution.best) {
         return {
           outcome: "matched",
@@ -868,9 +533,7 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
           profile: toProfileView(resolution.best.entity),
           matchScore: resolution.best.score,
           matchReasons: resolution.best.reasons,
-          matchBasis: resolution.matchBasis,
           candidates: toCandidateViews(resolution.candidates),
-          gleif: gleifView,
           fromCache: true,
           cachedAt: new Date(fresh[0].capturedAt).getTime(),
           unavailableRegisters: unavailableList(),
@@ -881,7 +544,7 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
 
   let candidates: RegistryEntity[] = [];
   try {
-    candidates = await adapter.search(searchQuery, { region: regionHint, limit: 10 });
+    candidates = await adapter.search(name, { region: input.region, limit: 10 });
   } catch (err) {
     return {
       outcome: "unavailable",
@@ -892,19 +555,12 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
       jurisdictionLabel: JURISDICTION_LABEL[jurisdiction],
       sourceRegister: adapter.sourceRegister,
       candidates: [],
-      gleif: gleifView,
       fromCache: false,
       unavailableRegisters: unavailableList(),
     };
   }
 
-  const resolution = resolveEntity({
-    query: searchQuery,
-    region: regionHint,
-    jurisdiction,
-    candidates,
-    expectedRegistryNumber,
-  });
+  const resolution = resolveEntity({ query: name, region: input.region, jurisdiction, candidates });
 
   // Cache whatever the register returned, match or not — it is all real data.
   for (const c of candidates.slice(0, 5)) {
@@ -920,7 +576,6 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
     jurisdictionLabel: JURISDICTION_LABEL[jurisdiction],
     sourceRegister: adapter.sourceRegister,
     candidates: toCandidateViews(resolution.candidates),
-    gleif: gleifView,
     fromCache: false,
     unavailableRegisters: unavailableList(),
   };
@@ -933,24 +588,6 @@ export async function lookupCompany(input: LookupInput): Promise<LookupResult> {
       profile: toProfileView(resolution.best.entity),
       matchScore: resolution.best.score,
       matchReasons: resolution.best.reasons,
-      matchBasis: resolution.matchBasis,
-    };
-  }
-
-  /*
-   * Special case worth stating plainly: GLEIF was confident, the register was
-   * then asked by NUMBER, and the register still returned nothing matching. That
-   * is a real and interesting disagreement between two official sources, not a
-   * simple "not found", so the explanation says which is which.
-   */
-  if (expectedRegistryNumber && resolution.outcome === "no_match") {
-    return {
-      ...base,
-      outcome: "no_match",
-      explanation:
-        `GLEIF holds registry number ${expectedRegistryNumber} for this company, but ` +
-        `${adapter.sourceRegister} returned no matching record for that number. The two official sources ` +
-        "disagree, so nothing is reported as confirmed.",
     };
   }
 

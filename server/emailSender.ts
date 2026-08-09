@@ -11,7 +11,6 @@
  */
 
 import { isSuppressed, recordSent } from "./deliverabilityStore";
-import { buildOptOutBlock, getPublicBaseUrl } from "./outreachSettings";
 
 export type SendEmailResult =
   | { ok: true; id: string }
@@ -46,14 +45,6 @@ export async function sendEmail(opts: {
   text: string;
   /** Skip the suppression check. Only for transactional mail to the app owner. */
   bypassSuppression?: boolean;
-  /**
-   * Cold outreach to a lead, as opposed to transactional mail to the owner.
-   *
-   * When true, the message gets a visible unsubscribe footer and the
-   * `List-Unsubscribe` headers. Defaults to false so alert and test mail sent to
-   * the owner never carries a link that would suppress their own address.
-   */
-  outreach?: boolean;
 }): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
@@ -80,26 +71,6 @@ export async function sendEmail(opts: {
     }
   }
 
-  // Cold outreach must always carry a way out. Assembled here rather than at the
-  // call sites so that a future send path cannot forget it.
-  let text = opts.text;
-  let html = textToHtml(opts.text);
-  let listHeaders: Record<string, string> | undefined;
-  if (opts.outreach) {
-    try {
-      const baseUrl = await getPublicBaseUrl();
-      const optOut = buildOptOutBlock(baseUrl, opts.to);
-      text = `${opts.text}${optOut.text}`;
-      html = `${textToHtml(opts.text)}${optOut.html}`;
-      listHeaders = optOut.headers;
-    } catch (err) {
-      // Never send outreach without an opt-out: that is the exact compliance
-      // failure this exists to prevent. Refuse instead of degrading silently.
-      console.error("[Email] Could not build unsubscribe link, refusing to send outreach:", err);
-      return { ok: false, reason: "Not sent — could not build an unsubscribe link for this message" };
-    }
-  }
-
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -110,9 +81,8 @@ export async function sendEmail(opts: {
       from,
       to: [opts.to],
       subject: opts.subject,
-      text,
-      html,
-      ...(listHeaders ? { headers: listHeaders } : {}),
+      text: opts.text,
+      html: textToHtml(opts.text),
     }),
   });
   if (!res.ok) {

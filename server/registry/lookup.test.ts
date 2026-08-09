@@ -1,27 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { RegistryEntity } from "./types";
-import type { GleifRecord, GleifResolution } from "./gleif";
-
-/** GLEIF's own boilerplate. Only the wiring matters here, not the exact wording. */
-const GLEIF_BOILERPLATE = {
-  explanation: "stub",
-  attribution: "stub attribution",
-  coverageCaveat: "stub caveat",
-};
-
-// GLEIF pre-resolution now runs ahead of the national adapters, so without this
-// stub every lookup here would reach the live GLEIF API: slow, rate limited, and
-// dependent on someone else's uptime for assertions about our own logic.
-//
-// The default is "GLEIF found nothing", which reproduces the adapter-only path the
-// pre-existing expectations in this file were written against. Tests that care
-// about pre-resolution set `gleifResolution` themselves.
-let gleifResolution: GleifResolution = { outcome: "no_lei", candidates: [], ...GLEIF_BOILERPLATE };
-const resolveViaGleifMock = vi.fn(async () => gleifResolution);
-vi.mock("./gleif", async () => {
-  const actual = await vi.importActual<typeof import("./gleif")>("./gleif");
-  return { ...actual, resolveViaGleif: () => resolveViaGleifMock() };
-});
 
 // The DB layer is stubbed: these tests are about provenance and honesty rules,
 // not persistence. Cache reads return nothing so the adapter path is exercised.
@@ -124,8 +102,6 @@ beforeEach(() => {
   ukThrows = undefined;
   ukResults = [];
   inResults = [];
-  gleifResolution = { outcome: "no_lei", candidates: [], ...GLEIF_BOILERPLATE };
-  resolveViaGleifMock.mockClear();
 });
 
 describe("staleness and freshness wording", () => {
@@ -263,75 +239,5 @@ describe("lookupCompany jurisdiction handling", () => {
     ukResults = [ukEntity()];
     const r = await lookupCompany({ companyName: "Monzo Bank Limited", jurisdiction: "GB" });
     expect(r.unavailableRegisters.some(u => /France/.test(u.label))).toBe(true);
-  });
-});
-
-/**
- * Builds a resolved GLEIF result. Note the register number lives in `registeredAs`
- * (GLEIF's own term for "number in the entity's own national register") — that is
- * the field the routing layer reads.
- */
-function gleifResolved(over: Partial<GleifRecord> = {}): GleifResolution {
-  return {
-    outcome: "resolved",
-    candidates: [],
-    ...GLEIF_BOILERPLATE,
-    record: {
-      lei: "G5GSEF7VJP5I7OUK5573",
-      legalName: "BARCLAYS BANK PLC",
-      country: "GB",
-      registeredAs: "01026167",
-      registrationStatus: "ISSUED",
-      entityStatus: "ACTIVE",
-      corroborationLevel: "FULLY_CORROBORATED",
-      city: "London",
-      ...over,
-    },
-  };
-}
-
-describe("GLEIF pre-resolution", () => {
-  it("is skipped entirely when the caller opts out", async () => {
-    ukResults = [ukEntity()];
-    await lookupCompany({ companyName: "Monzo Bank Limited", jurisdiction: "GB", useGleif: false });
-    expect(resolveViaGleifMock).not.toHaveBeenCalled();
-  });
-
-  it("establishes the jurisdiction when the user gave no hint, instead of giving up", async () => {
-    // This is the whole point of the layer: "Barclays Bank" with no country used to
-    // be jurisdiction_unknown.
-    gleifResolution = gleifResolved();
-    ukResults = [ukEntity({ registryNumber: "01026167", legalName: "BARCLAYS BANK PLC" })];
-    const r = await lookupCompany({ companyName: "Barclays Bank" });
-    expect(r.jurisdiction).toBe("GB");
-    expect(r.outcome).toBe("matched");
-    expect(r.gleif?.outcome).toBe("resolved");
-    expect(r.gleif?.identity?.lei).toBe("G5GSEF7VJP5I7OUK5573");
-    // The register was queried by number, not by the user's loose name.
-    expect(r.gleif?.routing?.mode).toBe("number");
-  });
-
-  it("reports identified_no_register for a jurisdiction with no adapter, never a silent web fallback", async () => {
-    // Singapore: GLEIF knows the entity, we have no live register for it. The user
-    // must be told that plainly rather than handed enrichment dressed as registry data.
-    gleifResolution = gleifResolved({ country: "SG", legalName: "SEA LIMITED", registeredAs: "201314437H" });
-    const r = await lookupCompany({ companyName: "Sea Limited" });
-    expect(r.outcome).toBe("identified_no_register");
-    expect(r.profile).toBeUndefined();
-    expect(r.gleif?.identity?.lei).toBeTruthy();
-    expect(r.gleif?.routing?.mode).toBe("not_attempted");
-  });
-
-  it("still returns jurisdiction_unknown when GLEIF has no LEI either", async () => {
-    const r = await lookupCompany({ companyName: "Acme Trading" });
-    expect(r.outcome).toBe("jurisdiction_unknown");
-    expect(r.gleif?.outcome).toBe("no_lei");
-  });
-
-  it("does not let a GLEIF outage break the adapter path", async () => {
-    gleifResolution = { outcome: "unavailable", candidates: [], ...GLEIF_BOILERPLATE };
-    ukResults = [ukEntity()];
-    const r = await lookupCompany({ companyName: "Monzo Bank Limited", jurisdiction: "GB" });
-    expect(r.outcome).toBe("matched");
   });
 });
