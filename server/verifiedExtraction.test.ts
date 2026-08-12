@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { inspectEmail, verifyPhone, verifyEmail, verifyEmailDeep } from "./contactVerification";
-import { dedupePeople, type VerifiedPerson } from "./verifiedExtraction";
+import { dedupePeople, sanitizeContactCandidates, type VerifiedPerson } from "./verifiedExtraction";
 
 vi.mock("node:dns", () => ({
   promises: {
@@ -248,5 +248,18 @@ describe("dedupePeople (founder vs current director)", () => {
     expect(out).toHaveLength(1);
     expect(out[0].role).toBe("current");
     expect(out[0].title).toBe("Director");
+  });
+});
+
+describe("sanitizeContactCandidates", () => {
+  it("drops malformed nested values while keeping usable contacts", () => {
+    expect(sanitizeContactCandidates([
+      { value: undefined, source: "broken" },
+      { value: "  contact@example.com  ", source: undefined },
+      null,
+      { value: 123, source: "invalid" },
+    ], "verified research")).toEqual([
+      { value: "contact@example.com", source: "verified research" },
+    ]);
   });
 });

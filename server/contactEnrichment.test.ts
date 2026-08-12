@@ -105,6 +105,19 @@ describe("sanitizeEnrichment", () => {
     expect(out.foundOnWeb).toBe(false);
   });
 
+  it("drops malformed nested Gemini fields without failing the full run", () => {
+    const out = sanitizeEnrichment({
+      emails: [{ value: undefined, source: "site" }, { value: "info@realco.in", source: undefined }],
+      phones: [{ value: undefined, source: "site" }, { value: "+91 91720 45678", source: undefined }],
+      management: [{ name: undefined, title: "Director", source: "registry" }, { name: "Ravi Sharma", title: undefined, source: undefined }],
+      summary: undefined,
+    } as never, true);
+    expect(out.emails).toEqual([{ value: "info@realco.in", source: "web research" }]);
+    expect(out.phones).toEqual([{ value: "+91 91720 45678", source: "web research" }]);
+    expect(out.management).toEqual([{ name: "Ravi Sharma", title: "", source: "web research" }]);
+    expect(out.summary).toBe("");
+  });
+
   it("keeps all distinct genuine emails/phones up to the caps (nothing found gets dropped)", () => {
     const emails = Array.from({ length: 6 }, (_, i) => ({ value: `dept${i}@growmaxindia.co.in`, source: `site page ${i}` }));
     const phones = Array.from({ length: 5 }, (_, i) => ({ value: `+91 11410 199${30 + i}`, source: `listing ${i}` }));

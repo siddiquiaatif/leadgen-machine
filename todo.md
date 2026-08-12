@@ -562,3 +562,9 @@ and neither can be honestly ticked from this sandbox.
 - [x] Inspect the reported Find Contact failure through current logs and the Gemini-only request path without starting a new enrichment run. The production log contains no retained request failure; the path sends three Gemini calls in parallel, which can hit free-tier short-window limits together.
 - [x] Apply the smallest correction needed for the failing contact-research flow. Research passes now run sequentially, model choice is delegated to the working Gemini model walk, and failures persist a safe actionable reason instead of a generic retry message.
 - [x] Run focused tests and a non-extraction validation. All 16 contact-enrichment tests and TypeScript checks pass; the edited server restarted cleanly at 11:16:45 without a new route error. No lead enrichment or extraction was run.
+
+## Controlled localhost extraction test
+
+- [x] Create one isolated test lead and capture its baseline database state.
+- [x] Run Find Contact followed by Extract Verified Info once through the local application path.
+- [x] Inspect persisted results, remove the test lead and dependent records, and report the observed outcome. The run completed successfully for Balaji Wafers; the lead and its two activity rows were verified deleted afterwards.

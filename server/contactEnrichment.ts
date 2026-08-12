@@ -89,41 +89,51 @@ interface RawEnrichment {
   summary: string;
 }
 
+/** Gemini can return an object that nominally matches the requested schema but
+ * omits a nested field. Treat that one record as unusable, never as a reason to
+ * discard the entire contact-research run. */
+function stringField(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
 /** Filter raw AI output through strict validators; drop anything masked/partial. */
 export function sanitizeEnrichment(raw: RawEnrichment, foundOnWeb: boolean): EnrichedContact {
   const seenEmails = new Set<string>();
   const emails = (raw.emails || []).filter(e => {
-    const key = e.value.trim().toLowerCase();
-    if (!isValidEmail(e.value) || seenEmails.has(key)) return false;
+    const value = stringField(e?.value);
+    const key = value.trim().toLowerCase();
+    if (!isValidEmail(value) || seenEmails.has(key)) return false;
     seenEmails.add(key);
     return true;
-  }).slice(0, 20).map(e => ({ value: e.value.trim(), source: (e.source || "web research").slice(0, 300) }));
+  }).slice(0, 20).map(e => ({ value: stringField(e?.value).trim(), source: (stringField(e?.source) || "web research").slice(0, 300) }));
 
   const seenPhones = new Set<string>();
   const phones = (raw.phones || []).filter(p => {
-    const key = p.value.replace(/\D/g, "");
-    if (!isValidPhone(p.value) || seenPhones.has(key)) return false;
+    const value = stringField(p?.value);
+    const key = value.replace(/\D/g, "");
+    if (!isValidPhone(value) || seenPhones.has(key)) return false;
     seenPhones.add(key);
     return true;
-  }).slice(0, 20).map(p => ({ value: p.value.trim(), source: (p.source || "web research").slice(0, 300) }));
+  }).slice(0, 20).map(p => ({ value: stringField(p?.value).trim(), source: (stringField(p?.source) || "web research").slice(0, 300) }));
 
   const seenPeople = new Set<string>();
   const management = (raw.management || []).filter(m => {
-    const key = m.name.trim().toLowerCase();
-    if (!isValidName(m.name) || seenPeople.has(key)) return false;
+    const name = stringField(m?.name);
+    const key = name.trim().toLowerCase();
+    if (!isValidName(name) || seenPeople.has(key)) return false;
     seenPeople.add(key);
     return true;
   }).slice(0, 15).map(m => ({
-    name: m.name.trim(),
-    title: (m.title || "").trim().slice(0, 150),
-    source: (m.source || "web research").slice(0, 300),
+    name: stringField(m?.name).trim(),
+    title: stringField(m?.title).trim().slice(0, 150),
+    source: (stringField(m?.source) || "web research").slice(0, 300),
   }));
 
   return {
     emails,
     phones,
     management,
-    summary: (raw.summary || "").slice(0, 2000),
+    summary: stringField(raw.summary).slice(0, 2000),
     foundOnWeb,
     enrichedAt: Date.now(),
   };

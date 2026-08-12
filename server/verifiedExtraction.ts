@@ -162,6 +162,26 @@ interface RawExtract {
   summary: string;
 }
 
+/**
+ * Gemini can return syntactically valid JSON while omitting a nested string
+ * field. Keep the usable records and drop only malformed values; never let a
+ * missing `value` turn into an application-wide `.trim()` failure.
+ */
+function stringField(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+export function sanitizeContactCandidates(input: unknown, fallbackSource: string): { value: string; source: string }[] {
+  if (!Array.isArray(input)) return [];
+  return input.flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const record = item as { value?: unknown; source?: unknown };
+    const value = stringField(record.value).trim();
+    if (!value) return [];
+    return [{ value, source: (stringField(record.source) || fallbackSource).slice(0, 300) }];
+  });
+}
+
 function normalizeRole(role: string): "founder" | "current" | "both" {
   const r = (role || "").toLowerCase();
   if (r.includes("both")) return "both";
@@ -474,33 +494,39 @@ Return empty arrays rather than guesses.`,
     );
     throw new Error("Verified extraction returned an unexpected response — please try again.");
   }
-  raw = parsed.data;
+  raw = (parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? parsed.data : {}) as RawExtract;
   if (parsed.repaired) {
     console.warn("[verifiedExtraction] recovered a truncated response for", lead.companyName);
   }
 
-  const companyDomain = domainOf(raw.companyDomain || lead.website || "");
+  const companyDomain = domainOf(stringField(raw.companyDomain) || lead.website || "");
 
   // Verify people's contacts
   const verifyStart = Date.now();
   const people: VerifiedPerson[] = [];
-  for (const p of (raw.people || []).slice(0, 15)) {
-    if (!isValidName(p.name)) continue;
+  for (const candidate of (Array.isArray(raw.people) ? raw.people : []).slice(0, 15)) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const p = candidate as Partial<RawPerson>;
+    const name = stringField(p.name);
+    if (!isValidName(name)) continue;
+    const source = stringField(p.source) || "leadership research";
+    const rawEmails = Array.isArray(p.emails) ? p.emails : [];
+    const rawPhones = Array.isArray(p.phones) ? p.phones : [];
     const emails = (await Promise.all(
-      (p.emails || []).slice(0, 6).map(e => toVerifiedEmail(e, p.source || "leadership research", companyDomain)),
+      rawEmails.slice(0, 6).map(e => toVerifiedEmail(stringField(e), source, companyDomain)),
     )).filter((e): e is VerifiedEmail => !!e);
-    const phones = (p.phones || []).slice(0, 6)
-      .map(ph => toVerifiedPhone(ph, p.source || "leadership research"))
+    const phones = rawPhones.slice(0, 6)
+      .map(ph => toVerifiedPhone(stringField(ph), source))
       .filter((x): x is VerifiedPhone => !!x);
     people.push({
-      name: p.name.trim(),
-      title: (p.title || "").trim().slice(0, 200),
-      role: normalizeRole(p.role),
-      since: /^\d{4}$/.test((p.since || "").trim()) ? p.since.trim() : "",
+      name: name.trim(),
+      title: stringField(p.title).trim().slice(0, 200),
+      role: normalizeRole(stringField(p.role)),
+      since: /^\d{4}$/.test(stringField(p.since).trim()) ? stringField(p.since).trim() : "",
       emails,
       phones,
-      linkedinUrl: /^https?:\/\/(www\.)?linkedin\.com\//i.test((p.linkedinUrl || "").trim()) ? p.linkedinUrl.trim() : "",
-      source: (p.source || "leadership research").slice(0, 300),
+      linkedinUrl: /^https?:\/\/(www\.)?linkedin\.com\//i.test(stringField(p.linkedinUrl).trim()) ? stringField(p.linkedinUrl).trim() : "",
+      source: source.slice(0, 300),
     });
   }
 
@@ -509,12 +535,12 @@ Return empty arrays rather than guesses.`,
   // Verify company-level channels, folding in anything already enriched so
   // nothing genuine is lost (the user asked to keep multiple data points).
   const emailCandidates: { value: string; source: string }[] = [
-    ...(raw.companyEmails || []),
-    ...(enrichment?.emails || []),
+    ...sanitizeContactCandidates(raw.companyEmails, "verified research"),
+    ...sanitizeContactCandidates(enrichment?.emails, "contact research"),
   ];
   const phoneCandidates: { value: string; source: string }[] = [
-    ...(raw.companyPhones || []),
-    ...(enrichment?.phones || []),
+    ...sanitizeContactCandidates(raw.companyPhones, "verified research"),
+    ...sanitizeContactCandidates(enrichment?.phones, "contact research"),
   ];
 
   const peopleEmails = new Set(dedupedPeople.flatMap(p => p.emails.map(e => e.value.toLowerCase())));
@@ -576,16 +602,16 @@ Return empty arrays rather than guesses.`,
 
   return {
     companyDomain,
-    legalName: (raw.legalName || "").trim().slice(0, 300),
+    legalName: stringField(raw.legalName).trim().slice(0, 300),
     profile: {
-      industry: condenseIndustry(raw.industry),
-      location: cleanProfileValue(raw.location, 255),
-      companySize: cleanProfileValue(raw.companySize, 100),
+      industry: condenseIndustry(stringField(raw.industry)),
+      location: cleanProfileValue(stringField(raw.location), 255),
+      companySize: cleanProfileValue(stringField(raw.companySize), 100),
     },
     people: dedupedPeople,
     companyEmails,
     companyPhones,
-    summary: (raw.summary || "").slice(0, 2000),
+    summary: stringField(raw.summary).slice(0, 2000),
     stats: {
       verifiedEmails: allEmails.filter(e => e.status === "verified").length,
       riskyEmails: allEmails.filter(e => e.status === "risky").length,
