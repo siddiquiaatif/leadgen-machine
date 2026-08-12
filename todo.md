@@ -544,3 +544,10 @@ and neither can be honestly ticked from this sandbox.
 - [x] Route the existing LLM call contract through the user's Gemini API key only; exclude the built-in endpoint, Groq and OpenRouter.
 - [x] Walk Gemini models on per-model quota/retirement responses while stripping unsupported `web_search` tools without enabling paid Google grounding.
 - [x] Add focused provider-routing tests and run one minimal live Gemini probe. The probe returned `GEMINI_OK` from `gemini-3.1-flash-lite` in 866 ms; no contact-research or extraction run was made, preserving quota.
+
+## Google authentication replacement
+
+- [x] Inspect the existing Manus OAuth paths, database identity model, and available Google OAuth configuration.
+- [x] Replace Manus login and callback routes with Google OAuth while preserving existing user access and protected procedures.
+- [x] Remove Manus-specific login UI and add a Google sign-in entry point.
+- [x] Add focused authentication tests and verify the production callback route. `googleAuth.test.ts` and logout tests pass; the live starter returns Google’s OAuth URL with `https://leadg.manus.space/api/auth/google/callback`.

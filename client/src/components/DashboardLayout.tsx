@@ -109,7 +109,7 @@ export default function DashboardLayout({
                 size="lg"
                 className="font-mono-label text-xs h-12 px-10"
               >
-                Sign in to start
+                Continue with Google
               </Button>
             </div>
           </div>
