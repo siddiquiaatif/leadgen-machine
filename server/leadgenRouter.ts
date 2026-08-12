@@ -15,6 +15,20 @@ const stageEnum = z.enum(["new", "researched", "outreach_sent", "follow_up", "me
 const channelEnum = z.enum(["email", "linkedin", "sms"]);
 const meetingEnum = z.enum(["none", "requested", "confirmed", "completed"]);
 
+function safeContactFailureReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (/api key|credential|configured/i.test(message)) {
+    return "Gemini API key is unavailable. Add or update it in Settings, then try again.";
+  }
+  if (/429|quota|rate.limit|resource_exhausted/i.test(message)) {
+    return "Gemini is temporarily rate-limited. Wait a moment, then try again.";
+  }
+  if (/no research content|no usable answer|empty answer/i.test(message)) {
+    return "Gemini returned no usable research content. Try again with the company website or location saved on the lead.";
+  }
+  return "Gemini could not complete contact research. Try again in a moment.";
+}
+
 async function requireLead(leadId: number, userId: number) {
   const lead = await db.getLead(leadId, userId);
   if (!lead) throw new TRPCError({ code: "NOT_FOUND", message: "Lead not found" });
@@ -84,7 +98,21 @@ export async function runContactEnrichment(userId: number, leadId: number) {
     await db.logActivity({ userId, leadId, type: "contact_enriched", detail: `Contact info researched for ${lead.companyName}: ${counts}` });
     return { ok: true as const, leadId, emails: result.emails.length, phones: result.phones.length, management: result.management.length };
   } catch (err) {
-    await db.updateLead(leadId, userId, { enrichmentStatus: "failed" });
+    const failureReason = safeContactFailureReason(err);
+    const failure: EnrichedContact = {
+      emails: [],
+      phones: [],
+      management: [],
+      summary: failureReason,
+      foundOnWeb: false,
+      enrichedAt: Date.now(),
+      failureReason,
+    };
+    await db.updateLead(leadId, userId, {
+      enrichmentStatus: "failed",
+      contactEnrichment: JSON.stringify(failure),
+    });
+    await db.logActivity({ userId, leadId, type: "contact_enrichment_failed", detail: failureReason });
     throw err;
   }
 }

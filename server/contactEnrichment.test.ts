@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
+import { enrichLeadContacts, isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 
 describe("isValidEmail", () => {
   it("accepts complete real-looking emails", () => {
@@ -184,6 +184,7 @@ describe("enrichment.run no-overwrite behavior", () => {
     updateLead.mockClear();
     logActivity.mockClear();
     getLead.mockReset();
+    vi.mocked(enrichLeadContacts).mockResolvedValue(enriched);
   });
 
   async function runFor(lead: ReturnType<typeof makeLead>) {
@@ -231,5 +232,17 @@ describe("enrichment.run no-overwrite behavior", () => {
     expect(updates.jobTitle).toBeUndefined();
     expect(updates.enrichmentStatus).toBe("done");
     expect(typeof updates.contactEnrichment).toBe("string");
+  });
+
+  it("persists a safe, actionable reason when background contact research fails", async () => {
+    vi.mocked(enrichLeadContacts).mockRejectedValueOnce(new Error("429 RESOURCE_EXHAUSTED"));
+    const r = await runFor(makeLead());
+    expect(r.started).toBe(true);
+    const finalUpdate = updateLead.mock.calls.at(-1) as unknown[];
+    const updates = finalUpdate[2] as Record<string, unknown>;
+    expect(updates.enrichmentStatus).toBe("failed");
+    const stored = JSON.parse(String(updates.contactEnrichment));
+    expect(stored.failureReason).toContain("temporarily rate-limited");
+    expect(logActivity).toHaveBeenCalledWith(expect.objectContaining({ type: "contact_enrichment_failed" }));
   });
 });

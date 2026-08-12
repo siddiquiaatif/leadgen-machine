@@ -551,3 +551,14 @@ and neither can be honestly ticked from this sandbox.
 - [x] Replace Manus login and callback routes with Google OAuth while preserving existing user access and protected procedures.
 - [x] Remove Manus-specific login UI and add a Google sign-in entry point.
 - [x] Add focused authentication tests and verify the production callback route. `googleAuth.test.ts` and logout tests pass; the live starter returns Google’s OAuth URL with `https://leadg.manus.space/api/auth/google/callback`.
+
+## Google OAuth redirect configuration
+
+- [x] Confirm the exact callback address emitted from each deployed domain after the reported `redirect_uri_mismatch`.
+- [x] Provide the required Google Cloud Console redirect-URI entries and verify the authorization request after the user applies them. The deployed leadg handoff reaches Google’s sign-in HTML with no `redirect_uri_mismatch` response.
+
+## Find Contact recovery
+
+- [x] Inspect the reported Find Contact failure through current logs and the Gemini-only request path without starting a new enrichment run. The production log contains no retained request failure; the path sends three Gemini calls in parallel, which can hit free-tier short-window limits together.
+- [x] Apply the smallest correction needed for the failing contact-research flow. Research passes now run sequentially, model choice is delegated to the working Gemini model walk, and failures persist a safe actionable reason instead of a generic retry message.
+- [x] Run focused tests and a non-extraction validation. All 16 contact-enrichment tests and TypeScript checks pass; the edited server restarted cleanly at 11:16:45 without a new route error. No lead enrichment or extraction was run.

@@ -78,6 +78,8 @@ export interface EnrichedContact {
   summary: string;
   foundOnWeb: boolean;
   enrichedAt: number;
+  /** Present only when the background research run could not complete. */
+  failureReason?: string;
 }
 
 interface RawEnrichment {
@@ -152,27 +154,36 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
     `Find ALL published email addresses and phone numbers on the official domain of the business below. First identify its real official website domain, then search for every departmental and role email published anywhere on that domain or in registry filings and directories — e.g. info@, contact@, sales@, support@, legal@, hr@, careers@, accounts@, admin@, and any person-specific addresses — plus every phone/landline/mobile/WhatsApp number published on the site (header, footer, contact page, branch pages). Report each with its exact source page. Only COMPLETE addresses and numbers; skip anything masked or partial.\n\n${leadIdentity(lead)}`,
   ];
 
-  // Run all research passes in parallel — each is independent web research.
-  const settled = await Promise.allSettled(passes.map(prompt =>
-    invokeLLM({
-      model: "gemini-3-flash-preview",
-      messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
-      tools: [{ type: "web_search" } as never],
-    }),
-  ));
+  // Gemini's free tier applies short-window request limits per model. Run these
+  // independent passes one at a time rather than sending a three-request burst
+  // that can leave every pass rejected before the model walk has a chance to help.
   const findings: string[] = [];
   let anyFound = false;
-  for (const s of settled) {
-    if (s.status !== "fulfilled") continue;
-    const text = textContent(s.value.choices[0]?.message?.content).trim();
-    if (text) {
-      findings.push(text);
-      if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
+  const failures: string[] = [];
+  for (const prompt of passes) {
+    try {
+      const response = await invokeLLM({
+        messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
+        // The Gemini adapter strips this legacy provider-side-search declaration.
+        // It never enables paid Google Search grounding.
+        tools: [{ type: "web_search" } as never],
+      });
+      const text = textContent(response.choices[0]?.message?.content).trim();
+      if (text) {
+        findings.push(text);
+        if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
+      } else {
+        failures.push("Gemini returned no research content");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Gemini request failed";
+      failures.push(message.slice(0, 240));
     }
   }
 
   if (findings.length === 0) {
-    throw new Error("Contact research failed — please try again in a moment.");
+    const reason = failures[0] || "Gemini did not return research content";
+    throw new Error(`Gemini contact research could not complete: ${reason}`);
   }
 
   // Structured extraction with strict anti-masking instructions
