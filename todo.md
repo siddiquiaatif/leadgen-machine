@@ -538,3 +538,9 @@ and neither can be honestly ticked from this sandbox.
       duplicate-ping guard is unit-tested and mutation-tested, but the real race is cross-process
       (dev server vs cron worker) and cannot be reproduced in-process, because the `inFlight` lock
       makes a second same-process drain return "busy".
+
+## Gemini-only recovery for 68af2aa1
+
+- [x] Route the existing LLM call contract through the user's Gemini API key only; exclude the built-in endpoint, Groq and OpenRouter.
+- [x] Walk Gemini models on per-model quota/retirement responses while stripping unsupported `web_search` tools without enabling paid Google grounding.
+- [x] Add focused provider-routing tests and run one minimal live Gemini probe. The probe returned `GEMINI_OK` from `gemini-3.1-flash-lite` in 866 ms; no contact-research or extraction run was made, preserving quota.
