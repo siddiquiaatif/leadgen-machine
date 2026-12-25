@@ -1,1 +1,0 @@
-ALTER TABLE `bulk_jobs` MODIFY COLUMN `status` enum('queued','running','paused','done','failed','cancelled') NOT NULL DEFAULT 'queued';

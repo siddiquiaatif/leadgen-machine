@@ -50,34 +50,6 @@
       "when": 1785603154228,
       "tag": "0006_goofy_triton",
       "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "5",
-      "when": 1785612343332,
-      "tag": "0007_concerned_mauler",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "5",
-      "when": 1785613512328,
-      "tag": "0008_majestic_steve_rogers",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "5",
-      "when": 1785621667786,
-      "tag": "0009_plain_puff_adder",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "5",
-      "when": 1785671121127,
-      "tag": "0010_motionless_agent_brand",
-      "breakpoints": true
     }
   ]
 }

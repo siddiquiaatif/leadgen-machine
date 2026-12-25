@@ -12,9 +12,6 @@ export default function AnalyticsPage() {
     { productId: activeProductId },
     { enabled: !!activeProductId },
   );
-  // Deliverability is account-wide — an address bounces regardless of which
-  // product the outreach belonged to — so this query is not product-scoped.
-  const { data: deliver } = trpc.deliverability.stats.useQuery();
 
   if (products.length === 0) {
     return (
@@ -131,24 +128,6 @@ export default function AnalyticsPage() {
                   })}
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div className="mt-8">
-            <div className="flex items-center gap-2 mb-2">
-              <span className="swiss-square" />
-              <h2 className="swiss-heading text-lg">Email Deliverability</h2>
-            </div>
-            <p className="text-xs text-muted-foreground mb-4 leading-relaxed max-w-2xl">
-              Only a real send can prove a mailbox exists. Mailbox-level SMTP probing is blocked
-              on this host, so an address starts as "domain checked only" and is upgraded to proven
-              once a delivery or bounce comes back from your actual outreach.
-            </p>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <StatBlock label="Proven Deliverable" value={deliver?.confirmedDeliverable ?? 0} accent />
-              <StatBlock label="Proven Invalid" value={deliver?.confirmedInvalid ?? 0} />
-              <StatBlock label="Suppressed" value={deliver?.suppressed ?? 0} />
-              <StatBlock label="Domain Checked Only" value={deliver?.assessedOnly ?? 0} />
             </div>
           </div>
         </>

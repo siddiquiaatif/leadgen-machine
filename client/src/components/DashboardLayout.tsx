@@ -16,6 +16,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
+  SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
 import { startLogin } from "@/const";
@@ -26,10 +27,8 @@ import {
   Columns3,
   FileText,
   Inbox,
-  Landmark,
   LayoutDashboard,
   LogOut,
-  Menu,
   Package,
   PanelLeft,
   Upload,
@@ -45,7 +44,6 @@ const menuItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/" },
   { icon: Package, label: "Products", path: "/products" },
   { icon: Users, label: "Leads", path: "/leads" },
-  { icon: Landmark, label: "Registry Lookup", path: "/lookup" },
   { icon: Upload, label: "Imports", path: "/imports" },
   { icon: Columns3, label: "Pipeline", path: "/pipeline" },
   { icon: Inbox, label: "Inbox", path: "/inbox" },
@@ -151,7 +149,7 @@ function DashboardLayoutContent({
 }: DashboardLayoutContentProps) {
   const { user, logout } = useAuth();
   const [location, setLocation] = useLocation();
-  const { state, toggleSidebar, setOpenMobile } = useSidebar();
+  const { state, toggleSidebar } = useSidebar();
   const isCollapsed = state === "collapsed";
   const [isResizing, setIsResizing] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -226,7 +224,7 @@ function DashboardLayoutContent({
             </div>
           </SidebarHeader>
 
-      <SidebarContent className="gap-0">
+          <SidebarContent className="gap-0">
             <SidebarMenu className="px-2 py-1">
               {menuItems.map(item => {
                 const isActive = location === item.path;
@@ -234,14 +232,9 @@ function DashboardLayoutContent({
                   <SidebarMenuItem key={item.path}>
                     <SidebarMenuButton
                       isActive={isActive}
-                      onClick={() => {
-                        setLocation(item.path);
-                        // On mobile the nav is an overlay drawer — close it once a
-                        // destination is chosen, otherwise it covers the page.
-                        setOpenMobile(false);
-                      }}
+                      onClick={() => setLocation(item.path)}
                       tooltip={item.label}
-                      className={`h-11 md:h-10 transition-all font-mono-label text-xs ${isActive ? "border-l-2 border-primary" : ""}`}
+                      className={`h-10 transition-all font-mono-label text-xs ${isActive ? "border-l-2 border-primary" : ""}`}
                     >
                       <item.icon
                         className={`h-4 w-4 ${isActive ? "text-primary" : ""}`}
@@ -302,41 +295,20 @@ function DashboardLayoutContent({
 
       <SidebarInset>
         {isMobile && (
-          <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b border-border bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:backdrop-blur">
-            <button
-              type="button"
-              onClick={toggleSidebar}
-              aria-label="Open navigation"
-              className="h-10 w-10 shrink-0 flex items-center justify-center border border-border bg-background transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              style={{ transitionDuration: "160ms" }}
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="swiss-square shrink-0" />
-              <span className="swiss-heading text-sm truncate">
-                {activeMenuItem?.label ?? "Leadline"}
-              </span>
+          <div className="flex border-b h-14 items-center justify-between bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:backdrop-blur sticky top-0 z-40">
+            <div className="flex items-center gap-2">
+              <SidebarTrigger className="h-9 w-9 rounded-lg bg-background" />
+              <div className="flex items-center gap-3">
+                <div className="flex flex-col gap-1">
+                  <span className="tracking-tight text-foreground">
+                    {activeMenuItem?.label ?? "Menu"}
+                  </span>
+                </div>
+              </div>
             </div>
-
-            {inboxOpenCount > 0 && location !== "/inbox" ? (
-              <button
-                type="button"
-                onClick={() => setLocation("/inbox")}
-                aria-label={`${inboxOpenCount} open replies`}
-                className="h-10 shrink-0 flex items-center gap-1.5 border border-border bg-background px-2.5 transition-transform active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                style={{ transitionDuration: "160ms" }}
-              >
-                <Inbox className="h-4 w-4" />
-                <span className="font-mono-label text-[9px] bg-primary text-primary-foreground px-1.5 py-0.5 min-w-[1.25rem] text-center">
-                  {inboxOpenCount}
-                </span>
-              </button>
-            ) : null}
-          </header>
+          </div>
         )}
-        <main className="flex-1 min-w-0 p-3 sm:p-4">{children}</main>
+        <main className="flex-1 p-4">{children}</main>
       </SidebarInset>
     </>
   );

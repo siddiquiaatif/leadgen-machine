@@ -7,8 +7,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  *     cursor, and each drain advances only one batch
  *   - the cursor persists per lead, so a killed request never repeats work
  *   - failures of a single lead do not stop the job
- *   - pause/resume/cancel respect ownership and job state
- *   - stopping a job early is recorded as `cancelled`, never as a completion
+ *   - pause/resume/dismiss respect ownership and job state
  *   - jobs of other users are invisible and untouchable
  * ------------------------------------------------------------------ */
 
@@ -23,7 +22,7 @@ type JobRow = {
   doneCount: number;
   failedCount: number;
   skippedCount: number;
-  status: "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+  status: "queued" | "running" | "paused" | "done" | "failed";
   lastError: string | null;
   lastBatchAt: Date | null;
   finishedAt: Date | null;
@@ -69,19 +68,6 @@ const dbMock = vi.hoisted(() => ({
   updateBulkJob: vi.fn(async (id: number, data: Record<string, unknown>) => {
     const job = state.jobs.find(j => j.id === id);
     if (job) Object.assign(job, data);
-  }),
-  /**
-   * Mirrors the real conditional UPDATE: a job only moves to a terminal state if
-   * it is still queued/running, and the boolean tells the single winning caller it
-   * may announce completion. Faking this as an unconditional write would hide the
-   * exact double-notification bug the claim exists to prevent.
-   */
-  finishBulkJob: vi.fn(async (id: number, userId: number, status: string) => {
-    const job = state.jobs.find(j => j.id === id && j.userId === userId);
-    if (!job) return false;
-    if (!["queued", "running"].includes(job.status as string)) return false;
-    Object.assign(job, { status, finishedAt: new Date() });
-    return true;
   }),
   listBulkJobs: vi.fn(async (userId: number, productId?: number, limit = 20) =>
     state.jobs
@@ -176,14 +162,11 @@ describe("queued bulk actions", () => {
   });
 
   it("drains one batch per call and resumes exactly where it stopped", async () => {
-    // Derived from BATCH_SIZE so this keeps testing "two full batches, then a
-    // remainder" regardless of batch/concurrency tuning.
-    const total = BATCH_SIZE.research * 2 + 5;
-    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(total) });
+    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(25) });
 
     const first = await drainBulkJob(job.id, 7);
     expect(first.processed).toBe(BATCH_SIZE.research);
-    expect(first.remaining).toBe(total - BATCH_SIZE.research);
+    expect(first.remaining).toBe(25 - BATCH_SIZE.research);
     expect(first.status).toBe("running");
 
     const second = await drainBulkJob(job.id, 7);
@@ -237,13 +220,7 @@ describe("queued bulk actions", () => {
   });
 
   it("stops draining a paused job and resumes from the cursor", async () => {
-    // Two full batches plus a remainder, so the post-resume drain processes a
-    // whole batch again rather than a short tail.
-    const job = await caller().create({
-      kind: "research",
-      productId: 3,
-      leadIds: range(BATCH_SIZE.research * 2 + 5),
-    });
+    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(25) });
     await drainBulkJob(job.id, 7);
     const processed = state.researched.length;
 
@@ -288,73 +265,13 @@ describe("queued bulk actions", () => {
     expect(state.researched).toHaveLength(0);
   });
 
-  it("cancel stops a job from being drained again", async () => {
+  it("dismiss stops a job from being drained again", async () => {
     const job = await caller().create({ kind: "research", productId: 3, leadIds: range(20) });
     await drainBulkJob(job.id, 7);
-    await caller().cancel({ jobId: job.id });
+    await caller().dismiss({ jobId: job.id });
     const after = await drainBulkJob(job.id, 7);
     expect(after.processed).toBe(0);
     expect(after.reason).toBe("not-active");
     expect(await caller().listActive({})).toHaveLength(0);
-  });
-
-  /* --------------------------------------------------------------- *
-   * Regression: stopping a running job used to be recorded as "done".
-   * A 62-lead extraction stopped after 1 lead was reported to the user
-   * as complete, which is the worst kind of bug in a progress UI.
-   * --------------------------------------------------------------- */
-  it("cancelling a partly-processed job records it as cancelled, never as done", async () => {
-    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(62) });
-    await drainBulkJob(job.id, 7, 1); // one lead only
-
-    const stopped = await caller().cancel({ jobId: job.id });
-
-    expect(stopped.status).toBe("cancelled");
-    expect(stopped.status).not.toBe("done");
-    // Real counters survive: the user must still see 1 of 62.
-    expect(stopped.processed).toBe(1);
-    expect(stopped.total).toBe(62);
-    expect(stopped.doneCount).toBe(1);
-    expect(stopped.remaining).toBe(61);
-    // And the shaped job must openly say it did not finish.
-    expect(stopped.fullyProcessed).toBe(false);
-    expect(stopped.stoppedEarly).toBe(true);
-    // The percentage shown must be the honest one, not 100.
-    expect(stopped.percent).toBe(2);
-
-    const logged = state.activities.find(a => a.type === "bulk_job_cancelled");
-    expect(logged).toBeTruthy();
-    expect(String(logged?.detail)).toMatch(/1 of 62/);
-  });
-
-  it("cancelling a job that already processed everything reports a real completion", async () => {
-    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(3) });
-    await drainBulkJob(job.id, 7); // drains all 3
-
-    const closed = await caller().cancel({ jobId: job.id });
-    expect(closed.status).toBe("done");
-    expect(closed.fullyProcessed).toBe(true);
-    expect(closed.stoppedEarly).toBe(false);
-    expect(closed.percent).toBe(100);
-    // No cancellation was logged, because nothing was abandoned.
-    expect(state.activities.some(a => a.type === "bulk_job_cancelled")).toBe(false);
-  });
-
-  it("cancel is idempotent and never rewrites an already terminal status", async () => {
-    const job = await caller().create({ kind: "research", productId: 3, leadIds: range(10) });
-    await drainBulkJob(job.id, 7, 2);
-
-    const first = await caller().cancel({ jobId: job.id });
-    const second = await caller().cancel({ jobId: job.id });
-
-    expect(first.status).toBe("cancelled");
-    expect(second.status).toBe("cancelled");
-    expect(second.processed).toBe(first.processed);
-    expect(state.activities.filter(a => a.type === "bulk_job_cancelled")).toHaveLength(1);
-  });
-
-  it("refuses to cancel another user's job", async () => {
-    const job = await caller(7).create({ kind: "research", productId: 3, leadIds: range(5) });
-    await expect(caller(99).cancel({ jobId: job.id })).rejects.toThrow(/not found/i);
   });
 });

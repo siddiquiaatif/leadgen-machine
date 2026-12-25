@@ -1,12 +1,11 @@
-import { Fragment, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { useProducts } from "@/contexts/ProductContext";
-import { PageHeader, EmptyState, StageBadge, ProductSelector } from "@/components/leadline/SwissBits";
+import { PageHeader, EmptyState, ScoreBadge, StageBadge, SourceTag, ProductSelector } from "@/components/leadline/SwissBits";
 import { BulkImportDialog } from "@/components/leadline/BulkImportDialog";
 import { BulkJobProgress } from "@/components/leadline/BulkJobProgress";
-import { ExpandToggle, VerifiedCell, VerifiedDetail, type ExtractStatus } from "@/components/leadline/VerifiedRow";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,96 +36,27 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Download, ListChecks, Plus, RefreshCw, Search, SearchCheck, Send, ShieldCheck, Sparkles, Trash2, Upload, Wand2, X } from "lucide-react";
-import {
-  matchesVerifiedFilter,
-  needsProfileRefresh,
-  verifiedSummary,
-  VERIFIED_FILTER_HINTS,
-  VERIFIED_FILTER_LABELS,
-  VERIFIED_FILTER_OPTIONS,
-  type VerifiedFilter,
-} from "@shared/verifiedSummary";
-import { exportLeadsToExcel, type ExportableLead } from "@/lib/leadsExport";
+import { Download, ListChecks, Plus, Search, SearchCheck, Send, ShieldCheck, Sparkles, Star, Trash2, Upload, Wand2, X } from "lucide-react";
 
-/**
- * Industry / Location cell.
- *
- * A blank cell has two very different meanings and the user cannot tell them
- * apart from a bare dash: either nothing was ever gathered for this field, or
- * the lead was extracted before extraction collected company profile data at
- * all. The second case is fixable by re-running Extract verified, so it gets a
- * distinct marker and says so, instead of looking like a broken column.
- */
-function ProfileCell({
-  value,
-  stale,
-  field,
-  extracting,
-}: {
-  value: string | null | undefined;
-  stale: boolean;
-  field: "industry" | "location";
-  extracting?: boolean;
-}) {
-  const filled = !!value && !!value.trim();
-  return (
-    <td
-      className="p-3 hidden lg:table-cell text-muted-foreground max-w-[160px] truncate"
-      title={
-        filled
-          ? value!
-          : extracting
-            ? `Extraction is running — ${field} will fill in automatically when it finishes.`
-            : stale
-              ? `No ${field} yet — this lead was extracted before extraction collected company profile data. Select it and run Extract verified to fill this in.`
-              : `No ${field} on record for this lead.`
-      }
-    >
-      {filled
-        ? value
-        : extracting
-          ? <span className="font-mono-label text-[9px] text-muted-foreground animate-pulse">EXTRACTING…</span>
-          : stale
-            ? <span className="font-mono-label text-[9px] text-primary/70">RE-EXTRACT</span>
-            : "—"}
-    </td>
-  );
+/** Pull the Google rating out of a Places sourceDetail string, e.g. "… — rating 4.6 (120 reviews) — …" */
+export function extractRating(sourceDetail: string | null | undefined): number | null {
+  if (!sourceDetail) return null;
+  const m = sourceDetail.match(/rating\s+(\d+(?:\.\d+)?)/i);
+  return m ? parseFloat(m[1]) : null;
 }
 
 export default function LeadsPage() {
   const utils = trpc.useUtils();
-  const { products, activeProductId, isLoading: productsLoading } = useProducts();
+  const { products, activeProductId } = useProducts();
   const { data: leads, isLoading } = trpc.leadgen.leads.list.useQuery(
     { productId: activeProductId },
-    {
-      enabled: !!activeProductId,
-      /**
-       * Poll while ANY lead in the list has background work running, so finished
-       * results land in the table without a manual refresh — no matter whether
-       * the job was started here, on the lead detail page, or by the bulk queue
-       * in another tab. Polling stops as soon as nothing is in flight.
-       */
-      refetchInterval: q =>
-        (q.state.data ?? []).some(
-          l =>
-            l.enrichmentStatus === "enriching" ||
-            l.verifiedExtractStatus === "extracting" ||
-            l.researchStatus === "researching",
-        )
-          ? 4000
-          : false,
-      /**
-       * The detail page writes to the same rows while this list is unmounted.
-       * Invalidation alone only marks an inactive query stale, so without this
-       * the table could paint cached pre-extraction values on the way back.
-       */
-      refetchOnMount: "always",
-    },
+    { enabled: !!activeProductId },
   );
 
   const [search, setSearch] = useState("");
-  const [verifiedFilter, setVerifiedFilter] = useState<VerifiedFilter>("any");
+  const [scoreFilter, setScoreFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [ratingFilter, setRatingFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<string>("newest");
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -134,21 +64,11 @@ export default function LeadsPage() {
   const [discoverCount, setDiscoverCount] = useState("8");
   const [discoverMode, setDiscoverMode] = useState<"verified" | "ai">("verified");
   const [discoverLocation, setDiscoverLocation] = useState("");
-  /** Add-lead only collects the company name; verified extraction fills the rest. */
-  const [manualForm, setManualForm] = useState({ companyName: "" });
+  const [manualForm, setManualForm] = useState({ companyName: "", contactName: "", jobTitle: "", email: "", phone: "", website: "", industry: "", location: "" });
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulkStage, setBulkStage] = useState<string>("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  /** Lead ids whose verified detail row is open. */
-  const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
-  const toggleExpanded = (id: number) => {
-    setExpandedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
 
   const discoverMutation = trpc.leadgen.leads.discover.useMutation({
     onSuccess: r => {
@@ -169,27 +89,14 @@ export default function LeadsPage() {
     onError: e => toast.error(e.message),
   });
   const createMutation = trpc.leadgen.leads.create.useMutation({
-    onSuccess: r => {
+    onSuccess: () => {
       utils.leadgen.leads.list.invalidate();
-      toast.success(
-        r.extracting
-          ? "Lead added — extracting verified details now, the row fills in as they land"
-          : "Lead added, but verified extraction could not be started. Use RE-EXTRACT on the row to retry.",
-      );
+      toast.success("Lead added");
       setAddOpen(false);
-      setManualForm({ companyName: "" });
+      setManualForm({ companyName: "", contactName: "", jobTitle: "", email: "", phone: "", website: "", industry: "", location: "" });
     },
     onError: e => toast.error(e.message),
   });
-  /**
-   * Shared by the dialog button and the Enter key so both paths trim the name
-   * and request auto-extraction identically.
-   */
-  const submitManualLead = () => {
-    const companyName = manualForm.companyName.trim();
-    if (!companyName || !activeProductId || createMutation.isPending) return;
-    createMutation.mutate({ productId: activeProductId, companyName, autoExtract: true });
-  };
   const researchAllMutation = trpc.leadgen.research.runAll.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
@@ -236,23 +143,18 @@ export default function LeadsPage() {
   const bulkEnrichMutation = trpc.leadgen.enrichment.runBulk.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
-      // The detail page caches each lead separately; drop those too so opening
-      // a lead right after starting work here shows the fresh row, not a stale
-      // pre-extraction copy.
-      utils.leadgen.leads.get.invalidate();
       toast.success(`Deep contact research started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — results appear on each lead in 1–2 minutes`);
       setSelectedIds(new Set());
     },
-    onError: e => { utils.leadgen.leads.list.invalidate(); utils.leadgen.leads.get.invalidate(); toast.error(e.message); },
+    onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
   });
   const bulkExtractMutation = trpc.leadgen.enrichment.extractVerifiedBulk.useMutation({
     onSuccess: r => {
       utils.leadgen.leads.list.invalidate();
-      utils.leadgen.leads.get.invalidate();
-      toast.success(`Verified extraction started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — the table fills in as each one finishes`);
+      toast.success(`Verified extraction started for ${r.started} lead${r.started === 1 ? "" : "s"}${r.failed.length > 0 ? ` — ${r.failed.length} failed to start` : ""} — open each lead to see the verified block`);
       setSelectedIds(new Set());
     },
-    onError: e => { utils.leadgen.leads.list.invalidate(); utils.leadgen.leads.get.invalidate(); toast.error(e.message); },
+    onError: e => { utils.leadgen.leads.list.invalidate(); toast.error(e.message); },
   });
 
   /**
@@ -265,52 +167,28 @@ export default function LeadsPage() {
     onSuccess: job => {
       utils.leadgen.bulkActions.listActive.invalidate();
       utils.leadgen.leads.list.invalidate();
-      utils.leadgen.leads.get.invalidate();
       toast.success(`${job.label} queued for ${job.total} leads — progress shows above the table, and it keeps running if you close the tab`);
       setSelectedIds(new Set());
     },
     onError: e => toast.error(e.message),
   });
 
-  /**
-   * Stale sweep. The count comes from the server rather than from the rows
-   * currently loaded in the table, so it stays right even when a filter or the
-   * page size hides some of the stale leads.
-   */
-  const staleCountQuery = trpc.leadgen.bulkActions.staleCount.useQuery(
-    { productId: activeProductId ?? 0 },
-    { enabled: !!activeProductId },
-  );
-  const staleCount = staleCountQuery.data?.count ?? 0;
-  const [staleConfirmOpen, setStaleConfirmOpen] = useState(false);
-
-  const queueStaleMutation = trpc.leadgen.bulkActions.queueStaleReextract.useMutation({
-    onSuccess: r => {
-      utils.leadgen.bulkActions.listActive.invalidate();
-      utils.leadgen.bulkActions.staleCount.invalidate();
-      utils.leadgen.leads.list.invalidate();
-      utils.leadgen.leads.get.invalidate();
-      setStaleConfirmOpen(false);
-      toast.success(
-        `Re-extract queued for ${r.queued} stale lead${r.queued === 1 ? "" : "s"}`
-        + (r.totalStale > r.queued ? ` — ${r.totalStale - r.queued} beyond the per-job cap, run again after this one` : "")
-        + " — progress shows above the table",
-      );
-    },
-    onError: e => { setStaleConfirmOpen(false); toast.error(e.message); },
-  });
-
   const filtered = useMemo(() => {
     let list = leads ?? [];
-    // Runs on the same distillation the expanded row and the Excel export use,
-    // so the filter can never disagree with what the user actually sees.
-    if (verifiedFilter !== "any") {
-      list = list.filter(l =>
-        matchesVerifiedFilter(
-          verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website }),
-          verifiedFilter,
-        ),
-      );
+    if (scoreFilter !== "all") {
+      list = scoreFilter === "unscored"
+        ? list.filter(l => !l.scoreLabel)
+        : list.filter(l => l.scoreLabel === scoreFilter);
+    }
+    if (sourceFilter !== "all") {
+      list = list.filter(l => l.source === sourceFilter);
+    }
+    if (ratingFilter !== "all") {
+      const min = parseFloat(ratingFilter);
+      list = list.filter(l => {
+        const r = extractRating(l.sourceDetail);
+        return r !== null && r >= min;
+      });
     }
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -323,6 +201,12 @@ export default function LeadsPage() {
     }
     const sorted = [...list];
     switch (sortBy) {
+      case "rating":
+        sorted.sort((a, b) => (extractRating(b.sourceDetail) ?? -1) - (extractRating(a.sourceDetail) ?? -1));
+        break;
+      case "score":
+        sorted.sort((a, b) => (b.scoreValue ?? -1) - (a.scoreValue ?? -1));
+        break;
       case "company":
         sorted.sort((a, b) => a.companyName.localeCompare(b.companyName));
         break;
@@ -330,7 +214,7 @@ export default function LeadsPage() {
         sorted.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     }
     return sorted;
-  }, [leads, search, verifiedFilter, sortBy]);
+  }, [leads, search, scoreFilter, sourceFilter, ratingFilter, sortBy]);
 
   const unresearchedCount = (leads ?? []).filter(l => l.researchStatus === "pending" || l.researchStatus === "failed").length;
 
@@ -387,12 +271,29 @@ export default function LeadsPage() {
 
   const handleExportSelected = () => {
     if (selCount === 0) return;
-    try {
-      const n = exportLeadsToExcel(selectedLeads as ExportableLead[], "leads-selected");
-      toast.success(`${n} selected lead${n === 1 ? "" : "s"} exported to Excel`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Export failed");
-    }
+    const esc = (v: unknown): string => {
+      const s = v == null ? "" : String(v);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = [
+      "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
+      "Industry", "Company Size", "Location", "Google Rating", "Source", "Source Detail",
+      "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
+    ];
+    const rows = selectedLeads.map(l => [
+      l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
+      l.industry, l.companySize, l.location, extractRating(l.sourceDetail) ?? "", l.source, l.sourceDetail,
+      l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
+    ].map(esc).join(","));
+    const csv = [header.map(esc).join(","), ...rows].join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `leads-selected-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`${selCount} selected lead${selCount === 1 ? "" : "s"} exported`);
   };
 
   const [exporting, setExporting] = useState(false);
@@ -403,29 +304,33 @@ export default function LeadsPage() {
     }
     setExporting(true);
     try {
-      const n = exportLeadsToExcel(filtered as ExportableLead[], "leads-export");
-      toast.success(`${n} lead${n === 1 ? "" : "s"} exported to Excel (respects current filters)`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Export failed");
+      const esc = (v: unknown): string => {
+        const s = v == null ? "" : String(v);
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header = [
+        "Company", "Contact", "Job Title", "Email", "Phone", "Website", "LinkedIn",
+        "Industry", "Company Size", "Location", "Google Rating", "Source", "Source Detail",
+        "Score", "Score Value", "Score Reasoning", "Stage", "Company Background", "Pain Points", "ICP Relevance",
+      ];
+      const rows = filtered.map(l => [
+        l.companyName, l.contactName, l.jobTitle, l.email, l.phone, l.website, l.linkedinUrl,
+        l.industry, l.companySize, l.location, extractRating(l.sourceDetail) ?? "", l.source, l.sourceDetail,
+        l.scoreLabel, l.scoreValue, l.scoreReasoning, l.stage, l.companyBackground, l.painPoints, l.icpRelevance,
+      ].map(esc).join(","));
+      const csv = [header.map(esc).join(","), ...rows].join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `leads-export-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`${filtered.length} lead${filtered.length === 1 ? "" : "s"} exported (respects current filters)`);
     } finally {
       setExporting(false);
     }
   };
-
-  // Only claim "no products" once the query has actually resolved — otherwise the
-  // first frame flashes the create-a-product empty state for existing users.
-  if (productsLoading) {
-    return (
-      <div className="container py-6">
-        <PageHeader title="Leads" subtitle="Discover, import, and manage leads" />
-        <div className="space-y-2">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-14 bg-muted/40 animate-pulse" />
-          ))}
-        </div>
-      </div>
-    );
-  }
 
   if (products.length === 0) {
     return (
@@ -469,34 +374,49 @@ export default function LeadsPage() {
       />
 
       {/* Toolbar */}
-      {/* On phones the four selects sit in a 2x2 grid at full width so each is
-          tappable; from sm up they return to a single inline row. */}
-      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3 mb-5">
-        <div className="relative col-span-2 sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
+      <div className="flex flex-wrap items-center gap-3 mb-5">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8 h-10" placeholder="Search company, contact, industry…" value={search} onChange={e => setSearch(e.target.value)} />
+          <Input className="pl-8" placeholder="Search company, contact, industry…" value={search} onChange={e => setSearch(e.target.value)} />
         </div>
-        <Select value={verifiedFilter} onValueChange={v => setVerifiedFilter(v as VerifiedFilter)}>
-          <SelectTrigger
-            className={`w-full h-10 sm:h-9 sm:w-[190px] font-mono-label text-xs ${verifiedFilter !== "any" ? "border-primary text-primary" : ""}`}
-            title={VERIFIED_FILTER_HINTS[verifiedFilter]}
-          >
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        <Select value={scoreFilter} onValueChange={setScoreFilter}>
+          <SelectTrigger className="w-[140px] font-mono-label text-xs">
             <SelectValue />
           </SelectTrigger>
-          {/* Items stay label-only: shadcn's SelectValue mirrors the selected
-              item's children, so any hint text placed here would overflow the
-              trigger. The explanation lives under the toolbar instead. */}
           <SelectContent>
-            {VERIFIED_FILTER_OPTIONS.map(opt => (
-              <SelectItem key={opt} value={opt} className="font-mono-label text-xs" title={VERIFIED_FILTER_HINTS[opt]}>
-                {VERIFIED_FILTER_LABELS[opt]}
-              </SelectItem>
-            ))}
+            <SelectItem value="all" className="font-mono-label text-xs">All scores</SelectItem>
+            <SelectItem value="hot" className="font-mono-label text-xs">Hot</SelectItem>
+            <SelectItem value="warm" className="font-mono-label text-xs">Warm</SelectItem>
+            <SelectItem value="cold" className="font-mono-label text-xs">Cold</SelectItem>
+            <SelectItem value="unscored" className="font-mono-label text-xs">Unscored</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={sourceFilter} onValueChange={setSourceFilter}>
+          <SelectTrigger className="w-[150px] font-mono-label text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className="font-mono-label text-xs">All sources</SelectItem>
+            <SelectItem value="places" className="font-mono-label text-xs">Verified (Places)</SelectItem>
+            <SelectItem value="web_search" className="font-mono-label text-xs">AI Discovery</SelectItem>
+            <SelectItem value="csv_import" className="font-mono-label text-xs">CSV Import</SelectItem>
+            <SelectItem value="manual" className="font-mono-label text-xs">Manual</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={ratingFilter} onValueChange={setRatingFilter}>
+          <SelectTrigger className="w-[140px] font-mono-label text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className="font-mono-label text-xs">Any rating</SelectItem>
+            <SelectItem value="4.5" className="font-mono-label text-xs">4.5+ stars</SelectItem>
+            <SelectItem value="4" className="font-mono-label text-xs">4.0+ stars</SelectItem>
+            <SelectItem value="3.5" className="font-mono-label text-xs">3.5+ stars</SelectItem>
+            <SelectItem value="3" className="font-mono-label text-xs">3.0+ stars</SelectItem>
           </SelectContent>
         </Select>
         <Select value={sortBy} onValueChange={setSortBy}>
-          <SelectTrigger className="w-full h-10 sm:h-9 sm:w-[150px] font-mono-label text-xs">
+          <SelectTrigger className="w-[150px] font-mono-label text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -520,92 +440,7 @@ export default function LeadsPage() {
       </div>
 
       {/* Bulk action toolbar */}
-      {/* One honest line explaining exactly what the active verification filter
-          admits, so "verified" is never mistaken for "extraction finished". */}
-      {verifiedFilter !== "any" && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 border-l-2 border-primary bg-primary/5 px-3 py-2">
-          <span className="font-mono-label text-[10px] text-primary">
-            {VERIFIED_FILTER_LABELS[verifiedFilter]}
-          </span>
-          <span className="text-xs text-muted-foreground">{VERIFIED_FILTER_HINTS[verifiedFilter]}</span>
-          <span className="font-mono-label text-[10px] text-muted-foreground">
-            {filtered.length} of {(leads ?? []).length} leads
-          </span>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="font-mono-label text-[10px] h-6 ml-auto"
-            onClick={() => setVerifiedFilter("any")}
-          >
-            <X className="h-3 w-3 mr-1" /> Clear
-          </Button>
-        </div>
-      )}
-
       <BulkJobProgress productId={activeProductId ?? undefined} />
-
-      {/* Stale sweep. Deliberately outside the selection toolbar: the whole point
-          is to act on every RE-EXTRACT row without hunting them down first. */}
-      {staleCount > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-4 border-l-2 border-amber-500 bg-amber-500/5 px-3 py-2">
-          <span className="font-mono-label text-[10px] text-amber-600 dark:text-amber-400">
-            {staleCount} STALE
-          </span>
-          <span className="text-xs text-muted-foreground">
-            Extracted before company facts were collected — re-extracting can fill their blank
-            Industry, Location and Size columns.
-            {staleCountQuery.data?.sample?.length
-              ? ` e.g. ${staleCountQuery.data.sample.join(", ")}`
-              : ""}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="font-mono-label text-[10px] h-7 ml-auto"
-            disabled={queueStaleMutation.isPending}
-            title={`Queue verified re-extraction for all ${staleCount} stale leads (about ${Math.max(1, Math.round(staleCount * 40 / 3 / 60))} min in the background)`}
-            onClick={() => setStaleConfirmOpen(true)}
-          >
-            <RefreshCw className="h-3 w-3 mr-1" />
-            {queueStaleMutation.isPending ? "Queueing…" : `Re-extract all stale (${staleCount})`}
-          </Button>
-        </div>
-      )}
-
-      <AlertDialog open={staleConfirmOpen} onOpenChange={setStaleConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Re-extract {staleCount} stale lead{staleCount === 1 ? "" : "s"}?</AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-2">
-                <p>
-                  These are the leads marked <span className="font-mono-label text-[10px]">RE-EXTRACT</span>:
-                  they were extracted before the pipeline collected company facts, so their blank
-                  columns may be fillable.
-                </p>
-                <p>
-                  This runs in the background and takes roughly{" "}
-                  <strong>{Math.max(1, Math.round(staleCount * 40 / 3 / 60))} minutes</strong> at
-                  about 40 seconds per lead, three at a time. You can close the tab — progress is
-                  saved after every batch and you will be notified when it finishes.
-                </p>
-                <p>
-                  Existing values are never overwritten; only empty fields get filled. Leads whose
-                  extract already ran on the current pipeline are left alone.
-                </p>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => activeProductId && queueStaleMutation.mutate({ productId: activeProductId })}
-            >
-              Re-extract {staleCount}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       {selCount > 0 && (
         <div className="flex flex-wrap items-center gap-2 mb-4 border border-primary bg-primary/5 px-3 py-2">
@@ -613,16 +448,6 @@ export default function LeadsPage() {
             <ListChecks className="h-3.5 w-3.5" /> {selCount} selected
           </span>
           <div className="h-4 w-px bg-border" />
-          <Button
-            size="sm"
-            className="font-mono-label text-[10px] h-7"
-            disabled={bulkBusy || queueBulkMutation.isPending}
-            title={actionHint("extract", "Run verified extraction one lead at a time: management/director, verified phones, emails and website — results fill the Verified column")}
-            onClick={() => runBulkAction("extract")}
-          >
-            <ShieldCheck className="h-3 w-3 mr-1" />
-            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})${selCount > SYNC_LIMIT.extract ? " ↻" : ""}`}
-          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -639,11 +464,11 @@ export default function LeadsPage() {
             variant="outline"
             className="font-mono-label text-[10px] h-7"
             disabled={bulkBusy || queueBulkMutation.isPending}
-            title={actionHint("sequence", "Sends outreach email: starts the Day 1/3/7 follow-up sequence for every selected lead. This does NOT extract contact data — use Extract verified for that.")}
+            title={actionHint("sequence", "Start the Day 1/3/7 follow-up sequence for every selected lead")}
             onClick={() => runBulkAction("sequence")}
           >
             <Send className="h-3 w-3 mr-1" />
-            {bulkSequenceMutation.isPending ? "Starting…" : `Start email sequence (${selCount})${selCount > SYNC_LIMIT.sequence ? " ↻" : ""}`}
+            {bulkSequenceMutation.isPending ? "Starting…" : `Start sequence (${selCount})${selCount > SYNC_LIMIT.sequence ? " ↻" : ""}`}
           </Button>
           <Button
             size="sm"
@@ -660,10 +485,21 @@ export default function LeadsPage() {
             size="sm"
             variant="outline"
             className="font-mono-label text-[10px] h-7"
+            disabled={bulkBusy || queueBulkMutation.isPending}
+            title={actionHint("extract", "Resolve founder vs current director and verify every email/phone")}
+            onClick={() => runBulkAction("extract")}
+          >
+            <ShieldCheck className="h-3 w-3 mr-1" />
+            {bulkExtractMutation.isPending ? "Extracting…" : `Extract verified (${selCount})${selCount > SYNC_LIMIT.extract ? " ↻" : ""}`}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-mono-label text-[10px] h-7"
             disabled={bulkBusy}
             onClick={handleExportSelected}
           >
-            <Download className="h-3 w-3 mr-1" /> Export Excel ({selCount})
+            <Download className="h-3 w-3 mr-1" /> Export selected
           </Button>
           <Select
             value={bulkStage}
@@ -711,27 +547,19 @@ export default function LeadsPage() {
         </div>
       ) : filtered.length === 0 ? (
         <EmptyState
-          title={(leads ?? []).length === 0
-            ? "No leads yet"
-            : verifiedFilter !== "any" ? `No leads match "${VERIFIED_FILTER_LABELS[verifiedFilter]}"` : "No matches"}
+          title={(leads ?? []).length === 0 ? "No leads yet" : "No matches"}
           description={(leads ?? []).length === 0
             ? "Use AI Discover to find leads matching your ICP, import a CSV, or add leads manually."
-            : verifiedFilter !== "any"
-              ? `${VERIFIED_FILTER_HINTS[verifiedFilter]} Select leads and run Extract verified to populate contact data, or clear this filter.`
-              : "No leads match the current search or filter."}
+            : "No leads match the current search or filter."}
           action={(leads ?? []).length === 0 ? (
             <Button className="font-mono-label text-xs" onClick={() => setDiscoverOpen(true)}>
               <Sparkles className="h-4 w-4 mr-1" /> AI Discover
-            </Button>
-          ) : verifiedFilter !== "any" ? (
-            <Button variant="outline" className="font-mono-label text-xs" onClick={() => setVerifiedFilter("any")}>
-              <X className="h-4 w-4 mr-1" /> Clear verification filter
             </Button>
           ) : undefined}
         />
       ) : (
         <div className="border border-border overflow-x-auto">
-          <table className="w-full min-w-[640px] text-sm">
+          <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-secondary/50">
                 <th className="p-3 w-10">
@@ -741,39 +569,24 @@ export default function LeadsPage() {
                     aria-label="Select all leads"
                   />
                 </th>
-                <th className="p-3 w-8" title="Expand to see management, verified phones, emails and website">
-                  <span className="sr-only">Expand verified details</span>
-                </th>
                 <th className="font-mono-label text-[9px] text-left p-3">Company</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Contact</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Industry</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Location</th>
+                <th className="font-mono-label text-[9px] text-left p-3 hidden lg:table-cell">Rating</th>
+                <th className="font-mono-label text-[9px] text-left p-3">Score</th>
                 <th className="font-mono-label text-[9px] text-left p-3 hidden sm:table-cell">Stage</th>
+                <th className="font-mono-label text-[9px] text-left p-3 hidden md:table-cell">Source</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {filtered.map(l => {
-                const summary = verifiedSummary({ verifiedExtract: l.verifiedExtract, website: l.website });
-                const staleProfile = needsProfileRefresh(l);
-                const extracting = l.verifiedExtractStatus === "extracting";
-                const expanded = expandedIds.has(l.id);
-                return (
-                <Fragment key={l.id}>
-                <tr className={`hover:bg-secondary/60 transition-colors ${selectedIds.has(l.id) ? "bg-primary/5" : ""}`}>
+              {filtered.map(l => (
+                <tr key={l.id} className={`hover:bg-secondary/60 transition-colors ${selectedIds.has(l.id) ? "bg-primary/5" : ""}`}>
                   <td className="p-3 w-10">
                     <Checkbox
                       checked={selectedIds.has(l.id)}
                       onCheckedChange={() => toggleSelect(l.id)}
                       aria-label={`Select ${l.companyName}`}
-                    />
-                  </td>
-                  <td className="p-3 w-8 align-top">
-                    <ExpandToggle
-                      status={(l.verifiedExtractStatus ?? "none") as ExtractStatus}
-                      summary={summary}
-                      expanded={expanded}
-                      onToggle={() => toggleExpanded(l.id)}
-                      companyName={l.companyName}
                     />
                   </td>
                   <td className="p-3">
@@ -786,52 +599,38 @@ export default function LeadsPage() {
                         {l.phone}
                       </a>
                     )}
-                    {/* Counts live next to the company name rather than in a
-                        far-right column, which needed horizontal scrolling to
-                        reach on every viewport once all columns were shown. */}
-                    {(summary.hasExtract || l.verifiedExtractStatus === "extracting" || l.verifiedExtractStatus === "failed") && (
-                      <div className="mt-1">
-                        <VerifiedCell
-                          status={(l.verifiedExtractStatus ?? "none") as ExtractStatus}
-                          summary={summary}
-                        />
-                      </div>
-                    )}
                   </td>
-                  <td className="p-3 hidden md:table-cell max-w-[240px]">
-                    <div>
-                      {l.contactName
-                        ? l.contactName
-                        : extracting
-                          ? <span className="font-mono-label text-[9px] text-muted-foreground animate-pulse">EXTRACTING…</span>
-                          : "—"}
-                    </div>
-                    <div className="text-xs text-muted-foreground truncate">{l.jobTitle || ""}</div>
+                  <td className="p-3 hidden md:table-cell">
+                    <div>{l.contactName || "—"}</div>
+                    <div className="text-xs text-muted-foreground">{l.jobTitle || ""}</div>
                     {l.phone && (
                       <a href={`tel:${l.phone.replace(/[^+\d]/g, "")}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors whitespace-nowrap" onClick={e => e.stopPropagation()}>
                         {l.phone}
                       </a>
                     )}
                     {l.email && (
-                      <a href={`mailto:${l.email}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors truncate" onClick={e => e.stopPropagation()} title={l.email}>
+                      <a href={`mailto:${l.email}`} className="block text-xs text-muted-foreground hover:text-primary transition-colors" onClick={e => e.stopPropagation()}>
                         {l.email}
                       </a>
                     )}
                   </td>
-                  <ProfileCell value={l.industry} stale={staleProfile} field="industry" extracting={extracting} />
-                  <ProfileCell value={l.location} stale={staleProfile} field="location" extracting={extracting} />
+                  <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.industry || "—"}</td>
+                  <td className="p-3 hidden lg:table-cell text-muted-foreground">{l.location || "—"}</td>
+                  <td className="p-3 hidden lg:table-cell">
+                    {(() => {
+                      const r = extractRating(l.sourceDetail);
+                      return r !== null ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium">
+                          <Star className="h-3 w-3 fill-amber-400 text-amber-400" /> {r.toFixed(1)}
+                        </span>
+                      ) : <span className="text-muted-foreground">—</span>;
+                    })()}
+                  </td>
+                  <td className="p-3"><ScoreBadge score={l.scoreLabel} /></td>
                   <td className="p-3 hidden sm:table-cell"><StageBadge stage={l.stage} /></td>
+                  <td className="p-3 hidden md:table-cell"><SourceTag source={l.source} /></td>
                 </tr>
-                {expanded && (
-                  <tr className={selectedIds.has(l.id) ? "bg-primary/5" : ""}>
-                    <td colSpan={7} className="p-0">
-                      <VerifiedDetail summary={summary} />
-                    </td>
-                  </tr>
-                )}
-                </Fragment>
-                );
-              })}
+              ))}
             </tbody>
           </table>
         </div>
@@ -971,40 +770,48 @@ export default function LeadsPage() {
               <span className="swiss-square" /> Add lead
             </DialogTitle>
           </DialogHeader>
-          {/* Name-only: everything else is filled by verified extraction, so
-              asking for contact/email/industry up front would just create
-              hand-typed values that the extractor then refuses to overwrite. */}
-          <div className="space-y-3">
-            <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2 space-y-1.5">
               <Label className="font-mono-label text-[10px]">Company name *</Label>
-              <Input
-                autoFocus
-                placeholder="e.g. Tata Consultancy Services"
-                value={manualForm.companyName}
-                onChange={e => setManualForm(f => ({ ...f, companyName: e.target.value }))}
-                onKeyDown={e => {
-                  if (e.key === "Enter" && manualForm.companyName.trim() && activeProductId && !createMutation.isPending) {
-                    submitManualLead();
-                  }
-                }}
-              />
+              <Input value={manualForm.companyName} onChange={e => setManualForm(f => ({ ...f, companyName: e.target.value }))} />
             </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              <SearchCheck className="inline h-3.5 w-3.5 mr-1 -mt-0.5 text-primary" />
-              The name is all we need. Contact, title, email, phone, website, industry, location
-              and company size are pulled by verified extraction and filled into the row
-              automatically. This runs in the background and usually takes under a minute — the
-              row appears straight away and shows <span className="font-mono-label">EXTRACTING</span> while it works.
-            </p>
+            <div className="space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Contact name</Label>
+              <Input value={manualForm.contactName} onChange={e => setManualForm(f => ({ ...f, contactName: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Job title</Label>
+              <Input value={manualForm.jobTitle} onChange={e => setManualForm(f => ({ ...f, jobTitle: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Email</Label>
+              <Input type="email" value={manualForm.email} onChange={e => setManualForm(f => ({ ...f, email: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Phone</Label>
+              <Input value={manualForm.phone} onChange={e => setManualForm(f => ({ ...f, phone: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Website</Label>
+              <Input value={manualForm.website} onChange={e => setManualForm(f => ({ ...f, website: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Industry</Label>
+              <Input value={manualForm.industry} onChange={e => setManualForm(f => ({ ...f, industry: e.target.value }))} />
+            </div>
+            <div className="col-span-2 space-y-1.5">
+              <Label className="font-mono-label text-[10px]">Location</Label>
+              <Input value={manualForm.location} onChange={e => setManualForm(f => ({ ...f, location: e.target.value }))} />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" className="font-mono-label text-xs" onClick={() => setAddOpen(false)}>Cancel</Button>
             <Button
               className="font-mono-label text-xs"
               disabled={createMutation.isPending || !manualForm.companyName.trim() || !activeProductId}
-              onClick={submitManualLead}
+              onClick={() => activeProductId && createMutation.mutate({ productId: activeProductId, ...manualForm })}
             >
-              {createMutation.isPending ? "Adding…" : "Add & extract"}
+              {createMutation.isPending ? "Adding…" : "Add lead"}
             </Button>
           </DialogFooter>
         </DialogContent>

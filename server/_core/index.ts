@@ -11,7 +11,6 @@ import { serveStatic, setupVite } from "./vite";
 import { handleScheduledFollowups } from "../scheduledFollowups";
 import { handleScheduledImportResearch } from "../importQueue";
 import { handleScheduledBulkActions } from "../bulkQueue";
-import { handleResendWebhook } from "../resendWebhook";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -35,9 +34,6 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 async function startServer() {
   const app = express();
   const server = createServer(app);
-  // Resend's webhook signature covers the raw bytes, so this route must be
-  // registered BEFORE express.json() replaces the body with a parsed object.
-  app.post("/api/webhooks/resend", express.raw({ type: "*/*", limit: "2mb" }), handleResendWebhook);
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));

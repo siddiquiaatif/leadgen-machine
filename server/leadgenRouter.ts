@@ -141,12 +141,6 @@ export async function runVerifiedExtraction(userId: number, leadId: number) {
       if (!lead.jobTitle && primaryPerson.title) updates.jobTitle = primaryPerson.title;
     }
     if (!lead.website && result.companyDomain) updates.website = `https://${result.companyDomain}`;
-    // Company profile facts that back the Industry / Location table columns.
-    // Same rule as contacts: fill blanks only, never overwrite what the user
-    // or an import already set.
-    if (!lead.industry && result.profile.industry) updates.industry = result.profile.industry;
-    if (!lead.location && result.profile.location) updates.location = result.profile.location;
-    if (!lead.companySize && result.profile.companySize) updates.companySize = result.profile.companySize;
     await db.updateLead(leadId, userId, updates);
     const detail = `Verified info extracted for ${lead.companyName}: ${result.stats.people} decision-maker(s), ${result.stats.verifiedEmails} verified email(s), ${result.stats.verifiedPhones} verified phone(s)`;
     await db.logActivity({ userId, leadId, type: "verified_extracted", detail });
@@ -271,30 +265,11 @@ export const leadgenRouter = router({
       industry: z.string().optional(),
       companySize: z.string().optional(),
       location: z.string().optional(),
-      /**
-       * When true the row is created and verified extraction starts immediately,
-       * so a company name alone is enough to produce a populated lead. Defaults
-       * to false to keep the previous programmatic/import callers unchanged.
-       */
-      autoExtract: z.boolean().optional(),
     })).mutation(async ({ ctx, input }) => {
       await requireProduct(input.productId, ctx.user.id);
-      const { autoExtract, ...leadFields } = input;
-      const id = await db.createLead({ ...leadFields, userId: ctx.user.id, source: "manual" });
+      const id = await db.createLead({ ...input, userId: ctx.user.id, source: "manual" });
       await db.logActivity({ userId: ctx.user.id, leadId: id, type: "lead_created", detail: `Lead added manually: ${input.companyName}` });
-      if (!autoExtract) return { id, extracting: false as const };
-      /**
-       * Fire-and-forget: startVerifiedExtraction flips the row to "extracting"
-       * before returning, so the table can paint the in-progress state on the
-       * next refetch without the client waiting out the full ~40s extraction.
-       * A failure to even start must not lose the lead the user just added.
-       */
-      try {
-        await startVerifiedExtraction(ctx.user.id, id);
-        return { id, extracting: true as const };
-      } catch {
-        return { id, extracting: false as const };
-      }
+      return { id };
     }),
     update: protectedProcedure.input(z.object({
       id: z.number(),
@@ -577,12 +552,9 @@ export const leadgenRouter = router({
           const result = await sendEmail({ to: lead.email, subject, text: body });
           if (!result.ok) {
             const reason = result.reason ?? "unknown error";
-            // A suppressed address is a deliberate refusal, not a fixable failure.
-            const friendly = result.suppressed
-              ? reason
-              : /only send testing emails|verify a domain/i.test(reason)
-                ? "Email delivery blocked: your Resend account can currently only send to your own address. Verify a sending domain at resend.com/domains and set EMAIL_FROM to that domain to email leads."
-                : `Email delivery failed: ${reason}`;
+            const friendly = /only send testing emails|verify a domain/i.test(reason)
+              ? "Email delivery blocked: your Resend account can currently only send to your own address. Verify a sending domain at resend.com/domains and set EMAIL_FROM to that domain to email leads."
+              : `Email delivery failed: ${reason}`;
             throw new TRPCError({ code: "BAD_REQUEST", message: friendly });
           }
           delivery = "resend";

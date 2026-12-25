@@ -79,18 +79,6 @@
   --sidebar-ring: oklch(0.57 0.235 27.5);
 }
 
-/* Brutalist dashboard palette (from Stitch mockup) — light */
-:root {
-  --bd-bg: #f9f9f9;
-  --bd-card: #ffffff;
-  --bd-line: #c4c7c7;
-  --bd-surface: #eeeeee;
-  --bd-surface-high: #e8e8e8;
-  --bd-surface-highest: #e2e2e2;
-  --bd-surface-low: #f3f3f4;
-  --bd-muted: #454747;
-}
-
 .dark {
   --primary: oklch(0.57 0.235 27.5);
   --primary-foreground: oklch(1 0 0);
@@ -124,15 +112,6 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 20%);
   --sidebar-ring: oklch(0.57 0.235 27.5);
-  /* Brutalist dashboard palette — dark */
-  --bd-bg: oklch(0.145 0 0);
-  --bd-card: oklch(0.185 0 0);
-  --bd-line: oklch(1 0 0 / 22%);
-  --bd-surface: oklch(0.25 0 0);
-  --bd-surface-high: oklch(0.28 0 0);
-  --bd-surface-highest: oklch(0.32 0 0);
-  --bd-surface-low: oklch(0.21 0 0);
-  --bd-muted: oklch(0.7 0 0);
 }
 
 @layer base {
@@ -227,85 +206,5 @@
     background-image: linear-gradient(to right, oklch(0.145 0 0 / 4%) 1px, transparent 1px),
       linear-gradient(to bottom, oklch(0.145 0 0 / 4%) 1px, transparent 1px);
     background-size: 48px 48px;
-  }
-
-  /* ── Brutalist dashboard surface tokens (Stitch mockup parity) ───────── */
-  .brutalist-border {
-    border: 1px solid var(--bd-line);
-  }
-  .red-accent-border {
-    border-left: 4px solid var(--primary);
-  }
-  .bd-card {
-    background: var(--bd-card);
-  }
-  .bd-surface {
-    background: var(--bd-surface);
-  }
-  .bd-surface-high {
-    background: var(--bd-surface-high);
-  }
-  .bd-surface-highest {
-    background: var(--bd-surface-highest);
-  }
-  .bd-surface-low {
-    background: var(--bd-surface-low);
-  }
-  .bd-line-bg {
-    background: var(--bd-line);
-  }
-  .bd-muted {
-    color: var(--bd-muted);
-  }
-
-  /* Funnel segment shapes */
-  .funnel-clip {
-    clip-path: polygon(0% 0%, 90% 0%, 100% 50%, 90% 100%, 0% 100%, 10% 50%);
-  }
-  .funnel-first {
-    clip-path: polygon(0% 0%, 90% 0%, 100% 50%, 90% 100%, 0% 100%);
-  }
-  .funnel-last {
-    clip-path: polygon(10% 50%, 0% 0%, 100% 0%, 100% 100%, 0% 100%);
-  }
-
-  .custom-scrollbar::-webkit-scrollbar {
-    width: 4px;
-    height: 4px;
-  }
-  .custom-scrollbar::-webkit-scrollbar-track {
-    background: var(--bd-surface-low);
-  }
-  .custom-scrollbar::-webkit-scrollbar-thumb {
-    background: var(--foreground);
-  }
-  .custom-scrollbar {
-    scrollbar-width: thin;
-    scrollbar-color: var(--foreground) var(--bd-surface-low);
-  }
-}
-
-/* Indeterminate sweep across the bulk-job progress bar. One batch can take many
-   seconds without the filled width changing, so this is what tells the user
-   work is still in flight rather than stalled. Non-essential → motion gated. */
-@keyframes bulk-progress-sweep {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(100%);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .bulk-progress-sweep {
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      color-mix(in oklab, var(--primary) 30%, transparent) 50%,
-      transparent 100%
-    );
-    animation: bulk-progress-sweep 1.4s cubic-bezier(0.77, 0, 0.175, 1) infinite;
-    pointer-events: none;
   }
 }

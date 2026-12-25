@@ -126,25 +126,25 @@ export default function InboxPage() {
   };
 
   return (
-    <div className="container py-5 sm:py-6">
+    <div className="container py-6">
       <PageHeader
         title="Inbox"
         subtitle="Captured lead replies with AI-suggested responses"
         actions={
-          <Button className="font-mono-label text-xs h-10" onClick={() => setCaptureOpen(true)}>
+          <Button className="font-mono-label text-xs" onClick={() => setCaptureOpen(true)}>
             <Plus className="h-4 w-4 mr-1" /> Capture reply
           </Button>
         }
       />
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3 sm:gap-4 mb-5">
-        <div className="grid grid-cols-3 border border-border w-full sm:max-w-xs">
+      <div className="flex flex-wrap items-center gap-4 mb-5">
+        <div className="grid grid-cols-3 border border-border w-full max-w-xs">
           {(["open", "handled", "all"] as const).map(s => (
             <button
               key={s}
               type="button"
-              className={`font-mono-label text-[10px] py-2.5 transition-colors ${statusFilter === s ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
+              className={`font-mono-label text-[10px] py-2 transition-colors ${statusFilter === s ? "bg-foreground text-background" : "bg-background text-foreground hover:bg-secondary"}`}
               onClick={() => setStatusFilter(s)}
             >
               {s.toUpperCase()}
@@ -152,36 +152,33 @@ export default function InboxPage() {
           ))}
         </div>
 
-        {/* Sentiment filter — five options never fit a phone, so the strip
-            scrolls sideways rather than pushing the page wider. */}
-        <div className="w-full sm:w-auto overflow-x-auto custom-scrollbar -mx-1 px-1">
-          <div className="flex items-stretch border border-border w-max">
-            <span className="font-mono-label text-[9px] text-muted-foreground px-2.5 border-r border-border flex items-center shrink-0">
-              SENTIMENT
-            </span>
-            <button
-              type="button"
-              className={`font-mono-label text-[10px] px-3 py-2.5 whitespace-nowrap transition-colors ${sentimentFilter === "all" ? "bg-foreground text-background" : "text-foreground hover:bg-secondary"}`}
-              onClick={() => setSentimentFilter("all")}
-            >
-              ALL{sentimentCounts ? ` · ${sentimentCounts.all}` : ""}
-            </button>
-            {(["positive", "neutral", "negative", "objection"] as const).map(s => {
-              const styles = SENTIMENT_FILTER_STYLES[s];
-              const count = sentimentCounts?.[s] ?? 0;
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  className={`font-mono-label text-[10px] px-3 py-2.5 whitespace-nowrap border-l border-border transition-colors ${sentimentFilter === s ? styles.active : styles.inactive}`}
-                  onClick={() => setSentimentFilter(s)}
-                  title={`Show ${s} replies`}
-                >
-                  {s.toUpperCase()}{sentimentCounts ? ` · ${count}` : ""}
-                </button>
-              );
-            })}
-          </div>
+        {/* Sentiment filter */}
+        <div className="flex items-center border border-border">
+          <span className="font-mono-label text-[9px] text-muted-foreground px-2.5 border-r border-border py-2.5">
+            SENTIMENT
+          </span>
+          <button
+            type="button"
+            className={`font-mono-label text-[10px] px-3 py-2 transition-colors ${sentimentFilter === "all" ? "bg-foreground text-background" : "text-foreground hover:bg-secondary"}`}
+            onClick={() => setSentimentFilter("all")}
+          >
+            ALL{sentimentCounts ? ` · ${sentimentCounts.all}` : ""}
+          </button>
+          {(["positive", "neutral", "negative", "objection"] as const).map(s => {
+            const styles = SENTIMENT_FILTER_STYLES[s];
+            const count = sentimentCounts?.[s] ?? 0;
+            return (
+              <button
+                key={s}
+                type="button"
+                className={`font-mono-label text-[10px] px-3 py-2 border-l border-border transition-colors ${sentimentFilter === s ? styles.active : styles.inactive}`}
+                onClick={() => setSentimentFilter(s)}
+                title={`Show ${s} replies`}
+              >
+                {s.toUpperCase()}{sentimentCounts ? ` · ${count}` : ""}
+              </button>
+            );
+          })}
         </div>
       </div>
 
