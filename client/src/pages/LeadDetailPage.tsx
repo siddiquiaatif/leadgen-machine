@@ -26,7 +26,6 @@ type EnrichedContact = {
   summary: string;
   foundOnWeb: boolean;
   enrichedAt: string;
-  failureReason?: string;
 };
 
 type VerificationStatus = "verified" | "risky" | "invalid";
@@ -450,8 +449,7 @@ export default function LeadDetailPage() {
           ? `Contact research done — ${e!.emails.length} email(s), ${e!.phones.length} phone(s), ${e!.management.length} decision-maker(s) found`
           : "Research finished — no verified contact details found on the web");
       } else if (status === "failed") {
-        const reason = parseEnrichment(lead?.contactEnrichment)?.failureReason;
-        toast.error(reason || "Contact research failed — please try again in a moment");
+        toast.error("Contact research failed — please try again in a moment");
       }
       invalidateAll();
     }
@@ -599,12 +597,12 @@ export default function LeadDetailPage() {
                 </p>
               </div>
             )}
-            {!enriching && lead.enrichmentStatus === "failed" && (
+            {!enriching && lead.enrichmentStatus === "failed" && !enrichment && (
               <div className="mt-3 pt-3 border-t border-border">
-                <p className="text-xs text-primary">{enrichment?.failureReason || "Contact research failed — try again."}</p>
+                <p className="text-xs text-primary">Contact research failed — try again.</p>
               </div>
             )}
-            {!enriching && enrichment && lead.enrichmentStatus !== "failed" && (
+            {!enriching && enrichment && (
               <div className="mt-3 pt-3 border-t border-border space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="font-mono-label text-[9px] text-muted-foreground">Web research findings</p>

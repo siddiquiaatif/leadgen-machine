@@ -78,8 +78,6 @@ export interface EnrichedContact {
   summary: string;
   foundOnWeb: boolean;
   enrichedAt: number;
-  /** Present only when the background research run could not complete. */
-  failureReason?: string;
 }
 
 interface RawEnrichment {
@@ -89,51 +87,41 @@ interface RawEnrichment {
   summary: string;
 }
 
-/** Gemini can return an object that nominally matches the requested schema but
- * omits a nested field. Treat that one record as unusable, never as a reason to
- * discard the entire contact-research run. */
-function stringField(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 /** Filter raw AI output through strict validators; drop anything masked/partial. */
 export function sanitizeEnrichment(raw: RawEnrichment, foundOnWeb: boolean): EnrichedContact {
   const seenEmails = new Set<string>();
   const emails = (raw.emails || []).filter(e => {
-    const value = stringField(e?.value);
-    const key = value.trim().toLowerCase();
-    if (!isValidEmail(value) || seenEmails.has(key)) return false;
+    const key = e.value.trim().toLowerCase();
+    if (!isValidEmail(e.value) || seenEmails.has(key)) return false;
     seenEmails.add(key);
     return true;
-  }).slice(0, 20).map(e => ({ value: stringField(e?.value).trim(), source: (stringField(e?.source) || "web research").slice(0, 300) }));
+  }).slice(0, 20).map(e => ({ value: e.value.trim(), source: (e.source || "web research").slice(0, 300) }));
 
   const seenPhones = new Set<string>();
   const phones = (raw.phones || []).filter(p => {
-    const value = stringField(p?.value);
-    const key = value.replace(/\D/g, "");
-    if (!isValidPhone(value) || seenPhones.has(key)) return false;
+    const key = p.value.replace(/\D/g, "");
+    if (!isValidPhone(p.value) || seenPhones.has(key)) return false;
     seenPhones.add(key);
     return true;
-  }).slice(0, 20).map(p => ({ value: stringField(p?.value).trim(), source: (stringField(p?.source) || "web research").slice(0, 300) }));
+  }).slice(0, 20).map(p => ({ value: p.value.trim(), source: (p.source || "web research").slice(0, 300) }));
 
   const seenPeople = new Set<string>();
   const management = (raw.management || []).filter(m => {
-    const name = stringField(m?.name);
-    const key = name.trim().toLowerCase();
-    if (!isValidName(name) || seenPeople.has(key)) return false;
+    const key = m.name.trim().toLowerCase();
+    if (!isValidName(m.name) || seenPeople.has(key)) return false;
     seenPeople.add(key);
     return true;
   }).slice(0, 15).map(m => ({
-    name: stringField(m?.name).trim(),
-    title: stringField(m?.title).trim().slice(0, 150),
-    source: (stringField(m?.source) || "web research").slice(0, 300),
+    name: m.name.trim(),
+    title: (m.title || "").trim().slice(0, 150),
+    source: (m.source || "web research").slice(0, 300),
   }));
 
   return {
     emails,
     phones,
     management,
-    summary: stringField(raw.summary).slice(0, 2000),
+    summary: (raw.summary || "").slice(0, 2000),
     foundOnWeb,
     enrichedAt: Date.now(),
   };
@@ -164,36 +152,27 @@ export async function enrichLeadContacts(lead: Lead): Promise<EnrichedContact> {
     `Find ALL published email addresses and phone numbers on the official domain of the business below. First identify its real official website domain, then search for every departmental and role email published anywhere on that domain or in registry filings and directories — e.g. info@, contact@, sales@, support@, legal@, hr@, careers@, accounts@, admin@, and any person-specific addresses — plus every phone/landline/mobile/WhatsApp number published on the site (header, footer, contact page, branch pages). Report each with its exact source page. Only COMPLETE addresses and numbers; skip anything masked or partial.\n\n${leadIdentity(lead)}`,
   ];
 
-  // Gemini's free tier applies short-window request limits per model. Run these
-  // independent passes one at a time rather than sending a three-request burst
-  // that can leave every pass rejected before the model walk has a chance to help.
+  // Run all research passes in parallel — each is independent web research.
+  const settled = await Promise.allSettled(passes.map(prompt =>
+    invokeLLM({
+      model: "gemini-3-flash-preview",
+      messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
+      tools: [{ type: "web_search" } as never],
+    }),
+  ));
   const findings: string[] = [];
   let anyFound = false;
-  const failures: string[] = [];
-  for (const prompt of passes) {
-    try {
-      const response = await invokeLLM({
-        messages: [{ role: "user", content: prompt + `\n\nStart your reply with "FOUND:" if you located credible information for this specific business, or "NOT_FOUND:" if you could not.` }],
-        // The Gemini adapter strips this legacy provider-side-search declaration.
-        // It never enables paid Google Search grounding.
-        tools: [{ type: "web_search" } as never],
-      });
-      const text = textContent(response.choices[0]?.message?.content).trim();
-      if (text) {
-        findings.push(text);
-        if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
-      } else {
-        failures.push("Gemini returned no research content");
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Gemini request failed";
-      failures.push(message.slice(0, 240));
+  for (const s of settled) {
+    if (s.status !== "fulfilled") continue;
+    const text = textContent(s.value.choices[0]?.message?.content).trim();
+    if (text) {
+      findings.push(text);
+      if (text.toUpperCase().startsWith("FOUND")) anyFound = true;
     }
   }
 
   if (findings.length === 0) {
-    const reason = failures[0] || "Gemini did not return research content";
-    throw new Error(`Gemini contact research could not complete: ${reason}`);
+    throw new Error("Contact research failed — please try again in a moment.");
   }
 
   // Structured extraction with strict anti-masking instructions

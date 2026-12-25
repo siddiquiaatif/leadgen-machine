@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { enrichLeadContacts, isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
+import { isValidEmail, isValidPhone, isValidName, sanitizeEnrichment, sanitizeDiscoveredLead, type EnrichedContact } from "./contactEnrichment";
 
 describe("isValidEmail", () => {
   it("accepts complete real-looking emails", () => {
@@ -105,19 +105,6 @@ describe("sanitizeEnrichment", () => {
     expect(out.foundOnWeb).toBe(false);
   });
 
-  it("drops malformed nested Gemini fields without failing the full run", () => {
-    const out = sanitizeEnrichment({
-      emails: [{ value: undefined, source: "site" }, { value: "info@realco.in", source: undefined }],
-      phones: [{ value: undefined, source: "site" }, { value: "+91 91720 45678", source: undefined }],
-      management: [{ name: undefined, title: "Director", source: "registry" }, { name: "Ravi Sharma", title: undefined, source: undefined }],
-      summary: undefined,
-    } as never, true);
-    expect(out.emails).toEqual([{ value: "info@realco.in", source: "web research" }]);
-    expect(out.phones).toEqual([{ value: "+91 91720 45678", source: "web research" }]);
-    expect(out.management).toEqual([{ name: "Ravi Sharma", title: "", source: "web research" }]);
-    expect(out.summary).toBe("");
-  });
-
   it("keeps all distinct genuine emails/phones up to the caps (nothing found gets dropped)", () => {
     const emails = Array.from({ length: 6 }, (_, i) => ({ value: `dept${i}@growmaxindia.co.in`, source: `site page ${i}` }));
     const phones = Array.from({ length: 5 }, (_, i) => ({ value: `+91 11410 199${30 + i}`, source: `listing ${i}` }));
@@ -197,7 +184,6 @@ describe("enrichment.run no-overwrite behavior", () => {
     updateLead.mockClear();
     logActivity.mockClear();
     getLead.mockReset();
-    vi.mocked(enrichLeadContacts).mockResolvedValue(enriched);
   });
 
   async function runFor(lead: ReturnType<typeof makeLead>) {
@@ -245,17 +231,5 @@ describe("enrichment.run no-overwrite behavior", () => {
     expect(updates.jobTitle).toBeUndefined();
     expect(updates.enrichmentStatus).toBe("done");
     expect(typeof updates.contactEnrichment).toBe("string");
-  });
-
-  it("persists a safe, actionable reason when background contact research fails", async () => {
-    vi.mocked(enrichLeadContacts).mockRejectedValueOnce(new Error("429 RESOURCE_EXHAUSTED"));
-    const r = await runFor(makeLead());
-    expect(r.started).toBe(true);
-    const finalUpdate = updateLead.mock.calls.at(-1) as unknown[];
-    const updates = finalUpdate[2] as Record<string, unknown>;
-    expect(updates.enrichmentStatus).toBe("failed");
-    const stored = JSON.parse(String(updates.contactEnrichment));
-    expect(stored.failureReason).toContain("temporarily rate-limited");
-    expect(logActivity).toHaveBeenCalledWith(expect.objectContaining({ type: "contact_enrichment_failed" }));
   });
 });

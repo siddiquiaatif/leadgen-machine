@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
-  InsertUser, users, authAccounts, authSessions,
+  InsertUser, users,
   InsertProduct, products,
   InsertLead, leads,
   InsertOutreachMessage, outreachMessages,
@@ -106,55 +106,6 @@ async function requireDb() {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return db;
-}
-
-export type GoogleIdentity = { subject: string; email: string; name: string | null };
-
-/** Link a verified Google identity while retaining data on an existing email-matched account. */
-export async function getOrCreateGoogleUser(identity: GoogleIdentity) {
-  const db = await requireDb();
-  const account = (await db.select({ userId: authAccounts.userId }).from(authAccounts)
-    .where(and(eq(authAccounts.provider, "google"), eq(authAccounts.providerAccountId, identity.subject))).limit(1))[0];
-  let user = account ? (await db.select().from(users).where(eq(users.id, account.userId)).limit(1))[0] : undefined;
-  if (!user) user = (await db.select().from(users).where(eq(users.openId, `google:${identity.subject}`)).limit(1))[0];
-  if (!user) user = (await db.select().from(users).where(eq(users.email, identity.email)).limit(1))[0];
-  if (!user) {
-    const [created] = await db.insert(users).values({
-      openId: `google:${identity.subject}`, name: identity.name, email: identity.email,
-      loginMethod: "google", emailVerified: 1, lastSignedIn: new Date(),
-    });
-    user = (await db.select().from(users).where(eq(users.id, Number(created.insertId))).limit(1))[0];
-  }
-  if (!user) throw new Error("Could not create Google user");
-  if (!account) await db.insert(authAccounts).values({ userId: user.id, provider: "google", providerAccountId: identity.subject });
-  await db.update(users).set({ name: identity.name ?? user.name, email: identity.email, loginMethod: "google", emailVerified: 1, lastSignedIn: new Date() }).where(eq(users.id, user.id));
-  return (await db.select().from(users).where(eq(users.id, user.id)).limit(1))[0];
-}
-
-export async function createAuthSession(userId: number, metadata: { userAgent?: string | null; ipAddress?: string | null }) {
-  const db = await requireDb();
-  const token = (await import("node:crypto")).randomBytes(48).toString("base64url");
-  await db.insert(authSessions).values({
-    userId, token, expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30),
-    userAgent: metadata.userAgent?.slice(0, 1000) ?? null, ipAddress: metadata.ipAddress?.slice(0, 64) ?? null,
-  });
-  return token;
-}
-
-export async function getUserByAuthSession(token: string) {
-  const db = await requireDb();
-  const session = (await db.select().from(authSessions).where(eq(authSessions.token, token)).limit(1))[0];
-  if (!session) return undefined;
-  if (session.expiresAt.getTime() <= Date.now()) {
-    await db.delete(authSessions).where(eq(authSessions.id, session.id));
-    return undefined;
-  }
-  return (await db.select().from(users).where(eq(users.id, session.userId)).limit(1))[0];
-}
-
-export async function deleteAuthSession(token: string) {
-  const db = await getDb();
-  if (db && token) await db.delete(authSessions).where(eq(authSessions.token, token));
 }
 
 /* ---------- Products ---------- */
